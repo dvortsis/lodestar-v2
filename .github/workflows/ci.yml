@@ -76,6 +76,14 @@ jobs:
       # The import pilot's size figures (X-index-bytes-1m); stdlib only and
       # instant, so here, where every PR runs, rather than behind a filter.
       - run: python3 -m unittest discover -s docs/operations/imports/pilots/smoke -p 'test_*.py'
+      # The update test's rows and libraries are whole and committed
+      # (X-upgrade-smoke-main), before the packages that need them are built.
+      - run: python3 -I packaging/smoke/test_released.py
+      # The check before a tag knows every step of release.yml's first job, and
+      # the version command every file that carries the version (X-release-ready).
+      - run: python3 -I .github/scripts/test_release_ready.py
+      - run: python3 -I .github/scripts/test_set_version.py
+      - run: python3 -I .github/scripts/test_release_verify.py
       # The Linux unit's address families, as the owner set them (§2.113,
       # X-systemd-netlink); stdlib and instant, so it catches any slice's edit.
       - name: systemd unit families
@@ -86,6 +94,11 @@ jobs:
       - run: python3 .github/scripts/test_workflow_concurrency.py
       - run: python3 -I .github/scripts/test_macos_nightly.py
       - run: python3 -I .github/scripts/test_gates_v1.py
+      # The guide's settings reference against the server's own list of settings
+      # (X-settings-doc-check). Here, not behind a filter: the page, the
+      # settings and the screens' labels each change in different pull requests.
+      - run: python3 -I .github/scripts/settings_doc.py
+      - run: python3 -I .github/scripts/test_settings_doc.py
       # One compiler for CI, the release packages and the image (INFRA-08):
       # rust-toolchain.toml names an exact version; the Dockerfile's build
       # image tag and every stable toolchain step in the workflows name the
@@ -341,6 +354,11 @@ jobs:
       # Workspace builds unify the dev-only `testing` feature (CR-SIM's
       # simulator seams) into dht and sources; lint their production build.
       - run: cargo clippy -p lodestar-dht -p lodestar-sources --lib -- -D warnings
+      # The DHT's memory measurement needs a feature of its own, so the
+      # workspace lint and tests never build it. A short run here shows it
+      # still works; the weekly bench run measures.
+      - run: cargo clippy -p lodestar-dht --features testing-maps --test dht_memory -- -D warnings
+      - run: cargo test -p lodestar-dht --features testing-maps --test dht_memory -- --nocapture
       # The files rustc read for the workspace's crates, checked against what
       # the check above scanned.
       - name: unsafe-code check (built sources)

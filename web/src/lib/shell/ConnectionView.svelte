@@ -26,6 +26,7 @@
 		title={m.shell_state_offline_title()}
 		text={m.shell_state_offline_text()}
 		scene="connection_error"
+		alert
 	>
 		{#snippet actions()}
 			<button type="button" class="btn btn-primary" onclick={() => onretry?.()}
@@ -35,6 +36,7 @@
 				role="status"
 				aria-live="polite"
 				data-testid="offline-status"
+				data-offline
 				class="flex items-center text-small text-muted-text"
 			>
 				{status}
@@ -46,6 +48,7 @@
 		title={m.shell_state_unreachable_title()}
 		text={m.shell_state_unreachable_text()}
 		scene="connection_error"
+		alert
 	>
 		{#snippet actions()}
 			<button type="button" class="btn btn-primary" onclick={() => location.reload()}
@@ -57,6 +60,7 @@
 	<p
 		role="status"
 		data-testid="reconnecting-banner"
+		data-reconnecting
 		class="m-4 mb-0 rounded-box border border-base-300 bg-base-100 p-3 text-body"
 	>
 		{m.shell_banner_reconnecting()}

@@ -57,15 +57,6 @@
 		selected = 0;
 	});
 
-	// Bits focuses the first control (the close button) when the dialog opens; the input is the
-	// one thing a palette is for.
-	$effect(() => {
-		if (!open || !wrap) return;
-		const input = wrap.querySelector('input');
-		const frame = requestAnimationFrame(() => input?.focus());
-		return () => cancelAnimationFrame(frame);
-	});
-
 	async function run(row: Row) {
 		open = false;
 		await tick(); // let the dialog restore focus first, so a command may move it
@@ -94,6 +85,7 @@
 	placement="top"
 	title={m.shell_palette_title()}
 	closeLabel={m.shell_palette_close()}
+	initialFocus={() => wrap?.querySelector('input')}
 >
 	<div bind:this={wrap} class="flex flex-col gap-3">
 		<Input

@@ -851,6 +851,8 @@ struct Entry<T: Section> {
     base: Map<String, Value>,
     /// And where it came from (`Default`, `File` or `Env`).
     base_source: BTreeMap<&'static str, SettingSource>,
+    /// Each field's default, whatever the file and the environment say.
+    defaults: Map<String, Value>,
     /// Values saved in the app, and the revision.
     state: Mutex<State>,
     /// The values the services started with.
@@ -866,6 +868,17 @@ impl<T: Section> std::fmt::Debug for Entry<T> {
         f.debug_struct("Entry")
             .field("section", &T::SECTION)
             .finish_non_exhaustive()
+    }
+}
+
+/// Whether a field that holds a secret has nothing in it: all that's said
+/// of it, so its value is never compared with anything.
+fn unset(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(s) => s.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        _ => false,
     }
 }
 
@@ -928,6 +941,7 @@ impl<T: Section> Entry<T> {
             .collect();
         let mut entry = Entry {
             base,
+            defaults: object(&T::from_config(&Config::default())),
             base_source,
             state: Mutex::default(),
             running: Map::new(),
@@ -1140,14 +1154,21 @@ impl<T: Section> Entry<T> {
             if f.restart_required && self.running.get(f.name) != Some(&value) {
                 restart_required.push(f.name.to_string());
             }
+            let source = self.source(state, f);
             fields.insert(
                 f.name.to_string(),
                 SettingValue {
+                    is_default: source == SettingSource::Default
+                        || if f.holds_secret() {
+                            unset(&value)
+                        } else {
+                            self.defaults.get(f.name) == Some(&value)
+                        },
                     env: if env { f.env.map(str::to_string) } else { None },
                     read_only: env || f.read_only,
                     restart_required: f.restart_required,
                     secrets_set: secrets_set(f, &value),
-                    source: self.source(state, f),
+                    source,
                     // A secret is never sent back; `source` says whether
                     // one is set, and `secrets_set` which items have one.
                     value: redact(f, &value),
@@ -1670,6 +1691,33 @@ pub fn with_saved_crawler(config: &Config, store: &Store) -> Result<Config, lode
     let mut out = config.clone();
     Erased::apply(&entry, &mut out);
     Ok(out)
+}
+
+/// The integrations section as saved in `store`, without its secrets: for a
+/// command that isn't the server, which needs the addresses only. No secret
+/// is opened, so nothing is written, the key file included.
+pub(crate) fn saved_integrations(
+    config: &Config,
+    store: &Store,
+) -> Result<integrations::Integrations, lodestar_store::Error> {
+    let section = integrations::Integrations::SECTION;
+    let mut rows = store.settings_with_prefix(&key(section, ""))?;
+    for field in integrations::Integrations::FIELDS {
+        let name = key(section, field.name);
+        if field.secret {
+            rows.retain(|(k, _)| *k != name);
+        } else if !field.secret_keys.is_empty()
+            && let Some((_, text)) = rows.iter_mut().find(|(k, _)| *k == name)
+            && let Ok(Value::Array(mut items)) = serde_json::from_str(text)
+        {
+            for item in items.iter_mut().filter_map(Value::as_object_mut) {
+                item.retain(|k, _| !field.secret_keys.contains(&k.as_str()));
+            }
+            *text = Value::Array(items).to_string();
+        }
+    }
+    let entry = Entry::<integrations::Integrations>::new(config, rows, 0, &Sealer::default());
+    Ok(entry.tx.borrow().clone())
 }
 
 /// A checked batch: each patched section (by its index in display order)

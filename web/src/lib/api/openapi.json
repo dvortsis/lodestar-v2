@@ -3,7 +3,7 @@
   "info": {
     "title": "Lodestar API",
     "description": "Every node is a new discovery. The JSON API under `/api/v1` (architecture §9): errors are always the `Error` envelope, and every path but the auth ones and this document needs a session (its cookie, and the `X-Lodestar-Page` header with the `page_value` signing in answered with), and the search reads also take an API key (`api_key`).",
-    "version": "0.5.0"
+    "version": "1.0.0"
   },
   "servers": [
     {
@@ -1831,7 +1831,7 @@
             }
           },
           "409": {
-            "description": "`confirmation_mismatch`, `unsandboxed_unconfirmed` (sandbox level `none` without `accept_unsandboxed`), `not_wired`, `busy`, or why it can't be installed here.",
+            "description": "`confirmation_mismatch`, `unsandboxed_unconfirmed` (sandbox level `none` without `accept_unsandboxed`), `not_wired`, `busy`, why it can't be installed here, or how far a start that was undone got: `start_not_made`, `start_port_taken`, `start_ended`, `start_no_answer`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14679,6 +14679,7 @@
         "type": "object",
         "description": "One companion: the list's row and the detail.",
         "required": [
+          "added",
           "available",
           "credentials",
           "egress",
@@ -14699,6 +14700,17 @@
           "templates"
         ],
         "properties": {
+          "added": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CompanionAdded",
+                "description": "Where you added it, and whether it answers there. Null when you\ndidn't add it, or Lodestar installed it."
+              }
+            ]
+          },
           "available": {
             "type": [
               "string",
@@ -14886,6 +14898,42 @@
           }
         }
       },
+      "CompanionAdded": {
+        "type": "object",
+        "description": "A companion you run and added by its address or after a detection.\nLodestar asks it for its version every 30 seconds, without signing in.",
+        "required": [
+          "address",
+          "confirmed",
+          "seen"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Where Lodestar reaches it, e.g. `http://192.168.1.5:8080`."
+          },
+          "confirmed": {
+            "type": "boolean",
+            "description": "You confirmed Lodestar's settings for it. Without that, no source\nor download client counts on it."
+          },
+          "seen": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "description": "What Lodestar's checks saw at the address of a companion you added. Any\nprogram can answer as another does, so none of these says that it's the\ncompanion.",
+                "enum": [
+                  "answers",
+                  "answers_otherwise",
+                  "no_answer"
+                ]
+              }
+            ],
+            "description": "What the last checks saw. It's only what whoever answers there says:\nit confirms nothing, and nothing is set by it. Null until the first\ncheck at this address has run."
+          }
+        }
+      },
       "CompanionConfirmRequest": {
         "type": "object",
         "description": "`POST /companions/{id}/confirm`: the plan's settings, echoed exactly.",
@@ -14982,7 +15030,7 @@
       },
       "CompanionFailure": {
         "type": "object",
-        "description": "Why the last start of a companion Lodestar installed failed, where\nthere's something you can do about it. It's stopped.",
+        "description": "Why the last start of a companion Lodestar installed failed, where\nthere's something you can do about it. It's stopped. One whose first\nstart failed (`start_…`) isn't installed: the install was undone.",
         "required": [
           "code",
           "file",
@@ -14991,7 +15039,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "`host_settings_refused` (it refused its own settings),\n`login_not_asked` (its web page opened without a login),\n`login_not_saved` (Lodestar couldn't save something about its\nlogin, as on a full disk),\n`not_confirmed` (Lodestar couldn't check or set its settings in\ntime, or something else answered on its port),\n`downloads_home` (its downloads folder is a home folder, holds one or\nis hidden in one),\n`api_key_missing` (Lodestar has no key for it: make a new one) or\n`settings_damaged` (its settings file can't be read)."
+            "description": "`host_settings_refused` (it refused its own settings),\n`login_not_asked` (its web page opened without a login),\n`login_not_saved` (Lodestar couldn't save something about its\nlogin, as on a full disk),\n`not_confirmed` (Lodestar couldn't check or set its settings in\ntime, or something else answered on its port),\n`downloads_home` (its downloads folder is a home folder, holds one or\nis hidden in one),\n`api_key_missing` (Lodestar has no key for it: make a new one),\n`settings_damaged` (its settings file can't be read),\n`start_not_made` (no process could be started for it),\n`start_port_taken` (another program holds its port),\n`start_ended` (it started and ended by itself) or\n`start_no_answer` (it started and didn't answer on its port)."
           },
           "file": {
             "type": [
@@ -24188,7 +24236,7 @@
           },
           "revoked_key": {
             "type": "boolean",
-            "description": "Its signing key was revoked after it was installed."
+            "description": "Its signing key was revoked after it was installed; `false` again\nwhile a current release list confirms the running file."
           },
           "version": {
             "type": "string"
@@ -25860,6 +25908,10 @@
               "null"
             ],
             "description": "The variable that set it when `source` is `env`; null otherwise."
+          },
+          "is_default": {
+            "type": "boolean",
+            "description": "The value is the default, wherever it's set. For a field that holds\na secret: none is set; nothing is compared.\nAlways sent; optional in the schema so older clients and fixtures\nstay valid."
           },
           "read_only": {
             "type": "boolean",
@@ -30003,6 +30055,7 @@
           "cpu_permille",
           "dht",
           "display_name",
+          "drained",
           "external_ips",
           "fetched",
           "id",
@@ -30071,6 +30124,10 @@
               "null"
             ],
             "description": "The name the admin gave it here (`PATCH`), shown in place of\n`name`; null when none is set. `name` and `id` don't change."
+          },
+          "drained": {
+            "type": "boolean",
+            "description": "A drain stands and the worker isn't connected: it stops again each\ntime it starts, until it's resumed or the main Lodestar restarts (a\ndrain isn't saved; a pause is). `status` then says `offline`, or\n`quarantined` for one that is quarantined too."
           },
           "external_ips": {
             "type": "array",
@@ -30201,7 +30258,7 @@
           "down_kbps": {
             "type": "integer",
             "format": "int32",
-            "description": "Download cap in kB/s.",
+            "description": "Download cap in kB/s. Not supported yet: a saved one changes nothing.",
             "minimum": 0
           },
           "ram_mb": {
@@ -30213,7 +30270,47 @@
           "up_kbps": {
             "type": "integer",
             "format": "int32",
-            "description": "Upload cap in kB/s.",
+            "description": "Upload cap in kB/s. Not supported yet: a saved one changes nothing.",
+            "minimum": 0
+          }
+        }
+      },
+      "WorkerBudgetPatch": {
+        "type": "object",
+        "description": "A worker's resource budget as a `PATCH` sets it.",
+        "required": [
+          "cpu_permille",
+          "ram_mb"
+        ],
+        "properties": {
+          "cpu_permille": {
+            "type": "integer",
+            "format": "int32",
+            "description": "CPU share in ‰, 1–1000.",
+            "minimum": 0
+          },
+          "down_kbps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Not supported yet: leave it out. A value is refused (422).",
+            "minimum": 0
+          },
+          "ram_mb": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Memory cap in MB.",
+            "minimum": 0
+          },
+          "up_kbps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Not supported yet: leave it out. A value is refused (422).",
             "minimum": 0
           }
         }
@@ -30240,12 +30337,12 @@
         "properties": {
           "allowed": {
             "type": "boolean",
-            "description": "\"Allow workers\" is on and the cluster port is serving."
+            "description": "Workers are on (`[cluster] enabled`) and the cluster port is serving."
           },
           "offline": {
             "type": "integer",
             "format": "int64",
-            "description": "Of `workers`, how many are offline. Counted here, with `skewed`, so\nevery screen shows the server's number (`docs/metrics.md`).",
+            "description": "Of `workers`, how many are offline and not `drained`: one that was\ntold to stop is no problem to report. Counted here, with `skewed`, so\nevery screen shows the server's number (`docs/metrics.md`).",
             "minimum": 0
           },
           "skewed": {
@@ -30261,7 +30358,7 @@
               },
               {
                 "$ref": "#/components/schemas/ClusterStartFailure",
-                "description": "Why the cluster port couldn't open, while \"Allow workers\" is on and\nit's being tried again; null otherwise (X-cluster-start-retry). While\nit's set, `allowed` is false: the port isn't serving."
+                "description": "Why the cluster port couldn't open, while workers are on and\nit's being tried again; null otherwise (X-cluster-start-retry). While\nit's set, `allowed` is false: the port isn't serving."
               }
             ]
           },
@@ -30276,10 +30373,10 @@
       },
       "WorkerPatch": {
         "type": "object",
-        "description": "`PATCH /workers/{id}`: any of these; absent fields are kept. `budget`\nis sent whole, all four fields.",
+        "description": "`PATCH /workers/{id}`: any of these; absent fields are kept. `budget`\nis sent whole, both fields.",
         "properties": {
           "budget": {
-            "$ref": "#/components/schemas/WorkerBudget"
+            "$ref": "#/components/schemas/WorkerBudgetPatch"
           },
           "dht": {
             "$ref": "#/components/schemas/DhtPin"

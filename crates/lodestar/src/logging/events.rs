@@ -1074,15 +1074,15 @@ lodestar_log::catalogue! {
     }
 
     // ── Cluster port (WK-1, §19.2, §19.6) ──
-    /// "Allow workers" is on: the cluster port is listening.
+    /// Workers are on (`[cluster] enabled`): the cluster port is listening.
     CLUSTER_LISTENING {
         id: "cluster.listening",
         component: Workers,
         level: Info,
-        message: "Allow workers is on: the cluster port is listening",
+        message: "Workers are on: the cluster port is listening",
         fields: { address: Label },
     }
-    /// The cluster port closed ("Allow workers" turned off, a reseal, or
+    /// The cluster port closed (workers turned off, a reseal, or
     /// shutdown). Connected workers reconnect when it opens again.
     CLUSTER_CLOSED {
         id: "cluster.closed",

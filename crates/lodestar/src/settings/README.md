@@ -65,3 +65,5 @@ A later slice adds:
 4. **A new environment variable** goes in `config::ENV_VARS` too, or its source is reported as the file's.
 
 The tests in `tests.rs` and `screen_tests.rs` walk every registered section, so a new one is covered for its schema, message keys and sources. Add its own validation and live tests beside them, and a golden case in `api_tests.rs` (`LODESTAR_BLESS=1 cargo test -p lodestar settings::api_tests`).
+
+The guide's settings reference (`docs/user/appendix-b-settings-reference.md`) is held to the registry in CI by `.github/scripts/settings_doc.py`. A new setting needs a row there, or a line with a reason under `LEFT_OUT` in the script. A changed default needs `golden/setting_defaults.txt` rewritten (`LODESTAR_BLESS=1 cargo test -p lodestar settings::tests::defaults_file`) and the row changed.

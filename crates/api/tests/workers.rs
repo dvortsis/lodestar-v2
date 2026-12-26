@@ -65,6 +65,7 @@ fn worker(id: u32) -> Worker {
         clock_offset_ms: Some(-12),
         connected_since: Some(1_700_000_000),
         display_name: None,
+        drained: false,
         version: None,
         vpn_down: false,
         clock_skewed: false,
@@ -603,13 +604,18 @@ async fn ids_are_checked_and_unknown_ones_are_404() {
 async fn patch_ranges_are_enforced() {
     let f = fixture();
     let cookie = session(&f);
-    let budget = |cpu: u32, ram: u64, up: u64, down: u64| json!({ "budget": { "cpu_permille": cpu, "ram_mb": ram, "up_kbps": up, "down_kbps": down } });
+    let budget = |cpu: u32, ram: u64| json!({ "budget": { "cpu_permille": cpu, "ram_mb": ram } });
+    let with = |key: &str, v: Value| {
+        let mut b = budget(1, 0);
+        b["budget"][key] = v;
+        b
+    };
     for (body, field) in [
-        (budget(0, 0, 0, 0), "budget.cpu_permille"),
-        (budget(1001, 0, 0, 0), "budget.cpu_permille"),
-        (budget(1, 1_048_577, 0, 0), "budget.ram_mb"),
-        (budget(1, 0, 10_000_001, 0), "budget.up_kbps"),
-        (budget(1, 0, 0, 10_000_001), "budget.down_kbps"),
+        (budget(0, 0), "budget.cpu_permille"),
+        (budget(1001, 0), "budget.cpu_permille"),
+        (budget(1, 1_048_577), "budget.ram_mb"),
+        (with("up_kbps", json!(1000)), "budget.up_kbps"),
+        (with("down_kbps", json!(0)), "budget.down_kbps"),
         (json!({ "pool_cap": 0 }), "pool_cap"),
         (json!({ "pool_cap": 1_000_001 }), "pool_cap"),
     ] {
@@ -631,7 +637,7 @@ async fn patch_ranges_are_enforced() {
         json!({ "intensity": "turbo" }),
         json!({ "dht": "on" }),
         json!({ "pool_cap": -1 }),
-        json!({ "budget": { "cpu_permille": 70000, "ram_mb": 0, "up_kbps": 0, "down_kbps": 0 } }),
+        json!({ "budget": { "cpu_permille": 70000, "ram_mb": 0 } }),
         json!({ "token": "x" }),
     ] {
         let r = send(
@@ -651,7 +657,9 @@ async fn patch_ranges_are_enforced() {
         f.fake.as_ref().unwrap().calls.lock().unwrap().is_empty(),
         "nothing reached it"
     );
-    let ok = budget(1000, 1_048_576, 10_000_000, 10_000_000);
+    // Left out or null is as good as not there.
+    let mut ok = budget(1000, 1_048_576);
+    ok["budget"]["up_kbps"] = Value::Null;
     let r = send(
         &f,
         req("PATCH", "/api/v1/workers/3", Some(&cookie), Some(ok)),
@@ -891,6 +899,11 @@ fn the_list_counts_offline_and_skewed_workers() {
             with(4, WorkerStatus::Offline, false),
             with(5, WorkerStatus::Offline, true),
             with(6, WorkerStatus::Quarantined, false),
+            // Told to stop: no problem to count.
+            Worker {
+                drained: true,
+                ..with(7, WorkerStatus::Offline, false)
+            },
         ],
     );
     assert_eq!((list.offline, list.skewed), (2, 2));

@@ -24,11 +24,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use lodestar_api::companions::{CompanionsApi, CompanionsError, Revealed};
 use lodestar_api::dto::companions::{
-    Companion, CompanionEgress, CompanionEgressChanged, CompanionFailure, CompanionHealth,
-    CompanionInterface, CompanionLogin, CompanionLoginChanged, CompanionRuns, CompanionSandbox,
-    CompanionTemplate, EgressFrom, InstallOffer, LoginAsk, LoginWas, RemovalItem, RemovalItemKind,
-    RemovalPlan, SandboxLevel, SandboxReason, TemplateKind, TemplateRequest, TemplateRoute,
-    UnraidField, UnraidFile,
+    Companion, CompanionAdded, CompanionEgress, CompanionEgressChanged, CompanionFailure,
+    CompanionHealth, CompanionInterface, CompanionLogin, CompanionLoginChanged, CompanionRuns,
+    CompanionSandbox, CompanionSeen, CompanionTemplate, EgressFrom, InstallOffer, LoginAsk,
+    LoginWas, RemovalItem, RemovalItemKind, RemovalPlan, SandboxLevel, SandboxReason, TemplateKind,
+    TemplateRequest, TemplateRoute, UnraidField, UnraidFile,
 };
 use lodestar_companions::adapter::{AdapterError, BoxFuture, Credentials, Target};
 use lodestar_companions::catalogue::{Sha256, TemplateId};
@@ -46,14 +46,15 @@ use lodestar_companions::log_events::INSTALL_FAILED;
 use lodestar_companions::loopback::Approved;
 use lodestar_companions::manager::{
     Api, ApiConfigure, DOWNLOADS_HOME, Downloader, Health, Host, InstallToken, Launch, Manager,
-    ManagerError, Parts, Prelaunch, Refusal, Routes, RowError, Rows, Run, STORE_FAILED, Snapshot,
-    Supervised, field_of, fields_of, monitored,
+    ManagerError, Outcome, Parts, Prelaunch, Refusal, Routes, RowError, Rows, Run, STORE_FAILED,
+    Snapshot, Supervised, field_of, fields_of, monitored,
 };
 use lodestar_companions::supervise::bind::Bindings;
 use lodestar_companions::supervise::egress::Follows;
 use lodestar_companions::supervise::limits::{Level, Sandboxed};
 use lodestar_companions::supervise::limits::{LimitsError, check_downloads};
 use lodestar_companions::supervise::logs::Redactor;
+use lodestar_companions::supervise::process::PORT_IN_USE;
 use lodestar_companions::supervise::{Launcher, Limits, Sandbox, Status, Supervisor, Timings};
 use lodestar_companions::{Catalogue, CompanionId, Entry, Version, guided, unraid};
 use lodestar_integrations::net::Route;
@@ -130,6 +131,14 @@ fn shown_path(p: &Path) -> String {
     p.strip_prefix(r"\\?\").map_or(p.clone(), str::to_owned)
 }
 
+/// How far a start that never got well got ([`Outcome::code`]).
+const START_CODES: [&str; 4] = [
+    "start_not_made",
+    "start_port_taken",
+    "start_ended",
+    "start_no_answer",
+];
+
 /// [`Manager::not_configured`]'s code, for a companion whose own settings
 /// are in `home`, as the row says it.
 fn failure_of(code: &str, home: &Path) -> Option<CompanionFailure> {
@@ -138,6 +147,7 @@ fn failure_of(code: &str, home: &Path) -> Option<CompanionFailure> {
     let file = || Some(shown_path(&home.join("config.xml")));
     let (code, file, setting) = match code {
         prowlarr::LOGIN_NOT_ASKED | KEY_MISSING | DOWNLOADS_HOME => (code, None, None),
+        c if START_CODES.contains(&c) => (code, None, None),
         STORE_FAILED => ("login_not_saved", None, None),
         SETTINGS_DAMAGED => (code, file(), None),
         _ => {
@@ -168,6 +178,13 @@ fn failure_shown(code: &str, supervised: bool, home: &Path) -> Option<CompanionF
             setting: None,
         })
     })
+}
+
+/// Whether a row shows `f`. An install whose first start failed was undone
+/// (it isn't `ours`), and its row still says why until the next try. One you
+/// run yourself isn't Lodestar's to explain.
+fn failure_on_row(f: &CompanionFailure, ours: bool, runs: CompanionRuns) -> bool {
+    ours || runs == CompanionRuns::Lodestar && START_CODES.contains(&f.code.as_str())
 }
 
 /// This platform, and whether it's a container. Stricter than the About
@@ -219,6 +236,9 @@ impl Run for Unwired {
         Box::pin(async { false })
     }
     fn refusal(&self, _: &CompanionId) -> Option<&'static str> {
+        None
+    }
+    fn outcome(&self, _: &CompanionId) -> Option<Outcome> {
         None
     }
 }
@@ -632,6 +652,7 @@ async fn start_with(
         crawl_interface,
         changing: Arc::default(),
         routing: Arc::default(),
+        watched: Arc::default(),
         #[cfg(test)]
         park: None,
     });
@@ -873,6 +894,9 @@ impl Run for Wiring {
     }
     fn refusal(&self, id: &CompanionId) -> Option<&'static str> {
         self.supervised.get().and_then(|s| s.refusal(id))
+    }
+    fn outcome(&self, id: &CompanionId) -> Option<Outcome> {
+        self.supervised.get().and_then(|s| s.outcome(id))
     }
 }
 
@@ -1452,6 +1476,8 @@ pub struct Service {
     /// restart and is refused `busy` before it saves, so the route a
     /// started restart reads is the one its answer reports.
     routing: Arc<tokio::sync::Mutex<()>>,
+    /// What the watch last saw of the companions you added, once it runs.
+    watched: Arc<OnceLock<tokio::sync::watch::Receiver<lodestar_companions::watch::Watched>>>,
     /// A test's pause inside a native install, once it holds the lock:
     /// says so on the first, waits for the second.
     #[cfg(test)]
@@ -1533,6 +1559,17 @@ fn refused(e: ManagerError) -> CompanionsError {
             step: "login",
             code: STORE_FAILED,
         } => CompanionsError::Refused("login_not_saved"),
+        // It was started and never answered: undone, and the code says how
+        // far it got.
+        ManagerError::Step {
+            step: "health",
+            code,
+        } if START_CODES.contains(&code) => CompanionsError::Refused(code),
+        // Told before a start was tried.
+        ManagerError::Step {
+            step: "start",
+            code: PORT_IN_USE,
+        } => CompanionsError::Refused("start_port_taken"),
         // A new password for its web login: yours to change in it, or it
         // didn't take the new one (it isn't running, say).
         ManagerError::Step {
@@ -1666,6 +1703,7 @@ impl Service {
             crawl_interface: self.crawl_interface.clone(),
             changing: self.changing.clone(),
             routing: self.routing.clone(),
+            watched: self.watched.clone(),
             #[cfg(test)]
             park: self.park.clone(),
         }
@@ -1734,10 +1772,17 @@ impl Service {
         let installed = present.as_ref().and_then(|p| p.version.clone());
         // A journal that can't be read isn't Lodestar's install, for this.
         let ours = self.installed(&e.id).unwrap_or(false);
+        // One Lodestar installed is judged by its own health, whatever
+        // address was added before.
+        let added = if ours { None } else { self.added_at(e)? };
         let runs = if ours {
             CompanionRuns::Lodestar
         } else if self.added(&e.id)? || present.is_some() {
             // Added, or detected running: someone else runs it.
+            CompanionRuns::Yours
+        } else if added.is_some() && (self.host.in_container || refusal.is_some()) {
+            // Only its address was added, and there's no install to offer
+            // here. Where there is one, this says where that would run.
             CompanionRuns::Yours
         } else if self.host.in_container {
             CompanionRuns::OwnContainer
@@ -1767,6 +1812,7 @@ impl Service {
             None
         };
         Ok(Companion {
+            added,
             available,
             credentials: self
                 .listed(&e.id, ours)?
@@ -1778,7 +1824,9 @@ impl Service {
                 .and(present.as_ref())
                 .map(|p| health(p.health)),
             egress,
-            failure: ours.then(|| self.failure(&e.id)).flatten(),
+            failure: self
+                .failure(&e.id)
+                .filter(|f| failure_on_row(f, ours, runs)),
             id: e.id.as_str().to_owned(),
             installed: installed.map(|v| v.as_str().to_owned()),
             interface,
@@ -1940,6 +1988,51 @@ impl Service {
     /// The lock a native install and the guided steps share.
     pub(crate) fn changes(&self) -> Arc<tokio::sync::Mutex<()>> {
         self.changing.clone()
+    }
+
+    /// The watch over the companions you added runs: their rows show what
+    /// it sees.
+    pub(crate) fn wire_watch(
+        &self,
+        watched: tokio::sync::watch::Receiver<lodestar_companions::watch::Watched>,
+    ) {
+        let _ = self.watched.set(watched);
+    }
+
+    /// Where you added `e`, and what the watch last saw there: a result for
+    /// an earlier address never shows. Blocking.
+    fn added_at(&self, e: &Entry) -> Result<Option<CompanionAdded>, CompanionsError> {
+        use lodestar_companions::{guided, watch::Seen};
+        let runtime = crate::companion_wiring::runtime(self.host.in_container);
+        let (target, confirmed) = {
+            let store = self
+                .rows
+                .0
+                .lock()
+                .map_err(|_| CompanionsError::Internal("store"))?;
+            let text = |k: &str| store.setting_text(k).ok().flatten();
+            match guided::Record::read(e, runtime, text) {
+                Some(r) => (r.target, true),
+                None => match guided::unconfirmed(e, runtime, text) {
+                    Some(t) => (t, false),
+                    None => return Ok(None),
+                },
+            }
+        };
+        let seen = self.watched.get().and_then(|w| {
+            let w = w.borrow();
+            let (at, seen) = w.get(&e.id)?;
+            (*at == target).then_some(match seen {
+                Seen::Healthy => CompanionSeen::Answers,
+                Seen::Unhealthy => CompanionSeen::AnswersOtherwise,
+                Seen::Missing => CompanionSeen::NoAnswer,
+            })
+        });
+        Ok(Some(CompanionAdded {
+            address: crate::companion_wiring::target_url(&target),
+            confirmed,
+            seen,
+        }))
     }
 
     /// Whether you added `id` and confirmed it (CMP-5g-2's `origin` row).
@@ -2763,7 +2856,13 @@ impl CompanionsApi for Service {
         Box::pin(async move {
             let e = self.entry(&id)?;
             self.off(move |s| {
-                if !s.installed(&e.id)? {
+                // An install undone because its first start failed: what it
+                // said is kept until it's started again, and may say why.
+                let undone = s
+                    .manager
+                    .not_configured(&e.id)
+                    .is_some_and(|c| START_CODES.contains(&c));
+                if !undone && !s.installed(&e.id)? {
                     return Err(CompanionsError::Refused("not_installed"));
                 }
                 let lines = s.live.logs(&e.id)?;
@@ -3226,9 +3325,9 @@ pub(crate) mod post_rules {
         if root.starts_with(&data) || data.starts_with(root) || parent.starts_with(&data) {
             return Err(NativeError::Data);
         }
-        // The parent opened with no link anywhere on the way, where the
-        // kernel can (openat2): the check above and this open then name the
-        // same folder, and the folder is made and opened in it.
+        // The parent opened with no link anywhere on the way (Linux): the
+        // check above and this open then name the same folder, and the
+        // folder is made and opened in it.
         let name = root.file_name().ok_or(NativeError::Link)?;
         let link = |e: Errno| match e {
             Errno::LOOP | Errno::NOTDIR => NativeError::Link,
@@ -3283,27 +3382,13 @@ pub(crate) mod post_rules {
         }
     }
 
-    /// Opens the folder `path` with no symbolic link anywhere on the way
-    /// (`openat2` with `RESOLVE_NO_SYMLINKS`). `None` where the kernel or
-    /// the platform has no `openat2`: the caller's own checks then stand
-    /// alone.
+    /// Opens the folder `path` with no symbolic link anywhere on the way, as
+    /// a companion's sandbox opens what it grants. `None` off Linux: the
+    /// caller's own checks then stand alone.
     pub(crate) fn open_no_links(path: &Path) -> Result<Option<OwnedFd>, Errno> {
         #[cfg(target_os = "linux")]
         {
-            use rustix::fs::ResolveFlags;
-            match rustix::fs::openat2(
-                rustix::fs::CWD,
-                path,
-                OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-                Mode::empty(),
-                ResolveFlags::NO_SYMLINKS,
-            ) {
-                Ok(fd) => Ok(Some(fd)),
-                // No openat2, or a seccomp filter refusing it: the other
-                // checks stand alone, as on older kernels.
-                Err(Errno::NOSYS | Errno::PERM) => Ok(None),
-                Err(e) => Err(e),
-            }
+            lodestar_companions::supervise::limits_linux::open_no_links(path, true).map(Some)
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -3658,6 +3743,7 @@ pub(crate) fn test_service(
         crawl_interface: None,
         changing: Arc::default(),
         routing: Arc::default(),
+        watched: Arc::default(),
         park: None,
     })
 }
@@ -3892,15 +3978,25 @@ mod tests {
         host: Host,
         live: Arc<dyn Live>,
     ) -> Service {
+        service_with(dir, catalogue, host, live, Arc::new(Unwired))
+    }
+
+    /// [`service`], whose manager starts with `run`.
+    fn service_with(
+        dir: &std::path::Path,
+        catalogue: &'static Catalogue,
+        host: Host,
+        live: Arc<dyn Live>,
+        run: Arc<dyn Run>,
+    ) -> Service {
         let store = store(dir);
-        let unwired = Arc::new(Unwired);
         let (m, secrets) = manager_with(
             dir.to_path_buf(),
             store.clone(),
             catalogue,
             host,
-            unwired.clone(),
-            unwired,
+            run,
+            Arc::new(Unwired),
         )
         .unwrap();
         Service {
@@ -3914,6 +4010,7 @@ mod tests {
             crawl_interface: None,
             changing: Arc::default(),
             routing: Arc::default(),
+            watched: Arc::default(),
             park: None,
         }
     }
@@ -5209,6 +5306,8 @@ mod tests {
             state: lodestar_companions::supervise::State::Running,
             restarts: 0,
             last_exit: None,
+            ended: None,
+            not_started: None,
             run: 1,
             up: true,
             pid: None,
@@ -5340,23 +5439,40 @@ mod tests {
         assert!(c.wiring.supervised.get().is_some());
         assert!(c.wiring.ready().is_ok());
         let wiring = c.wiring.clone();
-        c.shutdown().await;
         // A program in an installed version's folder, so the start gets as
         // far as the supervisor's lock.
         let install = dir.path().join("companions/qbittorrent/5.1.2");
         std::fs::create_dir_all(&install).unwrap();
         let executable = install.join("qbittorrent");
         std::fs::write(&executable, b"never run").unwrap();
-        let launch = Launch {
+        let launch = |prepare| Launch {
             id: qbt.clone(),
-            executable,
-            install,
+            executable: executable.clone(),
+            install: install.clone(),
             args: Vec::new(),
             target: Target::Loopback(lodestar_companions::inputs::PortNumber::new(8080).unwrap()),
             secrets: Vec::new(),
-            prepare: None,
+            prepare,
         };
-        assert_eq!(wiring.start(launch).await, Err("shutting_down"));
+        // How far a start got is the supervisor's answer, passed on.
+        assert_eq!(wiring.outcome(&qbt), None);
+        #[cfg(target_os = "linux")]
+        {
+            wiring
+                .start(launch(Some(Arc::new(|| false))))
+                .await
+                .unwrap();
+            let told = async {
+                while !matches!(wiring.outcome(&qbt), Some(Outcome::NotStarted(_))) {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            };
+            let told = tokio::time::timeout(std::time::Duration::from_secs(20), told).await;
+            told.expect("the supervisor's answer never came");
+            wiring.stop(&qbt).await;
+        }
+        c.shutdown().await;
+        assert_eq!(wiring.start(launch(None)).await, Err("shutting_down"));
         // Inside a container nothing is native: unwired.
         let dir = tempfile::tempdir().unwrap();
         let docker = Host {
@@ -6543,6 +6659,100 @@ mod tests {
         assert!(!writable(&dir.join("missing")));
     }
 
+    /// How far a start got is the answer to the install and what the row
+    /// says, also once the install is undone; nothing else outlasts it.
+    #[test]
+    fn an_undone_install_still_says_why() {
+        let home = Path::new("/data/home");
+        for code in START_CODES {
+            let e = ManagerError::Step {
+                step: "health",
+                code,
+            };
+            assert_eq!(super::refused(e), CompanionsError::Refused(code));
+            // Lodestar still trying to start it hides nothing.
+            for supervised in [false, true] {
+                let f = failure_shown(code, supervised, home).unwrap();
+                assert_eq!((f.code.as_str(), &f.file, &f.setting), (code, &None, &None));
+                assert!(failure_on_row(&f, true, CompanionRuns::Lodestar));
+                assert!(failure_on_row(&f, false, CompanionRuns::Lodestar));
+                assert!(!failure_on_row(&f, false, CompanionRuns::Yours));
+            }
+        }
+        let f = failure_shown("unhealthy", false, home).unwrap();
+        assert!(failure_on_row(&f, true, CompanionRuns::Lodestar));
+        assert!(!failure_on_row(&f, false, CompanionRuns::Lodestar));
+    }
+
+    /// Starts anything; nothing it starts gets well, and it ended.
+    #[cfg(target_os = "linux")]
+    struct NeverWell;
+
+    #[cfg(target_os = "linux")]
+    impl Run for NeverWell {
+        fn start(&self, _: Launch) -> BoxFuture<'_, Result<(), &'static str>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn healthy<'a>(&'a self, _: &'a CompanionId, _: &'a Target) -> BoxFuture<'a, bool> {
+            Box::pin(async { false })
+        }
+        fn stop<'a>(&'a self, _: &'a CompanionId) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+        fn ready_run(&self, _: &CompanionId) -> Option<u64> {
+            None
+        }
+        fn recheck<'a>(&'a self, _: &'a CompanionId, _: &'a Target) -> BoxFuture<'a, bool> {
+            Box::pin(async { false })
+        }
+        fn refusal(&self, _: &CompanionId) -> Option<&'static str> {
+            None
+        }
+        fn outcome(&self, _: &CompanionId) -> Option<Outcome> {
+            Some(Outcome::Ended(1))
+        }
+    }
+
+    /// The row of an install that was undone says why, and its log can be
+    /// read; one that was never tried has neither.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_undone_installs_row_has_its_reason_and_its_log() {
+        use lodestar_companions::state::{Op, OpKind, Record, Step, save};
+        let dir = tempfile::tempdir().unwrap();
+        let live = Arc::new(Ring("canary".into()));
+        let s = service_with(dir.path(), pinned(), NATIVE, live, Arc::new(NeverWell));
+        let not = Err(CompanionsError::Refused("not_installed"));
+        assert_eq!(s.get("qbittorrent".into()).await.unwrap().failure, None);
+        assert_eq!(s.logs("qbittorrent".into()).await, not);
+
+        installed(&s, dir.path(), "qbittorrent").await;
+        stored(&s, "qbittorrent", Field::WebUiPassword);
+        let qbt = CompanionId::parse("qbittorrent").unwrap();
+        let version = Version::parse("5.1.2").unwrap();
+        let home = dir.path().join("companions/qbittorrent");
+        std::fs::create_dir_all(home.join(version.as_str())).unwrap();
+        assert!(s.manager.start(&qbt).await.is_err());
+        assert_eq!(s.manager.not_configured(&qbt), Some("start_ended"));
+
+        // Undone, as a first install is.
+        let op = Op {
+            kind: OpKind::Install,
+            version: Some(version),
+            step: Step::Committed,
+        };
+        let undone = Record {
+            installed: None,
+            op: Some(op),
+        };
+        save(&home, &undone).unwrap();
+        s.manager.recover().await;
+        let row = s.get("qbittorrent".into()).await.unwrap();
+        assert_eq!((row.installed, row.runs), (None, CompanionRuns::Lodestar));
+        assert_eq!(row.failure.unwrap().code, "start_ended");
+        assert_eq!(s.logs("qbittorrent".into()).await.unwrap().len(), 1);
+    }
+
     /// Starts anything, and notes the downloads folder saved as it does.
     #[cfg(unix)]
     struct Folders(Arc<Mutex<Store>>, Mutex<Vec<Option<PathBuf>>>);
@@ -6567,6 +6777,9 @@ mod tests {
             Box::pin(async { true })
         }
         fn refusal(&self, _: &CompanionId) -> Option<&'static str> {
+            None
+        }
+        fn outcome(&self, _: &CompanionId) -> Option<Outcome> {
             None
         }
     }
@@ -6905,21 +7118,18 @@ mod tests {
         assert!(!root.join("gluetun").exists(), "nothing is made in it");
     }
 
-    /// A link anywhere in the parent's path is refused by the open itself
-    /// (openat2), not only by the earlier comparison.
+    /// A link anywhere in the parent's path is refused by the open itself,
+    /// not only by the earlier comparison.
     #[cfg(target_os = "linux")]
     #[test]
     fn natively_no_link_is_followed_on_the_way() {
         let (_t, dir) = plain_tmp();
         md(dir.join("real/inner")).unwrap();
         std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
-        assert!(post_rules::open_no_links(&dir.join("real/inner")).is_ok());
-        match post_rules::open_no_links(&dir.join("link/inner")) {
-            // Kernels without openat2 fall back to the other checks.
-            Ok(None) => {}
-            Ok(Some(_)) => panic!("followed a link"),
-            Err(e) => assert_eq!(e, rustix::io::Errno::LOOP),
-        }
+        let real = post_rules::open_no_links(&dir.join("real/inner"));
+        assert!(real.unwrap().is_some());
+        let link = post_rules::open_no_links(&dir.join("link/inner"));
+        assert_eq!(link.err(), Some(rustix::io::Errno::LOOP));
     }
 
     #[cfg(unix)]

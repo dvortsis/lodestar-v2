@@ -29,6 +29,7 @@ const NONE = { level: 'none', reason: 'landlock_unavailable' };
 /** The sandbox the offers carry. */
 let sandbox: { level: string; reason: string };
 const row = (o: Record<string, unknown>) => ({
+	added: null as { address: string; confirmed: boolean; seen: string | null } | null,
 	available: null,
 	credentials: [],
 	health: null,
@@ -439,6 +440,70 @@ describe('a start that failed', () => {
 		await open();
 		await until(() => expect(text()).toContain('Run as administrator'));
 		expect(text()).toContain(file);
+	});
+	it('says how far a first start got, and shows the log of an install that was undone', async () => {
+		companions[0] = row({ installed: null, health: null, available: '5.1.0' });
+		answers['POST /companions/qbittorrent/install'] = () => {
+			const why = { code: 'start_ended', file: null, setting: null };
+			companions[0] = row({ installed: null, health: null, available: '5.1.0', failure: why });
+			return fail(409, 'start_ended');
+		};
+		answers['GET /companions/qbittorrent/logs'] = () => reply(200, { lines: ['no such library'] });
+		await open();
+		const mine = () =>
+			within(document.querySelector<HTMLElement>('[data-companion="qbittorrent"]')!);
+		expect(mine().queryByRole('button', { name: 'Logs' })).toBeNull();
+		await fireEvent.click(mine().getByRole('button', { name: 'Set up' }));
+		const dialog = await screen.findByRole('dialog', {}, { timeout: 10_000 });
+		await fireEvent.click(within(dialog).getByRole('button', { name: /^(Install|Update)$/ }));
+		await until(() => expect(dialog.textContent).toContain('then stopped by itself'));
+		await fireEvent.keyDown(dialog, { key: 'Escape' });
+		await until(() => expect(screen.queryByRole('dialog')).toBeNull());
+		await until(() => expect(text()).toContain("qBittorrent didn't start"));
+		await fireEvent.click(mine().getByRole('button', { name: 'Logs' }));
+		await until(() => expect(text()).toContain('no such library'));
+	});
+	it.each([
+		['start_no_answer', "started but didn't answer"],
+		['start_ended', 'then stopped by itself'],
+		['start_not_made', "Lodestar couldn't start it"],
+		['start_port_taken', 'Another program uses its port']
+	])('says what %s means', async (code, words) => {
+		companions[1] = failed({ code, file: null, setting: null });
+		await open();
+		await until(() => expect(text()).toContain(words));
+		expect(text()).not.toContain('refused its own settings');
+	});
+	it.each([
+		// Undone, and its row says why: once is enough.
+		['the same reason', 'start_ended', 'start_ended', null],
+		// The reason on the row is an earlier try's.
+		['an earlier reason', 'start_ended', 'busy', /Something else is changing/],
+		// The earlier version runs again, so its row says nothing.
+		['a rolled-back update', null, 'start_no_answer', /started but didn't answer/]
+	])('a dialog closed meanwhile, with %s on the row', async (_, onRow, code, said) => {
+		const failure = onRow && { code: onRow, file: null, setting: null };
+		companions[0] = row({ installed: '5.0.0', available: '5.0.1', failure });
+		let release = () => {};
+		const gate = new Promise<void>((r) => (release = r));
+		answers['POST /companions/qbittorrent/install'] = (() =>
+			gate.then(() => fail(409, code))) as never;
+		await open();
+		await fireEvent.click(screen.getByRole('button', { name: 'Update' }));
+		const dialog = await screen.findByRole('dialog', {}, { timeout: 10_000 });
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Update' }));
+		await until(() => expect(posts()).toHaveLength(1));
+		await fireEvent.keyDown(dialog, { key: 'Escape' });
+		await until(() => expect(screen.queryByRole('dialog')).toBeNull());
+		release();
+		const mine = document.querySelector<HTMLElement>('[data-companion="qbittorrent"]')!;
+		if (said) await within(mine).findByText(said, {}, { timeout: 10_000 });
+		// The button stops loading once the answer is dealt with.
+		await until(() =>
+			expect(within(mine).getByRole('button', { name: 'Update' })).toHaveProperty('disabled', false)
+		);
+		const times = (text() ?? '').split('then stopped by itself').length - 1;
+		expect(times).toBe(onRow ? 1 : 0);
 	});
 	it('says to make a new key when there is none', async () => {
 		companions[1] = failed({ code: 'api_key_missing', file: null, setting: null });
@@ -915,6 +980,94 @@ describe('remove, regenerate, restart', () => {
 });
 
 describe('detect, add and templates', () => {
+	const added = (seen: string | null, confirmed = false) =>
+		row({ runs: 'yours', added: { address: 'http://192.168.1.5:8080', confirmed, seen } });
+	it.each([
+		['answers', 'Something there answers as qBittorrent would.'],
+		['answers_otherwise', 'Something answers there, but not as qBittorrent does.'],
+		['no_answer', "Lodestar can't reach it there."],
+		[null, 'Not checked yet.'],
+		['a_newer_state', 'Not checked yet.']
+	])('says what the checks see at the address you added: %s', async (seen, words) => {
+		companions[0] = added(seen);
+		await open();
+		await until(() => expect(document.querySelector('[data-added]')).toBeTruthy());
+		const at = document.querySelector('[data-added]')!;
+		expect(at.textContent).toContain('http://192.168.1.5:8080');
+		expect(at.textContent).toContain(words);
+		expect(document.body.textContent).not.toContain('a_newer_state');
+	});
+	it('says it when an added address answers later, with the screen left open', async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			companions[0] = added('no_answer');
+			await open();
+			await until(() => expect(document.querySelector('[data-added="no_answer"]')).toBeTruthy());
+			companions[0] = added('answers');
+			await vi.advanceTimersByTimeAsync(30_000);
+			await until(() => expect(document.querySelector('[data-added="answers"]')).toBeTruthy());
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+	it('reads an unchecked row often at first, then every 30 seconds, and not in a hidden tab', async () => {
+		let count = 0;
+		const reads = () => count;
+		answers['GET /companions/qbittorrent'] = () => {
+			count += 1;
+			return reply(200, companions[0]);
+		};
+		let state: DocumentVisibilityState = 'visible';
+		const visible = vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => state);
+		const show = (to: DocumentVisibilityState) => {
+			state = to;
+			document.dispatchEvent(new Event('visibilitychange'));
+		};
+		vi.useFakeTimers();
+		try {
+			companions[0] = added(null);
+			render(CompanionsScreen);
+			await vi.waitFor(() => expect(document.querySelector('[data-added]')).toBeTruthy());
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(reads()).toBe(10);
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(reads()).toBe(12);
+			show('hidden');
+			await vi.advanceTimersByTimeAsync(300_000);
+			expect(reads()).toBe(12);
+			show('visible');
+			expect(reads()).toBe(13);
+		} finally {
+			vi.useRealTimers();
+			visible.mockRestore();
+		}
+	});
+	it('removes an added address once you confirm, and says nothing was removed when it fails', async () => {
+		companions[0] = added('no_answer');
+		answers['POST /companions/qbittorrent/guided/forget'] = () => fail(409, 'busy');
+		await open();
+		const press = async (choice: string) => {
+			await fireEvent.click(await screen.findByRole('button', { name: 'Remove address' }));
+			const dialog = await screen.findByRole('dialog');
+			await fireEvent.click(within(dialog).getByRole('button', { name: choice }));
+			await until(() => expect(screen.queryByRole('dialog')).toBeNull());
+		};
+		await press('Cancel');
+		expect(posts()).toEqual([]);
+		await press('Remove address');
+		await until(() => expect(document.body.textContent).toContain('Something else is changing'));
+		expect(document.querySelector('[data-added]')).toBeTruthy();
+		answers['POST /companions/qbittorrent/guided/forget'] = () => {
+			companions[0] = row({});
+			return reply(200, { credential_in_use: false, deleted: [], id: 'qbittorrent' });
+		};
+		await press('Remove address');
+		await until(() => expect(document.body.textContent).toContain('Address removed.'));
+		expect(bodies['POST /companions/qbittorrent/guided/forget']).toEqual({
+			confirm: 'qbittorrent'
+		});
+		expect(document.querySelector('[data-added]')).toBeNull();
+	});
 	it('adds a detected companion with the server target, not a guess', async () => {
 		answers['POST /companions/detect'] = () =>
 			reply(200, {

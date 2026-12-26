@@ -5,10 +5,12 @@
 	import { resolve } from '$app/paths';
 	import { onMount } from 'svelte';
 	import { m } from '$lib/paraglide/messages.js';
-	import { PAGE_BODY_MANUSCRIPT, PAGE_FRAME, PAGE_H1 } from '../layout/classes';
+	import { PAGE_BODY, PAGE_FRAME, PAGE_H1 } from '../layout/classes';
+	import { PAGE_COLUMN, PAGE_INTRO } from '../layout/reading';
 	import { CHAPTERS } from './chapters';
 	import type { HelpSlug } from './slug';
 	import { guideUrl, loadRepository } from './repository';
+	import { pageTitle } from '$lib/shell/page-title.svelte';
 
 	interface Props {
 		slug: HelpSlug;
@@ -37,62 +39,66 @@
 		() => m.help_problem_report_2(),
 		() => m.help_problem_report_3()
 	];
+
+	pageTitle(() => chapter.title());
 </script>
 
-<svelte:head><title>{chapter.title()} · Lodestar</title></svelte:head>
-
 <div class={PAGE_FRAME} data-page-frame="">
-	<div class={PAGE_BODY_MANUSCRIPT}>
-		<p><a class="link ls-focus target text-small" href={resolve('/help')}>{m.help_back()}</a></p>
-		<h1 class={PAGE_H1} tabindex="-1">{chapter.title()}</h1>
-		<p class="text-body-lg text-muted-text">{chapter.lead()}</p>
-		<ul class="flex list-disc flex-col gap-2 ps-4" data-testid="help-items">
-			{#each chapter.items as item, i (i)}
-				<li>
-					{item()}
-					{#if TermHelp && chapter.terms?.[i]}<TermHelp term={chapter.terms[i]} />{/if}
-				</li>
-			{/each}
-		</ul>
-		{#if chapter.note}<p class="text-muted-text">{chapter.note()}</p>{/if}
-		{#if slug === 'problem'}
-			<h2 class="text-title font-semibold">{m.help_problem_logs_title()}</h2>
-			<ul class="flex list-disc flex-col gap-2 ps-4">
-				{#each logs as item, i (i)}<li>{item()}</li>{/each}
+	<div class={PAGE_BODY}>
+		<div class={PAGE_COLUMN}>
+			<a class="ls-focus target w-fit text-primary underline" href={resolve('/help')}
+				>{m.help_back()}</a
+			>
+			<h1 class={PAGE_H1} tabindex="-1">{chapter.title()}</h1>
+			<p class={PAGE_INTRO}>{chapter.lead()}</p>
+			<ul class="flex list-disc flex-col gap-2 ps-4" data-testid="help-items">
+				{#each chapter.items as item, i (i)}
+					<li>
+						{item()}
+						{#if TermHelp && chapter.terms?.[i]}<TermHelp term={chapter.terms[i]} />{/if}
+					</li>
+				{/each}
 			</ul>
-			<h2 class="text-title font-semibold">{m.help_problem_report_title()}</h2>
-			<ul class="flex list-disc flex-col gap-2 ps-4">
-				{#each report as item, i (i)}<li>{item()}</li>{/each}
-			</ul>
-			{#if repo}
-				<p>
+			{#if chapter.note}<p class="text-muted-text">{chapter.note()}</p>{/if}
+			{#if slug === 'problem'}
+				<h2 class="text-title font-semibold">{m.help_problem_logs_title()}</h2>
+				<ul class="flex list-disc flex-col gap-2 ps-4">
+					{#each logs as item, i (i)}<li>{item()}</li>{/each}
+				</ul>
+				<h2 class="text-title font-semibold">{m.help_problem_report_title()}</h2>
+				<ul class="flex list-disc flex-col gap-2 ps-4">
+					{#each report as item, i (i)}<li>{item()}</li>{/each}
+				</ul>
+				{#if repo}
+					<p>
+						<!-- eslint-disable svelte/no-navigation-without-resolve -- an external https link to the build's repository (repository.ts) -->
+						<a
+							class="link ls-focus"
+							href="{repo}/issues/new"
+							target="_blank"
+							rel="noopener noreferrer"
+							data-testid="help-issue">{m.help_problem_issue()}</a
+						>
+						<!-- eslint-enable svelte/no-navigation-without-resolve -->
+					</p>
+				{/if}
+			{/if}
+			<p class="text-small text-muted-text">
+				{#if repo}
 					<!-- eslint-disable svelte/no-navigation-without-resolve -- an external https link to the build's repository (repository.ts) -->
 					<a
 						class="link ls-focus"
-						href="{repo}/issues/new"
+						href={guideUrl(repo, chapter.guide)}
 						target="_blank"
 						rel="noopener noreferrer"
-						data-testid="help-issue">{m.help_problem_issue()}</a
+						data-testid="help-guide">{m.help_guide()}</a
 					>
 					<!-- eslint-enable svelte/no-navigation-without-resolve -->
-				</p>
-			{/if}
-		{/if}
-		<p class="text-small text-muted-text">
-			{#if repo}
-				<!-- eslint-disable svelte/no-navigation-without-resolve -- an external https link to the build's repository (repository.ts) -->
-				<a
-					class="link ls-focus"
-					href={guideUrl(repo, chapter.guide)}
-					target="_blank"
-					rel="noopener noreferrer"
-					data-testid="help-guide">{m.help_guide()}</a
-				>
-				<!-- eslint-enable svelte/no-navigation-without-resolve -->
-				{m.help_guide_note()}
-			{:else}
-				{m.help_guide_offline()}
-			{/if}
-		</p>
+					{m.help_guide_note()}
+				{:else}
+					{m.help_guide_offline()}
+				{/if}
+			</p>
+		</div>
 	</div>
 </div>

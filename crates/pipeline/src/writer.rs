@@ -30,6 +30,7 @@ use lodestar_store::{
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, interval_at};
 
+use crate::books::{Owed, Rows, Taken};
 use crate::coordinator::Coordinator;
 use crate::gate::{Excluded, GateStats, Origin};
 use crate::have::{Bloom, Have, capacity_for};
@@ -196,7 +197,7 @@ impl WriteFailures {
 
 /// A write to the saved fetch queue. `done` hears whether it's durable.
 pub(crate) enum QueueWrite {
-    /// The periodic save: these rows replace the saved ones.
+    /// The periodic save: who holds each saved row now.
     Save {
         rows: Vec<QueuedKey>,
         done: oneshot::Sender<bool>,
@@ -270,6 +271,10 @@ pub(crate) struct Writer {
     pub have: Arc<Have>,
     pub funnel: Arc<FunnelCounts>,
     pub rollups: Arc<Rollups>,
+    /// Counts and rows that go with the next flush.
+    pub owed: Owed,
+    /// When the last flush took the counts; `None` before the first.
+    pub flushed: Option<Instant>,
     pub filter: Arc<Handle>,
     pub sealer: Option<Arc<Sealer>>,
     /// The node's parse pool, for judging a held cache file again.
@@ -880,6 +885,8 @@ pub(crate) struct Ingest {
     /// by event time already added ([`crate::rollups::funnel_events`]), so
     /// a retry never counts them twice.
     counters: Vec<Counter>,
+    /// The saved queue's rows that go with `cohorts` ([`crate::books`]).
+    rows: Rows,
     class_gen: Option<i64>,
     lists_epoch: i64,
     /// The core epoch of the engine that judged the batch, read with
@@ -1175,14 +1182,24 @@ impl Writer {
         while let Ok(batch) = io.swarm.try_recv() {
             swarm.extend(batch);
         }
-        let queue = io.finish.await.unwrap_or_default();
-        let queued = queue.len();
+        // None when the pool or the prepare task ended in a panic.
+        let queue = io.finish.await.ok();
+        let queued = queue.as_ref().map_or(0, Vec::len);
         self.commit(Vec::new(), Vec::new(), swarm, Vec::new(), &io.retry)
+            .await;
+        // The counts last: every batch before this one has ended its leases.
+        self.commit(Vec::new(), Vec::new(), Vec::new(), Vec::new(), &io.retry)
             .await;
         if self.stats.errors.load(Ordering::Relaxed) != errors {
             failed.push(stop_save::COMMIT);
         }
-        if !self.save_queue(queue).await {
+        // Without the queue the saved one stays: an empty save could remove
+        // it (`Store::refresh_fetch_queue`, after changes were dropped).
+        let saved = match queue {
+            Some(queue) => self.save_queue(queue).await,
+            None => false,
+        };
+        if !saved {
             failed.push(stop_save::QUEUE);
         }
         // One more try for holds still waiting, whatever their backoff.
@@ -1580,8 +1597,26 @@ impl Writer {
         // its first try, which costs nothing but a second look.
         let judged_under = self.filter.current().version;
         let committing = self.judge(committing).await;
-        let cohorts = self.funnel.drain();
-        let mut counters = self.rollups.drain();
+        // The counts, and the saved rows that go with them, wait for the
+        // flush tick, whose batch is empty: written with every batch, they'd
+        // cost more of the disk than the torrents. A batch takes them only
+        // when the tick is late.
+        let flush = committing.is_empty() && touches.is_empty() && swarm.is_empty()
+            || (self.flushed).is_none_or(|at| at.elapsed() >= 2 * self.cfg.flush_every);
+        let Taken {
+            cohorts,
+            mut counters,
+            rows,
+        } = if flush {
+            let now = self.coordinator.books.drain(&self.funnel, &self.rollups);
+            let taken = self.owed.with(now);
+            if !(taken.cohorts.is_empty() && taken.counters.is_empty() && taken.rows.is_empty()) {
+                self.flushed = Some(Instant::now());
+            }
+            taken
+        } else {
+            Taken::default()
+        };
         // The same transitions by event time, at the flush (B11b).
         counters.extend(crate::rollups::funnel_events(&cohorts, unix_now()));
         if committing.is_empty()
@@ -1590,6 +1625,7 @@ impl Writer {
             && events.is_empty()
             && cohorts.is_empty()
             && counters.is_empty()
+            && rows.is_empty()
         {
             return None;
         }
@@ -1603,6 +1639,7 @@ impl Writer {
             events,
             cohorts,
             counters,
+            rows,
             class_gen,
             lists_epoch,
             core_epoch,
@@ -1655,6 +1692,7 @@ impl Writer {
             events,
             cohorts,
             counters,
+            rows,
             class_gen,
             lists_epoch,
             core_epoch,
@@ -1788,6 +1826,7 @@ impl Writer {
                     &swarm,
                     &cohorts,
                     &counters,
+                    &rows,
                     &events,
                     backfill_until,
                     now,
@@ -1844,6 +1883,7 @@ impl Writer {
                     events,
                     cohorts,
                     counters,
+                    rows,
                     class_gen,
                     lists_epoch,
                     core_epoch,
@@ -2056,7 +2096,9 @@ impl Writer {
                     .iter()
                     .find(|(j, _, _)| *j == i)
                     .map_or((lease.cohort, lease.source), |&(_, c, s)| (c, s));
-                self.funnel.record(cohort, source, Stage::Stored, None);
+                self.coordinator.books.ended(&c.results.key, &lease, || {
+                    self.funnel.record(cohort, source, Stage::Stored, None);
+                });
             }
             if new {
                 self.stats.stored.fetch_add(1, Ordering::Relaxed);
@@ -2286,11 +2328,13 @@ impl Writer {
     /// A batch no try will write: its results counted as store failures
     /// (a cache file as the cache's error), its holds written again until
     /// they are, its leases left held, so its keys aren't fetched again
-    /// this run. Its counts are lost.
+    /// this run. What the funnel needs of its counts goes with the next
+    /// batch; the rest are lost.
     fn lose(&mut self, batch: Ingest) {
         self.hold_retry.queue(commit_holds(&batch.committing, &[]));
         let (leased, cache) = batch.counts();
         self.gate.exclude(Excluded::StoreFailed, leased);
+        self.owed.keep(batch.cohorts, &batch.counters, batch.rows);
         self.stats
             .torrent_cache
             .errors
@@ -3633,8 +3677,10 @@ impl Writer {
     }
 
     /// Whether the queue is saved.
-    async fn save_queue(&mut self, queue: Vec<QueuedKey>) -> bool {
-        self.write_queue(move |store| store.save_fetch_queue(&queue))
+    async fn save_queue(&mut self, mut queue: Vec<QueuedKey>) -> bool {
+        // A refetch is never saved.
+        queue.retain(|q| crate::in_funnel(q.cohort));
+        self.write_queue(move |store| store.refresh_fetch_queue(&queue))
             .await
     }
 
@@ -4284,6 +4330,40 @@ fn judge_again(engine: &Engine, sealer: Option<&Sealer>, committing: &mut [Commi
 pub(crate) fn rejudge(engine: &Engine, r: &mut Results, discovered_at: i64, now: i64) -> Verdict {
     // An always-adult source found it: adult whatever the rules say.
     let (verdict, fix, trail) = judge_results(engine, r, r.source_adult, discovered_at, now);
+    keep_judgment(r, fix, trail);
+    verdict
+}
+
+/// [`rejudge`] on a worker, which judges a torrent with another reading
+/// only within `cap` ([`crate::source_adult::judge_within`]).
+pub(crate) fn rejudge_within(
+    engine: &Engine,
+    r: &mut Results,
+    discovered_at: i64,
+    now: i64,
+    cap: lodestar_sources::parse::JudgedCap,
+) -> Result<Verdict, crate::source_adult::TooHeavy> {
+    let mut trail = lodestar_filter::Trail::default();
+    let weighs = crate::stages::prepared_weight(&r.torrent, &r.files, &r.class, &r.verdict);
+    let other = Other::of(&r.torrent.name, &r.files, r.torrent.legacy_encoding());
+    let (verdict, fix) = with_item(r, discovered_at, now, |item, facts| {
+        crate::source_adult::judge_within(
+            engine,
+            item,
+            facts,
+            r.source_adult,
+            now,
+            Some(&mut trail),
+            &other,
+            (weighs, Some(cap)),
+        )
+    })?;
+    keep_judgment(r, fix, trail);
+    Ok(verdict)
+}
+
+/// Keeps what a second judgment of `r` found beside its verdict.
+fn keep_judgment(r: &mut Results, fix: Option<bool>, trail: lodestar_filter::Trail) {
     r.trail = trail;
     if fix != r.fix {
         r.torrent.enrichment = Some(crate::enrich::enrich_with_rule(
@@ -4293,7 +4373,6 @@ pub(crate) fn rejudge(engine: &Engine, r: &mut Results, discovered_at: i64, now:
         ));
         r.fix = fix;
     }
-    verdict
 }
 
 /// `r` through the filter as it's classified, in each of its readings, as
@@ -4684,6 +4763,7 @@ fn transaction(
     swarm: &[SwarmUpdate],
     cohorts: &[CohortCount],
     counters: &[Counter],
+    rows: &Rows,
     events: &[Event],
     backfill_until: i64,
     now: i64,
@@ -4865,6 +4945,10 @@ fn transaction(
         swarm,
         counters,
         cohorts,
+        queue: lodestar_store::QueueDelta {
+            ended: &rows.ended,
+            added: &rows.added,
+        },
         events,
         filtered: &filtered,
         hold_sigs: &hold_sigs,
@@ -5341,6 +5425,8 @@ mod tests {
             have: Arc::new(Have::new(1024)),
             funnel: Arc::default(),
             rollups: Arc::default(),
+            owed: Owed::default(),
+            flushed: None,
             filter: Arc::new(Handle::new(engine())),
             sealer: None,
             parses: crate::parse::Parses::main(16 << 20),
@@ -9092,7 +9178,7 @@ mod tests {
     #[tokio::test]
     async fn a_stop_names_its_failed_saves_and_records_no_stop_event() {
         use lodestar_store::QueuedKey;
-        async fn stop(w: Writer, queue: Vec<QueuedKey>) -> Stopped {
+        async fn stop(w: Writer, queue: impl Into<Option<Vec<QueuedKey>>>) -> Stopped {
             let (results_tx, results) = crate::stages::byte_queue(crate::stages::RESULTS_BYTES, 1);
             let (touches_tx, touches) = mpsc::channel(1);
             let (queues_tx, queues) = mpsc::channel(1);
@@ -9113,7 +9199,10 @@ mod tests {
                 cache: mpsc::channel(1).1,
                 stop: lodestar_sources::Shutdown::new().1,
             }));
-            finish_tx.send(queue).unwrap();
+            match queue.into() {
+                Some(queue) => finish_tx.send(queue).unwrap(),
+                None => drop(finish_tx),
+            }
             tokio::time::timeout(Duration::from_secs(10), run)
                 .await
                 .expect("the stop ends")
@@ -9139,12 +9228,49 @@ mod tests {
                 .count()
         };
 
-        let (w, _) = arms_writer();
-        let stopped = stop(w, queue()).await;
+        let (mut w, _) = arms_writer();
+        (w.store.as_mut().unwrap())
+            .save_fetch_queue(&queue())
+            .unwrap();
+        let last = vec![QueuedKey {
+            attempts: 3,
+            ..queue()[0]
+        }];
+        let stopped = stop(w, last.clone()).await;
         assert!(stopped.failed.is_empty(), "{:?}", stopped.failed);
         assert_eq!(stopped.queued, 1);
-        assert_eq!(stopped.store.load_fetch_queue().unwrap().len(), 1);
+        assert_eq!(stopped.store.load_fetch_queue().unwrap(), last);
         assert_eq!(stop_events(&stopped.store), 0, "left to the caller");
+
+        // After the queue's changes were dropped, the last save writes it
+        // whole, without the refetches in flight. With no queue to save,
+        // since the pool ended in a panic, the saved one stays.
+        for last in [Some(()), None] {
+            let (mut w, _) = arms_writer();
+            let store = w.store.as_mut().unwrap();
+            store.save_fetch_queue(&queue()).unwrap();
+            store
+                .set_setting_i64(crate::QUEUE_COUNTED_SETTING, 0)
+                .unwrap();
+            let found = QueuedKey {
+                info_hash: InfoHash([0x42; 20]),
+                ..queue()[0]
+            };
+            let refetch = QueuedKey {
+                info_hash: InfoHash([0x43; 20]),
+                cohort: crate::REFETCH_COHORT,
+                ..queue()[0]
+            };
+            let stopped = stop(w, last.map(|()| vec![found, refetch])).await;
+            let saved = stopped.store.load_fetch_queue().unwrap();
+            if last.is_some() {
+                assert!(stopped.failed.is_empty(), "{:?}", stopped.failed);
+                assert_eq!(saved, [found]);
+            } else {
+                assert_eq!(stopped.failed, [stop_save::QUEUE]);
+                assert_eq!(saved, queue());
+            }
+        }
 
         // A temporary table shadows `fetch_queue` without its columns:
         // the queue save fails, and the stop still ends.
@@ -10743,6 +10869,7 @@ mod tests {
             &[],
             &[],
             &[],
+            &Rows::default(),
             &[],
             0,
             100,
@@ -10829,6 +10956,7 @@ mod tests {
                 &[],
                 &[],
                 &[],
+                &Rows::default(),
                 &[],
                 0,
                 100,
@@ -10955,6 +11083,7 @@ mod tests {
             &[],
             &[],
             &[],
+            &Rows::default(),
             &[],
             0,
             100,
@@ -12978,9 +13107,17 @@ mod tests {
             assert!(w.ingest_backoff.ready());
             let other = results_named("Sintel 2010");
             let key = other.key;
+            // The lost batch's find is counted with the next one, and has its
+            // row: its lease is still open.
+            assert!(!w.owed.is_empty());
             w.commit(vec![leased(&c, other)], vec![], vec![], vec![], &retry)
                 .await;
             assert!(find(&w, key).is_some(), "the next batch is written");
+            w.commit(vec![], vec![], vec![], vec![], &retry).await;
+            assert!(w.owed.is_empty());
+            let rows = w.store.as_ref().unwrap().load_fetch_queue().unwrap();
+            let lost = results_named("Big Buck Bunny").key;
+            assert!(rows.iter().any(|q| q.info_hash == lost), "{rows:?}");
         }
 
         struct Io {

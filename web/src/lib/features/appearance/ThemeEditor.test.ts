@@ -55,7 +55,7 @@ describe('ThemeEditor', () => {
 		await fireEvent.input(screen.getByLabelText('Text, hex value'), {
 			target: { value: START.light.background }
 		});
-		expect(screen.getByText(/checks? fail/)).toBeTruthy();
+		expect(screen.getByText(/^Failed checks in this theme: \d/)).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: 'Save theme' }));
 		expect(onsave).not.toHaveBeenCalled();
 		await fireEvent.click(screen.getByRole('button', { name: 'Use anyway' }));

@@ -1,6 +1,6 @@
 # Appendix B: Settings reference
 
-The fields of the **Lodestar** and **Lodestar-gluetun** Unraid templates, then the settings in the app that you may want to decide on. The recommended value is the safe choice for most setups. Every other setting is explained on its own screen in **Settings**: leave it as it is unless you have a reason.
+The fields of the **Lodestar** and **Lodestar-gluetun** Unraid templates, then the settings in the app that you may want to decide on. The recommended value is the safe choice for most setups. The screens in **Settings** explain the others they show: leave those as they are unless you have a reason.
 
 | Setting | What it does | Recommended | Notes |
 |---|---|---|---|

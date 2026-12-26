@@ -2519,7 +2519,7 @@ impl ClusterHandle {
         o.one(
             "cluster_allowed",
             "gauge",
-            "1 when Allow workers is on.",
+            "1 when workers are on ([cluster] enabled).",
             u8::from(self.allowed()),
         );
         o.one(
@@ -2531,7 +2531,7 @@ impl ClusterHandle {
         o.one(
             "cluster_start_failing",
             "gauge",
-            "1 while Allow workers is on but the cluster port couldn't open and is being tried again.",
+            "1 while workers are on but the cluster port couldn't open and is being tried again.",
             u8::from(inner.state().failing.is_some()),
         );
         let connected = snapshot

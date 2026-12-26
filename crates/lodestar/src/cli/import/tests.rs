@@ -163,6 +163,8 @@ fn magnetico_db(path: &Path, n: u32) {
          PRAGMA user_version = 2;",
     )
     .unwrap();
+    // In one transaction: each commit is flushed to disk.
+    conn.execute_batch("BEGIN").unwrap();
     for i in 1..=n {
         let mut hash = [0u8; 20];
         hash[..4].copy_from_slice(&i.to_be_bytes());
@@ -179,6 +181,7 @@ fn magnetico_db(path: &Path, n: u32) {
         )
         .unwrap();
     }
+    conn.execute_batch("COMMIT").unwrap();
 }
 
 /// A data folder with a store Lodestar has set up.
@@ -1455,6 +1458,9 @@ mod proxy_login {
         let store = open_exclusive(config)?;
         let (store, login) = saved_login(store, config, &source(SourceKind::Bitmagnet))?;
         let dialer = bitmagnet_route(config, Some(&store), login).await?;
+        // Who listens can't be told on macOS: refused there.
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let dialer = dialer.trusting();
         dialer
             .dial("db.example", 5432)
             .await
@@ -1869,4 +1875,87 @@ mod proxy_login {
             .is_err()
         );
     }
+}
+
+/// A command counts the approvals a start of the server would: by account,
+/// for a port a saved integration names or an added companion's own.
+#[test]
+fn a_command_counts_the_approvals_the_server_would() {
+    use lodestar_api::settings::SettingsApi;
+    use lodestar_companions::guided::{self, StoredListener, StoredTarget};
+    use lodestar_companions::loopback::{Account, Listener, Program};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Mutex::new(
+        Store::open(dir.path().join("t.db"), StoreConfig::default()).unwrap(),
+    ));
+    let mut config = Config::load(None, |_| None).unwrap();
+    config.data_dir = dir.path().to_owned();
+    let client = |id: &str, port: u16| {
+        serde_json::json!({"id": id, "name": id, "kind": "qbittorrent",
+            "url": format!("http://127.0.0.1:{port}/"),
+            "username": "admin", "password": "saved-password"})
+    };
+    let serde_json::Value::Object(patch) = serde_json::json!({"clients": [
+        client("a", 1080), client("b", 9696), client("c", 1082), client("d", 1083),
+    ]}) else {
+        unreachable!()
+    };
+    crate::settings::Registry::load(&config, store.clone())
+        .unwrap()
+        .patch(
+            "integrations",
+            lodestar_api::dto::settings::SettingsPatch(patch),
+        )
+        .unwrap();
+
+    let uid = |n| Listener::Account(Account::Uid(n));
+    let row = |port, l: &Listener| StoredListener::of(port, l).to_row();
+    let run = Listener::Program(Program {
+        path: "proxy.exe".into(),
+        pid: 9,
+        created: 7,
+        session: 1,
+    });
+    let key = crate::settings::listeners::row_key;
+    let id = |s: &str| lodestar_companions::CompanionId::parse(s).unwrap();
+    let (prowlarr, qbt) = (id("prowlarr"), id("qbittorrent"));
+    let at = |port| {
+        let port = lodestar_companions::inputs::PortNumber::new(port).unwrap();
+        StoredTarget::of(&lodestar_companions::adapter::Target::Loopback(port)).to_row()
+    };
+    let rows = [
+        (key(1080), row(1080, &uid(33))),
+        // No saved integration names it.
+        (key(1081), row(1081, &uid(33))),
+        // One run of a program isn't kept, and a row counts for its own port.
+        (key(1082), row(1082, &run)),
+        (key(1083), row(1080, &uid(35))),
+        // A companion's own approval comes first for its port.
+        (key(9696), row(9696, &uid(33))),
+        (guided::target_key(&prowlarr), at(9696)),
+        (guided::listener_key(&prowlarr), row(9696, &uid(34))),
+        // One left behind by a companion that's gone.
+        (guided::listener_key(&qbt), row(8080, &uid(36))),
+    ];
+    let pairs: Vec<(&str, &str)> = rows.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let mut s = store.lock().unwrap();
+    s.update_settings_text(&pairs, &[]).unwrap();
+    // The passwords saved with them stay sealed: with the key file gone, as
+    // in a restored backup, it's read all the same, and none is created.
+    let key_file = dir
+        .path()
+        .join(lodestar_integrations::secret::SecretStore::KEY_FILE);
+    std::fs::remove_file(&key_file).unwrap();
+    let got = proxy_guard(&config, Some(&s)).unwrap();
+    assert!(!key_file.exists());
+    let read = crate::settings::saved_integrations(&config, &s).unwrap();
+    assert_eq!(read.clients.len(), 4);
+    assert!(read.clients.iter().all(|c| c.password.is_none()));
+    assert_eq!(got.approved(1080), Some(uid(33)));
+    assert_eq!(got.approved(9696), Some(uid(34)));
+    for port in [1081, 1082, 1083, 8080] {
+        assert_eq!(got.approved(port), None, "{port}");
+    }
+    let none = proxy_guard(&config, None).unwrap();
+    assert_eq!(none.approved(1080), None);
 }

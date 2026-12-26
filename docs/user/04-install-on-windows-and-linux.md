@@ -298,7 +298,7 @@ To move a data folder you already use:
    - Windows service: run `Stop-Service Lodestar` in an elevated PowerShell.
    - Portable ZIP: press **Ctrl+C** in its console.
    - Linux service: run `sudo systemctl stop lodestar`.
-2. Copy the whole data folder, or for the portable ZIP the whole extracted folder, to a local disk. Compare the size of the copy with the original.
+2. Copy the whole data folder, or for the portable ZIP the whole extracted folder, to a new folder on a local disk. Compare the size of the copy with the original.
    On Unraid, Docker and Linux, use `cp -a` so the owner stays the same ([section 2.3](02-install-lodestar-on-unraid-and-docker.md#23-check-the-user-the-container-runs-as)).
 3. Point Lodestar at the new place. On Unraid, change the template's **Data** host path. On Docker, change the volume or bind mount. For the portable ZIP, start it from the new folder.
 4. Start Lodestar and check that the warning is gone and your library is there. Keep the old folder until you're sure.
@@ -489,6 +489,29 @@ Before it installs, the helper makes sure no program still runs under the Lodest
 
 Event ID 900 also marks a failed rollback (below). Its text says which step stopped, so the two don't look alike.
 
+#### If the page says "Installed under a replaced signing key"
+<!-- index: signing key; Installed under a replaced signing key; Installed under a revoked signing key -->
+
+**From v0.6.1, on Windows.** v0.6.1 calls this notice "Installed under a revoked signing key". Newer versions call it "Installed under a replaced signing key". Both mean the same.
+
+A *signing key* is the project's secret for signing its list of releases. With it, Lodestar can tell that a release comes from the project. This notice means that the project has since replaced the key that signed the version you run. As of v0.6.1, the key has not been replaced, so you don't need to look for this notice.
+
+The notice alone is no sign that anything is wrong with your PC or your library. Lodestar keeps running, and shows it even when updates are **Off**. The fix is to install the newest version, which is signed with the current key.
+
+1. Take a [backup](03-keep-lodestar-safe.md#37-back-up-and-restore).
+2. Open **Settings → Updates** and select **Check now**. If the notice goes, the current list confirms the version you run, and you're done. With updates **Off**, it can come back after a restart, until the next check.
+3. If **Install now** is shown, select it.
+   **Result:** the newest version installs, and the notice is gone.
+4. If **Install now** isn't shown, download the newest version from the [official release page](https://github.com/dvortsis/lodestar-v2/releases). Check the file and the signature as in [section 4.2](#42-check-the-download-before-you-run-it), with the public key of that newest version.
+5. Run the MSI over the version you have. For the portable ZIP, close Lodestar and replace everything in its folder except `data`.
+   **Result:** the notice is gone.
+
+**If the notice stays,** open **Settings → About** and compare the version with the one you installed. If it's the old one, the new version isn't running yet: restart Windows, or start the portable copy again. If it's the new one, [ask for help](06-troubleshooting.md#63-get-help) and include the version and the notice's text.
+
+**What it can't tell you:** Lodestar knows the key only for versions that v0.6.1 or newer installed itself, through **Install now** or an automatic install. For a version you installed by hand, or one that v0.6.0 installed, it shows no notice, whatever key signed it.
+
+**Roll back** can show a similar line: "The key that signed *version* has been replaced. Update again as soon as you can." You can still roll back. Update again soon afterwards.
+
 ### Update the portable ZIP
 
 With **Install automatically**, these steps run without you inside the install window, while the console window is open. To update now, follow them yourself.
@@ -549,9 +572,16 @@ If the portable rollback fails, read the console window, which says what stopped
 
 ### Restart Lodestar yourself
 
-A restart is separate from an update. Settings tells you when saved changes wait for one ("3 changes apply after a restart"). **Restart now** in the web page is **(planned)**: the button isn't there yet, though the server side is built. Until it is, restart as [section 4.7](#47-fix-the-windows-port-warning) shows. Use `Restart-Service Lodestar`, or **Ctrl+C** and **Start Lodestar.cmd** for the portable ZIP.
+A restart is separate from an update. When saved changes wait for one, every Settings screen says so at the bottom, for example "3 changes apply after a restart".
 
-What to expect once a restart is offered:
+1. Select **Review** to see which changes wait.
+2. Select **Restart now**. The dialog says how long crawling pauses. If you changed the address of the web page, it also shows the new one.
+3. Select **Restart now** in the dialog.
+   **Result:** the page shows "Restarting…" and comes back by itself when Lodestar runs again.
+
+**Restart now shows only while changes wait and Lodestar can restart itself.** If it can't, the same line gives the reason instead. To restart at any other time, run `Restart-Service Lodestar` in an [elevated PowerShell](glossary.md#elevated-powershell). For the portable ZIP, press **Ctrl+C** in its window, then open **Start Lodestar.cmd**.
+
+What to expect:
 
 - **Service:** Lodestar shuts down cleanly and Windows starts it again after 60 seconds. The page's estimate is how long the last start took, plus a minute.
 - **Paused for about a day:** Windows restarts the service on its own only twice a day. Lodestar keeps one for a crash. So Restart now is **paused for about a day** after a Restart now or an unexpected stop. It is also paused at the first start after upgrading from a version that didn't keep this record. Restart the service from **Services** (`services.msc`) instead. Each Restart now of the service writes events 7024 and 7031 to the **System** log, which is normal.
@@ -565,6 +595,7 @@ What to expect once a restart is offered:
 |---|---|
 | **Install now** is missing or does nothing | The button shows only while a newer release is offered, it hasn't been skipped, and this install can update itself. If the last check is out of date, it refuses. Select **Check now**. For a service, the data folder must be `C:\ProgramData\Lodestar`. The portable folder must hold `lodestar.exe` with `data` beside it. The reason shows beside **Install automatically** under **How to update**. |
 | The page says "Lodestar didn't install the update" | The update helper couldn't confirm which account owns some running programs, so it installed nothing. Select **Install now** to try again. If it keeps happening, follow [the steps for this notice](#if-the-page-says-lodestar-didnt-install-the-update). |
+| The page says "Installed under a replaced signing key" ("a revoked signing key" in v0.6.1) | The project has replaced the key that signed the version you run. Install the newest version: follow [the steps for this notice](#if-the-page-says-installed-under-a-replaced-signing-key). |
 | The page says the update is waiting | Windows wouldn't start the service at the end of the install, so nothing changed. Lodestar tries again at the next Windows start unless you switch updates **Off** or pause them first. |
 | An update didn't install by itself | Open **Settings → Updates** and read the release's line. It shows when it installs, if it will. A release that needs manual steps, a level above **Which releases**, a pause, or **An update can't be rolled back** keeps it waiting for **Install now**. Check that the PC is on during the install window. |
 | The update rolled back | The failed version is skipped, so **Install now** refuses it. Keep running the old version and wait for the next release. Report the failure ([section 6.3](06-troubleshooting.md#63-get-help)), and don't install the failed build by hand. |

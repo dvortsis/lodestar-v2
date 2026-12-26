@@ -1,0 +1,2 @@
+# The fixture is raw bytes: never convert line endings.
+* -text

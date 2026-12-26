@@ -15,6 +15,7 @@
 	import Banner from '$lib/ui/feedback/Banner.svelte';
 	import { loadSettingsIndex, type SettingsIndexView } from '../form/schema';
 	import { aboutOf, screens, screenFields, type Screen } from './screens';
+	import { pageTitle } from '$lib/shell/page-title.svelte';
 	let { section }: { section: string } = $props();
 	let index = $state<SettingsIndexView>();
 	let failed = $state(false);
@@ -85,6 +86,8 @@
 			bodies.set(screen, mod.default);
 			return mod.default;
 		});
+
+	pageTitle(() => screen?.title() ?? m.settings_shell_title());
 </script>
 
 {#snippet chunkFailed()}
@@ -95,8 +98,6 @@
 			>{/snippet}</Banner
 	>
 {/snippet}
-
-<svelte:head><title>{screen?.title() ?? m.settings_shell_title()} · Lodestar</title></svelte:head>
 {#if screen?.load}
 	{@const Body = bodies.get(screen)}
 	{#if Body}
@@ -112,41 +113,37 @@
 			{@render chunkFailed()}
 		{/await}
 	{/if}
-{:else}
-	<h1 class={PAGE_H1} tabindex="-1">{screen?.title() ?? m.settings_shell_title()}</h1>
-	{#if !screen}
-		<p>{m.settings_shell_unavailable()}</p>
+{:else if screen}
+	<h1 class={PAGE_H1} tabindex="-1">{screen.title()}</h1>
+	{@const text = about?.id === screen.id ? about.value : undefined}
+	<!-- The purpose arrives with its chunk: its line is kept free meanwhile, so nothing shifts. -->
+	{#if !text || text.purpose}<p class={text ? 'text-muted-text' : 'h-6'}>
+			{text?.purpose?.()}
+		</p>{/if}
+	{#if failed}
+		<Banner kind="error"
+			>{m.settings_form_load_error()}{#snippet action()}<Button dense onclick={() => attempt++}
+					>{m.settings_form_retry()}</Button
+				>{/snippet}</Banner
+		>
+	{:else if formFailed}
+		{@render chunkFailed()}
+	{:else if !index || !SectionForm || !text}
+		<p aria-busy="true" role="status">{m.settings_form_loading()}</p>
+	{:else if !fields.length}
+		<p>{m.settings_shell_server_unavailable()}</p>
 	{:else}
-		{@const text = about?.id === screen.id ? about.value : undefined}
-		<!-- The purpose arrives with its chunk: its line is kept free meanwhile, so nothing shifts. -->
-		{#if !text || text.purpose}<p class={text ? 'text-muted-text' : 'h-6'}>
-				{text?.purpose?.()}
-			</p>{/if}
-		{#if failed}
-			<Banner kind="error"
-				>{m.settings_form_load_error()}{#snippet action()}<Button dense onclick={() => attempt++}
-						>{m.settings_form_retry()}</Button
-					>{/snippet}</Banner
-			>
-		{:else if formFailed}
-			{@render chunkFailed()}
-		{:else if !index || !SectionForm || !text}
-			<p aria-busy="true" role="status">{m.settings_form_loading()}</p>
-		{:else if !fields.length}
-			<p>{m.settings_shell_server_unavailable()}</p>
-		{:else}
-			{#if text.notice}<Banner>{text.notice()}</Banner>{/if}
-			{#if fields.some((field) => field.danger && field.danger !== 'disruptive')}<Banner
-					>{m.settings_shell_guarded_readonly()}</Banner
-				>{/if}
-			{#key screen.id}<SectionForm {screen} {fields} />{/key}
-			{#if screen.extra}
-				{#await screen.extra() then extra}
-					<extra.default />
-				{:catch}
-					{@render chunkFailed()}
-				{/await}
-			{/if}
+		{#if text.notice}<Banner>{text.notice()}</Banner>{/if}
+		{#if fields.some((field) => field.danger && field.danger !== 'disruptive')}<Banner
+				>{m.settings_shell_guarded_readonly()}</Banner
+			>{/if}
+		{#key screen.id}<SectionForm {screen} {fields} />{/key}
+		{#if screen.extra}
+			{#await screen.extra() then extra}
+				<extra.default />
+			{:catch}
+				{@render chunkFailed()}
+			{/await}
 		{/if}
 	{/if}
 {/if}

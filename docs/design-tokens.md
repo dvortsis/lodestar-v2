@@ -95,6 +95,9 @@ Rules from the §10.18 "Derived token" table.
 - **A disabled control is drawn at 60%** (X-va-theme-gates): checkboxes, radios, switches, sliders
   and fields as a whole, as the segmented control and combobox are, and a button's label, on
   daisyUI's own fill. The rules are in `tokens.css`.
+- **A switch that is on has a filled track** (X-va-switch-on): the text colour, with the knob in
+  `--color-base-100`. Off, the track is empty. In forced colours the knob is solid when on, hollow
+  when off.
 - `divider` from §10.18 is **`--color-base-300`** (§1), not a second token.
 - **`--color-backdrop`** (X-va-dialogs) is what a modal lays over the page: the text colour at 40%
   in light mode, black at 50% in dark mode, where the text colour would light the page up. It's one
@@ -245,6 +248,8 @@ No `rounded-full` on containers or primary buttons. Tailwind's default
 | `--drawer-max-width` | 640px | Persistent drawer maximum. |
 | `--drawer-overlay-width` | 560px | Drawer overlay at x-large (§10.15). |
 | `--drawer-overlay-width-narrow` | 480px | Drawer overlay at large (or full width). |
+| `--container-shell` | 120rem | The widest page box, centred: the top bar's contents, Search, Discover and Logs (`max-w-shell`, in `app.css`; X-va-page-frame). |
+| `--container-page` | 96rem | Every other page's box, centred inside it (`max-w-page`). |
 | `--manuscript-width` | 720px | Settings, help and syntax pages. |
 | `--prose-measure` | 70ch | Prose line length cap. |
 | `--compbar-min-width` | 64px | Composition bar in a row, minimum. |

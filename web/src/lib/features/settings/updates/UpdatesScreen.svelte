@@ -223,8 +223,15 @@
 		busy: m.settings_updates_rollback_reason_busy,
 		no_previous_version: m.settings_updates_rollback_reason_no_previous_version,
 		snapshot_missing: m.settings_updates_rollback_reason_snapshot_missing,
-		not_built_yet: m.settings_updates_rollback_reason_not_built_yet
+		not_built_yet: m.settings_updates_rollback_reason_not_built_yet,
+		io: m.settings_updates_rollback_reason_io,
+		helper_unavailable: m.settings_updates_rollback_reason_helper_unavailable,
+		helper_unanswered: m.settings_updates_rollback_reason_helper_unanswered
 	};
+	const rollbackWhy = () =>
+		store.reason
+			? (rollbackReasons[store.reason]?.() ?? m.settings_updates_rollback_reason_other())
+			: m.settings_updates_install_reason_unknown();
 	const installReasons: Record<string, () => string> = {
 		busy: m.settings_updates_install_reason_busy,
 		not_candidate: m.settings_updates_install_reason_not_candidate,
@@ -240,17 +247,16 @@
 						: m.settings_updates_install_reason_unknown()
 				})
 			: kind === 'rollback_unavailable'
-				? m.settings_updates_error_rollback_unavailable({
-						reason: store.reason
-							? (rollbackReasons[store.reason]?.() ?? m.settings_updates_rollback_reason_other())
-							: m.settings_updates_install_reason_unknown()
-					})
-				: kind === 'install_failed'
-					? m.settings_updates_error_install_failed({
-							reason:
-								(store.reason && failedWords[store.reason]?.()) || m.settings_updates_failed_other()
-						})
-					: errors[kind]?.();
+				? m.settings_updates_error_rollback_unavailable({ reason: rollbackWhy() })
+				: kind === 'rollback_refused'
+					? m.settings_updates_error_rollback_refused({ reason: rollbackWhy() })
+					: kind === 'install_failed'
+						? m.settings_updates_error_install_failed({
+								reason:
+									(store.reason && failedWords[store.reason]?.()) ||
+									m.settings_updates_failed_other()
+							})
+						: errors[kind]?.();
 
 	/** Install now: a release with manual steps asks first; only a confirm sends `confirm_manual`. */
 	async function install(r: { version: string; manual_steps: boolean }) {
@@ -508,7 +514,7 @@
 			</div>
 
 			<section class="flex flex-col gap-3" aria-labelledby="updates-status">
-				<h2 id="updates-status" class="text-small font-semibold">
+				<h2 id="updates-status" class="text-body-lg font-semibold">
 					{m.settings_updates_status_heading()}
 				</h2>
 				{#if store.step}
@@ -607,7 +613,7 @@
 
 		{#if settings}
 			<section class="flex flex-col gap-3" aria-labelledby="updates-how" bind:this={form}>
-				<h2 id="updates-how" class="text-small font-semibold">
+				<h2 id="updates-how" class="text-body-lg font-semibold">
 					{m.settings_updates_how_heading()}
 				</h2>
 				<p class="text-muted-text" data-testid="updates-contacts">
@@ -699,7 +705,7 @@
 				aria-labelledby="updates-pause"
 				data-testid="updates-pause"
 			>
-				<h2 id="updates-pause" class="text-small font-semibold">
+				<h2 id="updates-pause" class="text-body-lg font-semibold">
 					{m.settings_updates_pause_heading()}
 				</h2>
 				{#if status.policy.paused_until}

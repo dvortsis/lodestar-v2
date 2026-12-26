@@ -5,6 +5,8 @@ Chromium only. Locally it is the preinstalled one in `/opt/pw-browsers`: **never
 
 **Port:** the preview server uses port 4173. Set `PW_PORT=<port>` to use another, so parallel worktrees don't reach each other's servers; the preview runs with `--strictPort`, so a busy port fails instead of moving. **One run per checkout:** Vite refuses a second preview or build in the same folder, whatever its port ("Found another Vite preview process"), so run two at once from two worktrees.
 
+**A second worktree** needs its own `node_modules` (`npm ci`), not a link to another's. `npm run assets` keeps its marker in there, so with a shared one it says "up to date" and makes no pictures in the new worktree. Every test that expects an illustration then fails.
+
 **Cloud sessions:** the preinstalled Chromium is a different build from the one `@playwright/test` pins, so point Playwright at it with `PW_CHROMIUM_PATH` (no symlink folder, no `PLAYWRIGHT_BROWSERS_PATH`):
 
 ```sh
@@ -12,6 +14,8 @@ PW_CHROMIUM_PATH=/opt/pw-browsers/chromium npx playwright test e2e/boot-shell.ro
 ```
 
 CI never sets it, so CI's browser and screenshots are unchanged. Local screenshots are not authoritative: they can differ from the baselines on this build; CI's are.
+
+**CI's Chromium is older (141) than a cloud session's (159 on 2026-12-25), and a failed part differs between them:** after an `import()` that failed, 141 never asks for that file again until a reload, and 159 fetches it on the next try. Test what holds in both: the page says so, and a reload brings it back.
 
 ## Projects
 
@@ -62,7 +66,7 @@ Import `test`/`expect` from `./support/test` (not `@playwright/test`) to get the
 - `mock`: the OpenAPI mock (below). It is installed for **every** test, so an unmocked `/api/v1` call fails the test.
 - `kbd`: the keyboard-only guard (below).
 
-Helpers: `expectNoA11yViolations(page, opts)` (`a11y.ts`, WCAG 2.2 AA, prints rule, targets and help URL) and `expectPageSnapshot(page, name)` (`snapshot.ts`, full page, fonts ready, animations frozen).
+Helpers: `animationsEnded(page)` (`a11y.ts`, waits until nothing is fading or moving; call it before you measure something that slides in), `expectNoA11yViolations(page, opts)` (`a11y.ts`, WCAG 2.2 AA, waits until nothing is fading or moving, prints rule, targets and help URL) and `expectPageSnapshot(page, name)` (`snapshot.ts`, full page, fonts ready, animations frozen).
 
 **In any snapshot spec, call `freezeClock(page)` (`snapshot.ts`) before `go()`.** Relative times ("Seen 2 years ago", "last week") are computed from the clock, so with the real one a baseline goes stale as the calendar moves: on 2026-11-06 the Insights bar went from "last week" to "2 weeks ago" and the baselines failed with no code change.
 
@@ -112,7 +116,7 @@ A new key screen, or a new theme, needs its baselines generated (below).
 
 After an intended visual change, a new key route or a new theme:
 
-1. Add an empty marker file `web/e2e/.update-snapshots` and push. The **E2E** run then executes `playwright test --update-snapshots` (with `all-themes`, so the whole 46-theme set), passes, and uploads every baseline as the `snapshot-baselines` artifact.
+1. Add an empty marker file `web/e2e/.update-snapshots` and push. The **E2E** run then executes `playwright test --update-snapshots` (with `all-themes`, so the whole 46-theme set), passes, and uploads every baseline as the `snapshot-baselines` artifact. This run is one job, not three parts.
 2. On a PR from a branch in this repository, the **commit regenerated baselines** job commits the new baselines to the PR branch for you. Pull them (`git pull --no-rebase`), review the PNG diffs, delete the marker file and push. That push runs CI again, because commits made by the workflow itself start no new runs, and the run compares against the new baselines.
 
    On a PR from a fork, the job doesn't run. Download the artifact instead, unzip it into `web/e2e/` (paths inside match the repo), delete the marker file, review the PNG diffs and push.
@@ -123,7 +127,7 @@ The same regeneration is available by hand from the Actions tab (E2E → Run wor
 
 **A PR that changes a fixture screen on purpose regenerates its baseline.** A pull request compares only the mock baselines, so the nightly run is the first to see a fixture baseline go stale: it went red that way on 2026-12-07 (Search's toolbar and rows) and 2026-12-20 (the Settings navigation). If your change is meant to move what one of the five screens shows (Search for `lantern`, Discover, Alerts, a torrent's page, Settings > General), with the mock baselines or without, carry the marker so CI regenerates the fixture ones too, and check each new image against the change you meant before removing it. An image that differs in a way you didn't mean (rows or versions gone, a count changed) is a regression to fix, not a baseline: the marker regenerates from whatever the server shows. Without the marker, you can still compare before merge with a manual dispatch on your branch (`update_snapshots` off).
 
-When a snapshot fails in CI, the `playwright-report` artifact holds the HTML report and the expected/actual/diff images (`test-results/`); an `*-actual.png` there can also be used as the new baseline.
+When a snapshot fails in CI, the failed part's `playwright-report-<n>` artifact (a pull request runs the suite as three jobs, `playwright (1 of 3)` and so on) holds the HTML report and the expected/actual/diff images (`test-results/`); an `*-actual.png` there can also be used as the new baseline.
 
 Type-check the harness with `npm run e2e:typecheck` (`tsc -p e2e`, also run in CI).
 

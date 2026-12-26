@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -69,17 +70,22 @@ class Plan(unittest.TestCase):
             self.assertTrue(any(names(line) for line in p[s]), s)
 
     def test_split_balances_by_weight_and_is_stable(self):
-        p = test_shards.plan(workspace())
-        a = names(p["tests-a"][0])
-        b = names(p["tests-b"][0])
-        # watch counts once per package (2 x 90), so it outweighs dataset (142).
-        self.assertEqual(a, {"watch"})
-        self.assertEqual(b, {"dataset", "alpha", "beta"})
-        shuffled = workspace()
-        for pkg in shuffled["packages"]:
-            pkg["targets"].reverse()
-        shuffled["packages"].reverse()
-        self.assertEqual(test_shards.plan(shuffled), p)
+        # `watch` is in two packages: its weight is what both take together.
+        with mock.patch.object(test_shards, "WEIGHTS", {"dataset": 90, "watch": 80}):
+            p = test_shards.plan(workspace())
+            self.assertEqual(names(p["tests-a"][0]), {"dataset"})
+            self.assertEqual(names(p["tests-b"][0]), {"watch", "alpha", "beta"})
+            shuffled = workspace()
+            for pkg in shuffled["packages"]:
+                pkg["targets"].reverse()
+            shuffled["packages"].reverse()
+            self.assertEqual(test_shards.plan(shuffled), p)
+
+    def test_a_name_without_a_weight_counts_per_package(self):
+        with mock.patch.object(test_shards, "WEIGHTS", {"dataset": 3}):
+            p = test_shards.plan(workspace())
+        self.assertEqual(names(p["tests-a"][0]), {"watch", "beta"})
+        self.assertEqual(names(p["tests-b"][0]), {"dataset", "alpha"})
 
     def test_a_new_test_file_lands_on_a_shard(self):
         m = workspace()

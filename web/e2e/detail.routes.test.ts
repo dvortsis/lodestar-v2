@@ -1,7 +1,7 @@
 // S-detail on the OpenAPI mock: /t/{hash} as a page (summary, contents, parsed, the 3,000-file tree
 // in a worker, the error states) and the drawer on /dev/detail (focus, Esc, resize, widths).
 import type { Page, Request } from '@playwright/test';
-import { expectNoA11yViolations } from './a11y';
+import { animationsEnded, expectNoA11yViolations } from './a11y';
 import {
 	BIG,
 	HASH,
@@ -15,16 +15,6 @@ import {
 } from './detail.fixtures';
 import { expect, test } from './support/test';
 
-// Finite animations only: a loading skeleton pulses forever.
-const settled = (page: Page) =>
-	page.evaluate(() =>
-		Promise.all(
-			document
-				.getAnimations()
-				.filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
-				.map((a) => a.finished.catch(() => undefined))
-		)
-	);
 const hashOf = (request: Request) => new URL(request.url()).pathname.split('/')[4] ?? '';
 const queryHash = (request: Request) =>
 	new URL(request.url()).searchParams.get('q')?.replace('hash:', '') ?? '';
@@ -54,17 +44,13 @@ for (const [themeId, colorMode] of [
 				// Parsed loads when its section scrolls near
 				await page.locator('[data-section="parsed"]').scrollIntoViewIfNeeded();
 				await expect(page.getByTestId('detail-parsed-years')).toHaveText('2019');
-				// the page is the shared frame (X-page-frame): left-aligned at the gutter, up to 80 rem;
-				// its summary keeps the manuscript width
-				const box = await page.locator('main [data-page-frame] > div').boundingBox();
+				// the page fills the shared frame (X-va-page-frame-b), and its header fills the page
+				const box = await page.locator('main .ls-detail-page').boundingBox();
 				const head = await page.locator('main [data-page-frame] header').boundingBox();
-				expect(head!.width).toBeLessThanOrEqual(720 + 1);
-				const summary = await page.locator('[data-section="summary"]').boundingBox();
-				expect(summary!.width).toBeLessThanOrEqual(720 + 1);
+				expect(head!.width).toBe(box!.width);
 				const gutter = page.viewportSize()!.width >= 640 ? 24 : 16;
-				const want = Math.min(page.viewportSize()!.width - 2 * gutter, 1280);
+				const want = Math.min(page.viewportSize()!.width - 2 * gutter, 1536);
 				expect(Math.abs(box!.width - want)).toBeLessThanOrEqual(1);
-				await settled(page);
 				await expectNoA11yViolations(page);
 			});
 		}
@@ -117,7 +103,6 @@ test('the loading state is axe-clean, and so is the page once it loads', async (
 	release();
 	await expect(page.getByRole('heading', { level: 1, name: 'Show' })).toBeVisible();
 	await expect(loading).toHaveCount(0);
-	await settled(page);
 	await expectNoA11yViolations(page);
 });
 
@@ -190,7 +175,7 @@ test('torrent_not_found: says so and goes back to Search', async ({ page, go, mo
 	mock.error('getTorrent', 404, 'torrent_not_found', 'No such torrent');
 	mock.on('searchGet', searchBody([]));
 	await go(`/t/${HASH}`);
-	const box = page.getByTestId('detail-not-found');
+	const box = page.getByTestId('state-screen');
 	await expect(box).toContainText("This torrent isn't in the index");
 	await expect(box.getByRole('link', { name: 'Back to Search' })).toHaveAttribute(
 		'href',
@@ -361,14 +346,13 @@ test.describe('the drawer on /dev/detail', () => {
 		await go('/dev/detail');
 		await expect(page.locator('.ls-detail-host')).toHaveAttribute('data-mode', 'overlay');
 		await open(page);
-		await settled(page); // the slide-in is a transform
+		await animationsEnded(page); // the slide-in is a transform
 		const drawer = await page.getByTestId('drawer').boundingBox();
 		expect(Math.round(drawer!.width)).toBe(560);
 		expect(Math.round(drawer!.x + drawer!.width)).toBe(1024);
 		await expect(page.getByTestId('open-a')).toBeVisible();
 		const opener = await page.getByTestId('open-a').boundingBox();
 		expect(opener!.x + opener!.width).toBeLessThan(drawer!.x);
-		await settled(page);
 		await expectNoA11yViolations(page);
 	});
 
@@ -387,7 +371,6 @@ test.describe('the drawer on /dev/detail', () => {
 		await open(page);
 		const drawer = await page.getByTestId('drawer').boundingBox();
 		expect(Math.round(drawer!.width)).toBe(390);
-		await settled(page);
 		await expectNoA11yViolations(page);
 		await page.getByRole('button', { name: 'Back to results' }).click();
 		await expect(page.getByTestId('drawer')).toHaveCount(0);

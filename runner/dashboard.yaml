@@ -694,7 +694,18 @@ placement:
   - X-regex-tie-order
   - X-worker-cutoff-pause
   - X-workers-checks-label
+  - X-cmp-add-watch
+  - X-settings-doc-check
+  - X-workers-say-so
   - X-rollback-guide
+  - X-upgrade-smoke-main
+  - X-release-ready
+  - X-release-verify
+  - X-release-sheet
+  - X-release-level
+  - X-vs-bitmagnet-testerbox
+  - X-update-notice-guide
+  - X-update-failure-words
   - X-requeue-size-v10
   - X-release-publish-needs
   - X-release-publish-job
@@ -712,10 +723,17 @@ placement:
   - X-pseudo-discover-clip
   - X-flake-row-actions-size
   - X-flake-ingest-bench-folder
+  - X-flake-companion-start
   - X-flake-torrent-cache-promoted
   - X-flake-peer-check-port
+  - X-flake-insights-table-toggle
+  - X-flake-axe-fade
+  - X-flake-drawer-slide
+  - X-flake-dht-memory
   - X-bench-open-vocab
   - X-ci-ok-allowlist
+  - X-ci-e2e-shards
+  - X-ci-windows-lib
   - X-release-paths
   - X-store-migrate-race
   - X-flake-store-migrate-race
@@ -1011,6 +1029,7 @@ placement:
   - X-cmp-handover-followups
   - X-cmp-egress-api
   - X-cmp-real-smoke
+  - X-cmp-first-start
   - X-cmp-privilege-refusal-ci
   - X-gluetun-leak
   - X-gluetun-leak-cmp
@@ -1105,8 +1124,18 @@ placement:
   - X-toast-over-dialog
   - X-va-insights-phone
   - X-va-theme-gates
+  - X-va-switch-on
+  - X-va-wizard-stepper
+  - X-va-small-marks
+  - X-va-search-bar-open
+  - X-safari-press
   - X-va-settings
+  - X-va-settings-b
+  - X-about-support
   - X-va-page-frame
+  - X-va-page-frame-a
+  - X-search-route-room
+  - X-va-page-frame-b
   - X-search-recheck-line
   - X-va-table-end
   - X-discover-restart-note
@@ -1160,9 +1189,11 @@ placement:
   - X-sec-S8-42b
   - X-sec-S5-11-12
   - X-sec-SD-11
+  - X-update-notice-linux
   - X-upd-notice-owners
   - X-upd-notice-owners-guide
   - X-guide-polish
+  - X-guide-backup-twice
   - X-stream-client-key
   - X-sec-S5-03-10
   - X-sec-S5-02-04
@@ -1283,6 +1314,7 @@ placement:
   - X-import-drain-memory
   - X-import-hot-stamp
   - X-import-verify-refetch
+  - X-verify-feed-share
   - X-sig-change-aside
   - X-healthz-cold-start
   - X-healthz-count-async

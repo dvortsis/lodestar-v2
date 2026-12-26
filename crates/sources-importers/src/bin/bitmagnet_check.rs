@@ -22,7 +22,9 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use tokio_postgres::config::SslMode;
-use tokio_postgres::{Client, Config, NoTls, Row, types::ToSql};
+use tokio_postgres::{Client, Config, Row, types::ToSql};
+
+use lodestar_sources_importers::bitmagnet::{Refusal, connect_plain};
 
 const USAGE: &str = "\
 Usage: bitmagnet_check --host <socket dir | 127.0.0.1 | ::1 | localhost> [options]
@@ -354,7 +356,6 @@ async fn connect(args: &Args, password: Option<&[u8]>) -> Result<Client, String>
         .dbname(&args.dbname)
         .port(args.port)
         .application_name("lodestar-bitmagnet-check")
-        .connect_timeout(Duration::from_secs(10))
         .ssl_mode(SslMode::Disable)
         // Set before the first statement runs. Only our own numbers go in.
         // search_path is pg_catalog alone: the database is untrusted, and a
@@ -373,22 +374,37 @@ async fn connect(args: &Args, password: Option<&[u8]>) -> Result<Client, String>
     if let Some(p) = password {
         cfg.password(p);
     }
-    match target(&args.host, args.port)? {
-        #[cfg(unix)]
-        Target::Socket(dir) => {
-            cfg.host_path(dir);
+    // Signs in with SCRAM only, as the importer does without TLS.
+    let deadline = Duration::from_secs(20);
+    let opened = tokio::time::timeout(Duration::from_secs(30), async {
+        match target(&args.host, args.port)? {
+            #[cfg(unix)]
+            Target::Socket(dir) => {
+                let path = dir.join(format!(".s.PGSQL.{}", args.port));
+                let socket = tokio::net::UnixStream::connect(path)
+                    .await
+                    .map_err(|e| format!("couldn't connect: {e}"))?;
+                Ok::<_, String>(connect_plain(&cfg, socket, deadline).await)
+            }
+            #[cfg(not(unix))]
+            Target::Socket(_) => Err("Unix sockets need Linux or macOS".to_string()),
+            Target::Loopback(ip) => {
+                let socket = tokio::net::TcpStream::connect((ip, args.port))
+                    .await
+                    .map_err(|e| format!("couldn't connect: {e}"))?;
+                socket.set_nodelay(true).ok();
+                Ok(connect_plain(&cfg, socket, deadline).await)
+            }
         }
-        #[cfg(not(unix))]
-        Target::Socket(_) => return Err("Unix sockets need Linux or macOS".into()),
-        Target::Loopback(ip) => {
-            cfg.host(ip.to_string()).hostaddr(ip);
-        }
-    }
-    let (client, connection) = tokio::time::timeout(Duration::from_secs(20), cfg.connect(NoTls))
+    });
+    let client = opened
         .await
-        .map_err(|_| "connecting timed out".to_string())?
-        .map_err(|e| format!("couldn't connect: {}", pg_error(&e)))?;
-    tokio::spawn(connection);
+        .map_err(|_| "connecting timed out".to_string())??
+        .map_err(|(refusal, e)| match (refusal, e) {
+            (Refusal::SignIn(why), _) => format!("couldn't connect: {why}"),
+            (_, Some(e)) => format!("couldn't connect: {}", pg_error(&e)),
+            (_, None) => "connecting timed out".to_string(),
+        })?;
     // Belt and braces: the session refuses writes even if the role could.
     client
         .batch_execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")

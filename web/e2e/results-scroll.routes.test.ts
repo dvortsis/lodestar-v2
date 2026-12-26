@@ -9,6 +9,10 @@ import { liveEvents } from './support/events-server';
 import { test } from './support/test';
 import { enlarge } from './support/text-size';
 
+// The slowest file here, 7 to 9 minutes on one worker, so its tests share the workers (each has a
+// page and answers of its own).
+test.describe.configure({ mode: 'parallel' });
+
 const drawer = (page: Page) => page.getByTestId('drawer');
 const list = (page: Page) => page.locator('main [role="grid"], main [role="listbox"]').first();
 const rowAt = (page: Page, i: number) => page.locator(`main [data-index="${i}"]`);
@@ -663,8 +667,7 @@ test.describe('what the rows are is said where the reader is', () => {
 			const box = page.getByRole('combobox', { name: 'Search torrents' });
 			await box.focus();
 			await page.keyboard.press('End');
-			// The bar has its full height once its tools are in.
-			await expect(page.locator('[data-search-bar]').getByText('Builder')).toBeVisible();
+			await expect(page.locator('#search-query-message[data-live]')).toBeAttached();
 			// The results' top is in the window, and behind the pinned bars.
 			await page.evaluate(() => {
 				const results = document.querySelector('section.rp')!;
@@ -1181,7 +1184,12 @@ const covered = (page: Page) =>
 	});
 
 // WCAG 2.4.11, for everything the keyboard reaches, whatever is pinned.
-for (const width of [390, 768, 1366]) {
+for (const [width, height] of [
+	[390, 800],
+	[768, 800],
+	[1366, 800],
+	[320, 480]
+] as const) {
 	for (const bulk of [false, true]) {
 		for (const [how, text] of [
 			['100% text', 1],
@@ -1189,11 +1197,13 @@ for (const width of [390, 768, 1366]) {
 			// Older browsers leave what is on screen where it is: here none of them helps at all.
 			['no scroll margins', 1]
 		] as const) {
-			test(`nothing with focus is covered, ${width} px${bulk ? ', bulk bar' : ''}, ${how}`, async ({
+			// The bulk bar and the query bar leave a low window no room for a row this tall.
+			if (height === 480 && bulk && text > 1) continue;
+			test(`nothing with focus is covered, ${width} × ${height}${bulk ? ', bulk bar' : ''}, ${how}`, async ({
 				page,
 				mock
 			}) => {
-				await page.setViewportSize({ width, height: 800 });
+				await page.setViewportSize({ width, height });
 				if (text > 1) await enlarge(page, text);
 				// A second page that fails: its message and Retry are under the rows.
 				const { arrive } = await liveRows(page, mock, '', (sent) =>
@@ -1208,7 +1218,7 @@ for (const width of [390, 768, 1366]) {
 				if (bulk) {
 					await page.keyboard.press('x');
 					await expect(page.locator('.bb')).toBeVisible();
-				} else await arrive();
+				} else if (height > 480) await arrive(); // two low windows down, it waits
 				const seen: string[] = [];
 				for (const [key, stops] of [
 					['Shift+Tab', 30],
@@ -1241,8 +1251,7 @@ for (const width of [390, 1366]) {
 		await bring(page, 25);
 		const box = page.getByRole('combobox', { name: 'Search torrents' });
 		await box.click();
-		// The bar grows by its tools on the first focus, over the rows.
-		await expect(page.locator('[data-search-bar]').getByText('Builder')).toBeVisible();
+		await expect(page.locator('#search-query-message[data-live]')).toBeAttached();
 		const y = await settledScroll(page);
 		await expect(rowAt(page, 25)).toBeInViewport();
 		// Not a letter: that would run a new search, which rightly starts at its first row.

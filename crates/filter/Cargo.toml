@@ -24,4 +24,5 @@ unicode-normalization = "0.1.24"
 workspace = true
 
 [dev-dependencies]
+peak_alloc = "0.3"
 proptest = "1.11.0"

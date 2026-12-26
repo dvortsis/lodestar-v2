@@ -4,11 +4,13 @@
 	// Set up / Update / Remove behind their confirmations. The server decides every one: a
 	// refusal shows as a sentence and changes nothing.
 	import { m } from '$lib/paraglide/messages.js';
+	import { ApiError } from '$lib/api/client';
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
 	import Badge from '$lib/ui/labels/Badge.svelte';
 	import {
 		failureWords,
+		installWords,
 		interfaceWords,
 		isHealth,
 		needsFreshOffer,
@@ -104,8 +106,10 @@
 		} catch (e) {
 			installFail = e;
 			// A closed dialog shows nothing: the row says it instead.
-			if (closedWhileBusy) error = failureWords(e);
-			else if (needsFreshOffer(e)) await refreshOffer();
+			// Unless it does already, as why this try's start failed.
+			if (closedWhileBusy) {
+				if (!(e instanceof ApiError && c.failure?.code === e.code)) error = await installWords(e);
+			} else if (needsFreshOffer(e)) await refreshOffer();
 		} finally {
 			busy = null;
 		}
@@ -164,7 +168,7 @@
 
 <li class="flex flex-col gap-3 border-b border-field-border py-4" data-companion={c.id}>
 	<div class="flex flex-wrap items-center gap-2">
-		<h3 class="text-small font-semibold" tabindex="-1" bind:this={heading}>{c.name}</h3>
+		<h3 class="text-body font-semibold" tabindex="-1" bind:this={heading}>{c.name}</h3>
 		{#if health === 'healthy'}
 			<Badge variant="success">{m.settings_companions_health_healthy()}</Badge>
 		{:else if health === 'unhealthy'}
@@ -204,6 +208,11 @@
 						: m.settings_companions_sandbox_partial()
 			})}
 		</p>
+	{/if}
+	{#if c.added}
+		{#await import('./Added.svelte') then { default: Added }}
+			<Added {store} {c} ondone={panelSaved} />
+		{/await}
 	{/if}
 	{#if c.login || c.failure}
 		{#await import('./Login.svelte') then { default: Login }}
@@ -256,10 +265,13 @@
 				>{m.settings_companions_restart()}</Button
 			>
 		{/if}
-		{#if installed}
+		{#if installed || c.failure}
+			<!-- What an install that was undone said is kept too. -->
 			<Button dense aria-expanded={panel === 'logs'} onclick={() => toggle('logs')}
 				>{m.settings_companions_logs()}</Button
 			>
+		{/if}
+		{#if installed}
 			<Button dense variant="danger" loading={busy === 'plan'} onclick={openRemoval}
 				>{m.settings_companions_remove()}</Button
 			>

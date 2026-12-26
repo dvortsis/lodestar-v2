@@ -44,10 +44,14 @@ use lodestar_cluster::proto::{
 use lodestar_cluster::{MAX_HELD, SessionHandle, Token, WorkerEvent, WorkerId};
 use lodestar_metainfo::InfoHash;
 use lodestar_pipeline::gate::GateStats;
+use lodestar_pipeline::parse::WORKER_RESULTS;
 use lodestar_pipeline::source_adult::AdultSources;
+#[cfg(test)]
+use lodestar_pipeline::source_adult::TooHeavy;
 use lodestar_pipeline::stages::{
-    ByteReceiver, ByteSender, Closed, Held, Inbox, OUTBOUND_BYTES, Outbox, Queues, Reports,
-    Results, Weigh, WorkerLeases, WorkerStages, byte_queue, next_claims,
+    ByteBudget, ByteReceiver, ByteSender, Charge, Closed, Held, Inbox, OUTBOUND_BYTES, Outbox,
+    OversizeCounts, Queues, Reports, Results, Weigh, WorkerLeases, WorkerStages, byte_queue,
+    next_claims,
 };
 use lodestar_pipeline::wire::ResultsBatch;
 use lodestar_pipeline::wire::filter_snapshot::{
@@ -133,7 +137,7 @@ pub struct Config {
     pub pool: PoolConfig,
     /// The commit's compression level, for the preparer.
     pub compression_level: i32,
-    /// Bytes of sealed results waiting for the session (WK-7's 8 MiB).
+    /// Bytes of sealed results waiting for the session or for its answer.
     pub outbound_bytes: usize,
     /// Dial peers in private ranges (tests and LAN-only setups).
     pub allow_private: bool,
@@ -272,6 +276,9 @@ pub struct Counts {
     pub committed: AtomicU64,
     /// Losses queued as outcomes.
     pub lost: AtomicU64,
+    /// Torrents too large for this worker, by reason: handed back to the
+    /// main node.
+    pub oversize: Arc<OversizeCounts>,
     /// Peer hints refused by the network policy.
     pub hints_refused: AtomicU64,
     /// Re-grants not taken: fetching was off, the worker was draining,
@@ -479,6 +486,61 @@ pub struct Runtime {
     reporter: Option<(watch::Sender<bool>, JoinHandle<Vec<OutcomeItem>>)>,
     /// The running DHT node's shard.
     dht_running: Option<super::dht::Running>,
+    /// This session's first list, once sent, if it named finished leases.
+    relist: Relist,
+}
+
+/// The finished leases a session's first list named, and when to list
+/// again without them (X-funnel-crash-reconcile).
+#[derive(Debug, Default)]
+enum Relist {
+    /// This session hasn't listed yet.
+    #[default]
+    Unlisted,
+    /// Listed: these tokens were finished then. From `due` on, a list
+    /// leaves them out: a coordinator still running has written their
+    /// results by now or has them marked as fetched, and one that lost
+    /// them needs their keys back.
+    Listed {
+        finished: std::collections::HashSet<Token>,
+        due: std::time::Instant,
+    },
+}
+
+impl Relist {
+    fn due(&self, now: std::time::Instant) -> bool {
+        matches!(self, Relist::Listed { finished, due } if !finished.is_empty() && now >= *due)
+    }
+
+    /// Takes the leases to list, `finished` those the worker is done with,
+    /// and returns what this list names.
+    fn list(
+        &mut self,
+        mut leases: Vec<(InfoHash, Token)>,
+        now: std::time::Instant,
+        finished: impl FnOnce() -> std::collections::HashSet<Token>,
+    ) -> Vec<(InfoHash, Token)> {
+        let due = self.due(now);
+        match self {
+            Relist::Unlisted => {
+                let mut finished = finished();
+                // Only what this list names: one finished since it was
+                // read is listed again as any other.
+                let named: std::collections::HashSet<Token> =
+                    leases.iter().map(|&(_, t)| t).collect();
+                finished.retain(|t| named.contains(t));
+                *self = Relist::Listed {
+                    finished,
+                    due: now + lodestar_pipeline::stages::FINISHED_GRACE,
+                };
+            }
+            Relist::Listed { finished, .. } if due => {
+                leases.retain(|(_, t)| !finished.contains(t));
+            }
+            Relist::Listed { .. } => {}
+        }
+        leases
+    }
 }
 
 impl std::fmt::Debug for Runtime {
@@ -627,6 +689,7 @@ impl Runtime {
         Runtime {
             tasks,
             dht_running,
+            relist: Relist::default(),
             results: Some(tokio::spawn(send_results(
                 shared.clone(),
                 outbound,
@@ -855,6 +918,7 @@ impl Work for Runtime {
         // have-filter snapshot (WK-3). The coordinator starts the filter
         // and dictionary snapshots over by itself (WK-10a).
         let _ = self.shared.acks.try_send(self.shared.have.reconnected());
+        self.relist = Relist::default();
         self.shared.fresh_session.store(true, Ordering::Release);
         // Before the session itself: the session task reads the session,
         // then the generation, so once it sees this session it sees this
@@ -917,14 +981,24 @@ impl Work for Runtime {
         {
             return None;
         }
-        let list = self.shared.leases.tokens().into_iter();
+        let leases = &self.shared.leases;
+        let list = self
+            .relist
+            .list(leases.tokens(), std::time::Instant::now(), || {
+                leases.finished_tokens()
+            });
         Some(
-            list.map(|(key, token)| lodestar_cluster::proto::HeldLease {
-                key: key.0,
-                token: token.0,
-            })
-            .collect(),
+            list.into_iter()
+                .map(|(key, token)| lodestar_cluster::proto::HeldLease {
+                    key: key.0,
+                    token: token.0,
+                })
+                .collect(),
         )
+    }
+
+    fn relist(&mut self) -> bool {
+        self.relist.due(std::time::Instant::now())
     }
 
     fn listed(&mut self, answer: lodestar_cluster::proto::ReconcileAnswer) {
@@ -1371,17 +1445,10 @@ fn start_if_ready(s: &Arc<Shared>) {
         stats: Arc::default(),
         adult: AdultSources::default(),
         parses: lodestar_pipeline::parse::Parses::worker(MAX_METADATA),
+        oversize: s.counts.oversize.clone(),
         queues: Queues::worker(),
     }
-    .spawn(
-        rx,
-        shutdown,
-        Sealing {
-            shared: s.clone(),
-            reports,
-            out,
-        },
-    );
+    .spawn(rx, shutdown, Sealing::new(s.clone(), reports, out));
     let pauser = tokio::spawn(apply_pause(
         running.pool.clone(),
         s.pool_paused.subscribe(),
@@ -1606,13 +1673,46 @@ impl Shared {
 /// nothing new is claimed. Past that, every waiting result is released as
 /// `GaveUp`, which ends its lease. `Blocked` is only ever the floor's
 /// (CS-8a, hash lists), which WK-10c tombstones (runner, #592's B2).
+///
+/// What it holds of results not sent yet is within `budget`
+/// ([`WORKER_RESULTS`]).
 struct Sealing<O> {
     shared: Arc<Shared>,
     reports: Arc<dyn Reports>,
     out: O,
+    budget: ByteBudget,
+}
+
+impl<O> Sealing<O> {
+    fn new(shared: Arc<Shared>, reports: Arc<dyn Reports>, out: O) -> Sealing<O> {
+        Sealing {
+            shared,
+            reports,
+            out,
+            budget: ByteBudget::new(WORKER_RESULTS),
+        }
+    }
 }
 
 impl<O: Outbox<SealedRecord>> Outbox<Results> for Sealing<O> {
+    fn try_charge(&self, bytes: usize) -> Result<Option<Charge>, Closed> {
+        Ok(self.budget.try_charge(bytes))
+    }
+
+    fn has_room(&self) -> bool {
+        self.budget.has_room()
+    }
+
+    async fn charge(&self, bytes: usize) -> Result<Charge, Closed> {
+        Ok(self.budget.charge(bytes).await)
+    }
+
+    async fn send_charged(&self, item: Results, charge: Charge, _: usize) -> Result<(), Closed> {
+        let sent = self.send(item).await;
+        drop(charge);
+        sent
+    }
+
     fn send(&self, item: Results) -> impl std::future::Future<Output = Result<(), Closed>> + Send {
         let s = self.shared.clone();
         let reports = self.reports.clone();
@@ -1654,32 +1754,46 @@ impl<O: Outbox<SealedRecord>> Outbox<Results> for Sealing<O> {
                     return Ok(());
                 }
             }
-            match s.judge.judge(item) {
-                Judged::Send(o) => {
-                    // Sealing works again.
-                    *lock(&s.unsealable_since) = None;
-                    self.out.send(o).await
-                }
-                // The floor: never sent or spooled (WK-8).
-                Judged::Dropped { key, token, .. } => {
-                    s.leases.done(&key, token);
-                    reports.lost(&key, token, Loss::Blocked);
-                    Ok(())
-                }
-                Judged::Invalid { key, token } => {
-                    s.leases.done(&key, token);
-                    reports.lost(&key, token, Loss::Invalid);
-                    Ok(())
-                }
-                // The day turned between the check and the judge: released,
-                // as one that waited too long.
-                Judged::NotReady { key, token } => {
-                    release(&s, &reports, key, token);
-                    Ok(())
-                }
+            let judged = s.judge.judge(item);
+            match to_send(&s, &reports, judged) {
+                Some(record) => self.out.send(record).await,
+                None => Ok(()),
             }
         }
     }
+}
+
+/// The record to send of what the judge made of a result; without one, its
+/// lease ends with the loss that says why.
+fn to_send(s: &Shared, reports: &Arc<dyn Reports>, judged: Judged) -> Option<SealedRecord> {
+    let (key, token, loss) = match judged {
+        Judged::Send(record) => {
+            // Sealing works again.
+            *lock(&s.unsealable_since) = None;
+            return Some(record);
+        }
+        // The floor: never sent or spooled (WK-8).
+        Judged::Dropped { key, token, .. } => (key, token, Loss::Blocked),
+        Judged::Invalid { key, token } => (key, token, Loss::Invalid),
+        // For the main node to judge in full.
+        Judged::TooHeavy { key, token, why } => {
+            bump(s.counts.oversize.not_judged(why));
+            (key, token, Loss::Oversize)
+        }
+        Judged::TooLarge { key, token } => {
+            bump(&s.counts.oversize.result);
+            (key, token, Loss::Oversize)
+        }
+        // The day turned between the check and the judge: released, as one
+        // that waited too long.
+        Judged::NotReady { key, token } => {
+            release(s, reports, key, token);
+            return None;
+        }
+    };
+    s.leases.done(&key, token);
+    reports.lost(&key, token, loss);
+    None
 }
 
 /// Lets a result go that can't be sealed: its lease ends with a loss that
@@ -2458,12 +2572,13 @@ async fn report(
     waiting
 }
 
-/// A batch of results sent and not yet accepted. Its records keep their
-/// bytes in the outbound queue's budget until then.
+/// A batch of results sent and not yet accepted. Only the encoded batch is
+/// kept, not its records too; their bytes stay in the outbound queue's
+/// budget until it's accepted.
 struct InFlight {
     payload: Vec<u8>,
     leases: Vec<([u8; 20], u64)>,
-    _held: Vec<Held<SealedRecord>>,
+    _charge: Vec<Charge>,
     sent: bool,
     /// Refused for now; sent again on the next retry tick.
     refused: bool,
@@ -2476,6 +2591,22 @@ struct InFlight {
     /// spooled one's age runs from this, not from when it was spooled, so
     /// the 24 h cap stays inside the wire key's two days (WK-11).
     at: i64,
+}
+
+/// `first` and what's queued behind it, up to about one batch.
+fn gather(
+    first: Held<SealedRecord>,
+    outbound: &mut ByteReceiver<SealedRecord>,
+) -> Vec<Held<SealedRecord>> {
+    let mut size = first.get().weigh();
+    let mut held = vec![first];
+    while size < MAX_OPAQUE - BATCH_SLACK
+        && let Ok(more) = Inbox::try_recv(outbound)
+    {
+        size += more.get().weigh();
+        held.push(more);
+    }
+    held
 }
 
 /// Puts records into batches (`encode`) in flight. A record that can't be
@@ -2497,17 +2628,22 @@ fn batch_up(
         s.leases.done(&r.key, r.token);
         s.losses.lost(&r.key, r.token, Loss::GaveUp);
     }
-    for (batch, payload, part) in batches {
-        let leases = part
-            .iter()
-            .map(|h| (h.get().key.0, h.get().token.0))
-            .collect();
+    for (batch, mut payload, part) in batches {
+        // It may wait long for its answer: no spare room meanwhile.
+        payload.shrink_to_fit();
+        let (leases, charge) = part
+            .into_iter()
+            .map(|h| {
+                let (r, charge) = h.into_parts();
+                ((r.key.0, r.token.0), charge)
+            })
+            .unzip();
         flight.insert(
             batch,
             InFlight {
                 payload,
                 leases,
-                _held: part,
+                _charge: charge,
                 sent: false,
                 refused: false,
                 counted: false,
@@ -2651,7 +2787,7 @@ async fn send_results(
                         InFlight {
                             payload: r.payload,
                             leases: r.leases,
-                            _held: Vec::new(),
+                            _charge: Vec::new(),
                             sent: false,
                             refused: false,
                             counted: true,
@@ -2677,24 +2813,16 @@ async fn send_results(
         tokio::select! {
             record = outbound.recv() => {
                 let Some(first) = record else { return };
-                let mut held = vec![first];
-                let mut size = held[0].get().weigh();
-                while size < MAX_OPAQUE - BATCH_SLACK
-                    && let Ok(more) = Inbox::try_recv(&mut outbound)
-                {
-                    size += more.get().weigh();
-                    held.push(more);
-                }
+                let held = gather(first, &mut outbound);
                 batch_up(&s, held, &mut next_batch, &mut flight);
             }
             Some(done) = flush.recv() => {
                 // Everything queued now goes into batches, and every batch
                 // not on the wire goes out on the current session.
-                let mut held = Vec::new();
-                while let Ok(more) = Inbox::try_recv(&mut outbound) {
-                    held.push(more);
+                while let Ok(first) = Inbox::try_recv(&mut outbound) {
+                    let held = gather(first, &mut outbound);
+                    batch_up(&s, held, &mut next_batch, &mut flight);
                 }
-                batch_up(&s, held, &mut next_batch, &mut flight);
                 // A drain doesn't wait for the retry tick: refused batches
                 // go again too.
                 // Marked seen, so a session that came in the same wake
@@ -3300,6 +3428,154 @@ pub(crate) mod tests {
         })
         .await;
         rt.shutdown().await;
+    }
+
+    /// The prepare stage makes no more results than the sealing's budget
+    /// holds until some are sent; one larger than all of it waits for the
+    /// rest, then takes it whole.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn results_wait_for_the_sealings_budget() {
+        let rt = Runtime::start(config(Arc::new(MapFetch::default())));
+        let (out, _sealed) = byte_queue::<SealedRecord>(OUTBOUND_BYTES, 8);
+        let sealing = Sealing::new(rt.shared.clone(), rt.shared.losses.clone(), out);
+        let half = sealing.try_charge(WORKER_RESULTS / 2).unwrap().unwrap();
+        let rest = sealing.try_charge(WORKER_RESULTS / 2).unwrap().unwrap();
+        assert!(sealing.try_charge(1).unwrap().is_none(), "full");
+        let mut large = Box::pin(sealing.charge(10 * WORKER_RESULTS));
+        assert!(now_or_not(large.as_mut()).is_none(), "waits for the rest");
+        drop(half);
+        assert!(now_or_not(large.as_mut()).is_none(), "waits for all of it");
+        drop(rest);
+        let large = tokio::time::timeout(Duration::from_secs(10), large).await;
+        let large = large.expect("it waits for ever").unwrap();
+        assert!(sealing.try_charge(1).unwrap().is_none(), "alone");
+        drop(large);
+        assert!(sealing.try_charge(WORKER_RESULTS).unwrap().is_some());
+        rt.shutdown().await;
+    }
+
+    /// Each result that isn't sent ends its lease with the loss that says
+    /// why: one too heavy to judge again here, or too large to send, is the
+    /// main node's, as one too large to fetch.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_result_not_sent_ends_its_lease_with_its_loss() {
+        #[derive(Default)]
+        struct Told(Mutex<Vec<(InfoHash, Token, Loss)>>);
+        impl Reports for Told {
+            fn lost(&self, key: &InfoHash, token: Token, loss: Loss) -> bool {
+                lock(&self.0).push((*key, token, loss));
+                true
+            }
+        }
+        let rt = Runtime::start(config(Arc::new(MapFetch::default())));
+        let told = Arc::new(Told::default());
+        let reports: Arc<dyn Reports> = told.clone();
+        let rule = lodestar_filter::RuleRef::List(1);
+        type Made = Box<dyn Fn(InfoHash, Token) -> Judged>;
+        let cases: [(Made, Loss, [u64; 3]); 7] = [
+            (
+                Box::new(move |key, token| Judged::Dropped { key, token, rule }),
+                Loss::Blocked,
+                [0, 0, 0],
+            ),
+            (
+                Box::new(|key, token| Judged::Invalid { key, token }),
+                Loss::Invalid,
+                [0, 0, 0],
+            ),
+            (
+                Box::new(|key, token| Judged::NotReady { key, token }),
+                Loss::GaveUp,
+                [0, 0, 0],
+            ),
+            (
+                Box::new(|key, token| Judged::TooHeavy {
+                    key,
+                    token,
+                    why: TooHeavy::Weight,
+                }),
+                Loss::Oversize,
+                [1, 0, 0],
+            ),
+            (
+                Box::new(|key, token| Judged::TooHeavy {
+                    key,
+                    token,
+                    why: TooHeavy::Budget,
+                }),
+                Loss::Oversize,
+                [2, 0, 0],
+            ),
+            (
+                Box::new(|key, token| Judged::TooHeavy {
+                    key,
+                    token,
+                    why: TooHeavy::Memory,
+                }),
+                Loss::Oversize,
+                [2, 1, 0],
+            ),
+            (
+                Box::new(|key, token| Judged::TooLarge { key, token }),
+                Loss::Oversize,
+                [2, 1, 1],
+            ),
+        ];
+        for (n, (made, loss, counted)) in cases.into_iter().enumerate() {
+            let (key, token) = (InfoHash([n as u8 + 1; 20]), Token(n as u64 + 1));
+            let leases = &rt.shared.leases;
+            leases.insert(key, token);
+            assert_eq!(leases.send_out(&key), Some(token), "{loss:?}");
+            assert!(to_send(&rt.shared, &reports, made(key, token)).is_none());
+            assert_eq!(leases.pending_len(), 0, "{loss:?}");
+            assert_eq!(std::mem::take(&mut *lock(&told.0)), [(key, token, loss)]);
+            let o = &rt.counts().oversize;
+            let now = [&o.judgment, &o.memory, &o.result].map(|n| n.load(Ordering::Relaxed));
+            assert_eq!(now, counted, "{loss:?}");
+        }
+        rt.shutdown().await;
+    }
+
+    /// A dict too large for a worker's stages shows in the runtime's own
+    /// count, and ends its lease.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dict_too_large_here_is_counted() {
+        let fetch = Arc::new(MapFetch::default());
+        let pieces = MAX_METADATA + 1;
+        let mut raw = b"d6:lengthi1048576e4:name5:large12:piece lengthi262144e6:pieces".to_vec();
+        raw.extend(format!("{}:", pieces.next_multiple_of(20)).bytes());
+        raw.resize(raw.len() + pieces.next_multiple_of(20), 0);
+        raw.push(b'e');
+        let key = key_of(&raw);
+        lock(&fetch.0).insert(key, raw);
+        let mut rt = Runtime::start(config(fetch));
+        let (_coord, session) = session_pair().await;
+        rt.connected(session.handle());
+        rt.event(WorkerEvent::Assign(assignment(1, 0, 1)));
+        let (_, chunks) = filter_chunks().await;
+        for c in chunks {
+            rt.event(WorkerEvent::Snapshot(c));
+        }
+        until("started", || (rt.is_started(), ())).await;
+        let peers = vec!["203.0.113.9:6881".parse().unwrap()];
+        granted(&rt.shared, key, Token(3), peers, unix_now());
+        until("counted", || {
+            let o = &rt.counts().oversize;
+            let of = |n: &AtomicU64| n.load(Ordering::Relaxed);
+            let seen = [&o.fetch, &o.parse, &o.judgment, &o.memory, &o.result].map(of);
+            (seen == [0, 1, 0, 0, 0], seen)
+        })
+        .await;
+        rt.shutdown().await;
+    }
+
+    /// `f`'s result, if it has one now.
+    fn now_or_not<F: Future>(f: std::pin::Pin<&mut F>) -> Option<F::Output> {
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        match f.poll(&mut cx) {
+            std::task::Poll::Ready(v) => Some(v),
+            std::task::Poll::Pending => None,
+        }
     }
 
     /// While the coordinator answers no heartbeat the pool and the DHT
@@ -4905,9 +5181,14 @@ pub(crate) mod tests {
 
     /// A sealed record for `n`, as the judge would make it.
     pub(crate) fn sealed(n: usize) -> SealedRecord {
+        sealed_named(n, &format!("record {n}"))
+    }
+
+    /// [`sealed`], of a torrent named `name`.
+    fn sealed_named(n: usize, name: &str) -> SealedRecord {
         use lodestar_pipeline::wire::ResultRecord;
         use lodestar_pipeline::wire::filter_snapshot::WireKey;
-        let raw = info(&format!("record {n}"));
+        let raw = info(name);
         let parsed = lodestar_metainfo::Info::parse(&raw).unwrap();
         let torrent = Preparer::from_dict(None, 3, false)
             .prepare(&parsed, Some(&raw))
@@ -4951,6 +5232,33 @@ pub(crate) mod tests {
             keys.extend(part.iter().map(|r| r.key));
         }
         assert_eq!(keys, records.iter().map(|r| r.key).collect::<Vec<_>>());
+    }
+
+    /// A batch in flight keeps its encoded bytes and nothing more, while
+    /// its records' bytes stay counted in the outbound queue until it goes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_batch_in_flight_is_held_once_and_counted() {
+        let rt = Runtime::start(config(Arc::new(MapFetch::default())));
+        let records: Vec<SealedRecord> = (0..4).map(sealed).collect();
+        let cap: usize = records[..3].iter().map(Weigh::weigh).sum();
+        let (out, mut queue) = byte_queue::<SealedRecord>(cap, 8);
+        for r in &records[..3] {
+            out.send(r.clone()).await.unwrap();
+        }
+        let first = Inbox::try_recv(&mut queue).unwrap();
+        let held = gather(first, &mut queue);
+        assert_eq!(held.len(), 3, "all that's queued goes together");
+        let (mut next, mut flight) = (1, BTreeMap::new());
+        batch_up(&rt.shared, held, &mut next, &mut flight);
+        let [f] = &flight.values().collect::<Vec<_>>()[..] else {
+            panic!("one batch");
+        };
+        assert_eq!(f.payload.capacity(), f.payload.len());
+        assert_eq!(f.leases.len(), 3);
+        let mut more = Box::pin(out.send(records[3].clone()));
+        assert!(now_or_not(more.as_mut()).is_none(), "still counted");
+        flight.clear();
+        more.await.unwrap();
     }
 
     /// A result whose snapshot never comes is let go after the wait with a
@@ -5172,6 +5480,61 @@ pub(crate) mod tests {
         };
         assert_eq!(p.batch, first.batch);
         drop((old, new, out));
+    }
+
+    /// A flush takes everything queued, however many batches that is: with
+    /// no session, all of it is in the spool when the flush answers. On one
+    /// thread, so nothing runs between queueing the records and asking for
+    /// the flush, nor between its answer and the check. The session task
+    /// may take a batch by itself before it sees the flush, so more than
+    /// four are queued, several times over.
+    #[tokio::test]
+    async fn a_flush_offline_spools_every_batch_queued() {
+        use crate::worker::spool::SpoolConfig;
+        use lodestar_pipeline::spool::Caps;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::start(Config {
+            spool: Some(SpoolConfig {
+                dir: dir.path().to_path_buf(),
+                caps: Caps::default(),
+                sealer: Arc::new(lodestar_integrations::SecretStore::from_key(&[4; 32])),
+            }),
+            // Its default is short, for tests that let it pass.
+            drain_deadline: Duration::from_secs(30),
+            ..config(Arc::new(MapFetch::default()))
+        });
+        let sp = rt.spool().expect("a spool");
+        let out = rt.test_outbound();
+        let mut records = Vec::new();
+        let mut bytes = 0;
+        while bytes <= 4 * MAX_OPAQUE {
+            // Long names: the queue is full at 4,096 records too.
+            let n = records.len();
+            let r = sealed_named(n, &format!("record {n} {}", "long ".repeat(400)));
+            bytes += r.weigh();
+            records.push(r);
+        }
+        assert!(records.len() < 4096, "all wait at once");
+        let c = rt.counts();
+        for round in 1..=5 {
+            // Without tokio's budget, which would let others run.
+            tokio::task::unconstrained(async {
+                for r in &records {
+                    out.send(r.clone()).await.unwrap();
+                }
+            })
+            .await;
+            rt.flush(Instant::now()).await;
+            // No wait: each is counted once its batch is on disk.
+            assert_eq!(
+                c.sent.load(Ordering::Relaxed),
+                round * records.len() as u64,
+                "round {round}"
+            );
+        }
+        let batches = sp.stats().unwrap().appended.load(Ordering::Relaxed);
+        assert!(batches > 4 * 5, "{batches} batches");
+        rt.shutdown().await;
     }
 
     /// A session over a link of `capacity` frames: at 1, a coordinator
@@ -5959,6 +6322,39 @@ pub(crate) mod tests {
             token,
             ttl_secs: 600,
         }
+    }
+
+    /// The first list names every lease; once the grace is over, a list
+    /// leaves out those that were finished in the first one, and only
+    /// those: one finished since is still listed.
+    #[test]
+    fn a_list_after_the_grace_leaves_out_what_was_finished_in_the_first() {
+        let grace = lodestar_pipeline::stages::FINISHED_GRACE;
+        let start = std::time::Instant::now();
+        let lease = |n: u8| (InfoHash([n; 20]), Token(u64::from(n)));
+        let all = vec![lease(1), lease(2), lease(3)];
+        let mut r = Relist::default();
+        assert!(!r.due(start + grace), "nothing listed yet");
+        // 9 finished, but isn't in the list.
+        let first = r.list(all.clone(), start, || [Token(2), Token(9)].into());
+        assert_eq!(first, all);
+        let before = start + grace - Duration::from_millis(1);
+        assert!(!r.due(before));
+        let unread = || panic!("what's finished is read for the first list only");
+        assert_eq!(r.list(all.clone(), before, unread), all);
+        assert!(r.due(start + grace));
+        let more = vec![lease(1), lease(2), lease(3), lease(9)];
+        assert_eq!(
+            r.list(more, start + grace, unread),
+            [lease(1), lease(3), lease(9)]
+        );
+        // Nothing finished in the first list: no second one.
+        let mut r = Relist::default();
+        assert_eq!(
+            r.list(all.clone(), start, std::collections::HashSet::new),
+            all
+        );
+        assert!(!r.due(start + 2 * grace));
     }
 
     /// The key's tokens the runtime holds or has a result out under.

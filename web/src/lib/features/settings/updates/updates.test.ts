@@ -77,7 +77,9 @@ vi.mock('../security/confirm', async (original) => {
 });
 const PW = 'correct horse battery';
 const events = vi.hoisted(() => ({
-	on: vi.fn<(t: string, h: (e: unknown) => void) => () => void>(() => () => {})
+	on: vi.fn<(t: string, h: (e: unknown) => void, on?: { onResync: () => void }) => () => void>(
+		() => () => {}
+	)
 }));
 vi.mock('$lib/state/events.svelte', () => ({ events }));
 vi.setConfig({ testTimeout: 30_000 });
@@ -888,6 +890,133 @@ describe('the Updates screen', () => {
 			);
 		});
 
+		/** What `updates` says once the helper refused, or never answered. */
+		const failed = (error: string, version = '0.5.2') =>
+			events.on.mock.calls.findLast((c) => c[0] === 'updates')![1]({
+				state: 'failed',
+				version,
+				bytes_done: null,
+				bytes_total: null,
+				error
+			});
+
+		it.each([
+			['busy', 'another rollback is still under way', '另一次回滚'],
+			['no_previous_version', 'No earlier version is kept', '早期版本'],
+			['snapshot_missing', 'The snapshot of your data', '数据快照'],
+			['io', "couldn't read or write its update files", '无法读写'],
+			['a_newer_code', "a reason this version of Lodestar doesn't describe", '未说明的原因'],
+			['request_stale', "a reason this version of Lodestar doesn't describe", '未说明的原因'],
+			['helper_unanswered', 'never answered', '没有回应']
+		])(
+			'an accepted rollback that ends as %s says it did not happen, and why',
+			async (code, en, zh) => {
+				offer();
+				render(UpdatesScreen);
+				await screen.findByTestId('updates-rollback');
+				failed(code);
+				const text = () => screen.getByTestId('updates-error').textContent ?? '';
+				await until(() => expect(text()).toContain(en));
+				expect(text()).toMatch(/^The rollback didn't happen, and nothing was changed\. /);
+				expect(text()).not.toContain(code);
+				expect(text()).not.toContain('install failed');
+				document.body.innerHTML = '';
+				initLocale('zh');
+				render(UpdatesScreen);
+				await screen.findByTestId('updates-rollback');
+				failed(code);
+				await until(() => expect(text()).toContain(zh));
+				expect(text()).toMatch(/^回滚没有进行，也没有任何更改。/);
+			}
+		);
+
+		const words = () => screen.getByTestId('updates-error').textContent ?? '';
+
+		it.each(['restarting', 'done', 'rolled_back'])(
+			'a refusal goes when a rollback started elsewhere goes on (%s)',
+			async (state) => {
+				offer();
+				render(UpdatesScreen);
+				await screen.findByTestId('updates-rollback');
+				failed('busy');
+				await until(() => expect(words()).toMatch(/^The rollback didn't happen/));
+				events.on.mock.calls.findLast((c) => c[0] === 'updates')![1]({
+					state,
+					version: '0.5.2',
+					bytes_done: null,
+					bytes_total: null,
+					error: null
+				});
+				await until(() => expect(screen.queryByTestId('updates-error')).toBeNull());
+			}
+		);
+
+		it('a refusal goes when another version runs', async () => {
+			offer();
+			render(UpdatesScreen);
+			await screen.findByTestId('updates-rollback');
+			status.notices = ['clock_behind'];
+			failed('busy');
+			// The refresh the event asked for has landed: the notice came with it.
+			await screen.findByTestId('updates-notice-clock_behind');
+			await until(() => expect(words()).toMatch(/^The rollback didn't happen/));
+			// The stream was lost over the restart: only the status says so.
+			status.running.version = '0.5.0';
+			events.on.mock.calls.findLast((c) => c[0] === 'updates')![2]!.onResync();
+			await until(() => expect(screen.queryByTestId('updates-error')).toBeNull());
+		});
+
+		it('a refusal that comes before the first status is no failed install', async () => {
+			offer();
+			let answer = () => {};
+			const real = vi.mocked(fetch).getMockImplementation()!;
+			vi.mocked(fetch).mockImplementation(async (url, init) => {
+				if (String(url).endsWith('/updates') && (init?.method ?? 'GET') === 'GET')
+					await new Promise<void>((go) => (answer = go));
+				return real(url, init);
+			});
+			render(UpdatesScreen);
+			await until(() => expect(events.on).toHaveBeenCalled());
+			failed('snapshot_missing');
+			vi.mocked(fetch).mockImplementation(real);
+			answer();
+			await until(() => expect(words()).toMatch(/^The rollback didn't happen/));
+		});
+
+		it('a failed install stays one, also once that version runs', async () => {
+			offer();
+			render(UpdatesScreen);
+			await screen.findByTestId('updates-rollback');
+			status.notices = ['install_failed'];
+			failed('io', '0.6.0');
+			await until(() => expect(words()).toMatch(/^The install failed\. /));
+			// The refresh the event asked for has landed: the notice below came with it.
+			await until(() => expect(screen.getByTestId('updates-notice-install_failed')).toBeTruthy());
+			// It's tried again and works: the banner still speaks of the first try.
+			status.notices = [];
+			status.running.version = '0.6.0';
+			events.on.mock.calls.findLast((c) => c[0] === 'updates')![1]({
+				state: 'done',
+				version: '0.6.0',
+				bytes_done: null,
+				bytes_total: null,
+				error: null
+			});
+			await until(() => expect(screen.getByTestId('updates-state').textContent).toContain('0.6.0'));
+			expect(words()).toMatch(/^The install failed\. /);
+		});
+
+		it.each(['not_candidate', 'unknown_version', 'version_skipped'])(
+			'an install of the running version refused as %s is no rollback',
+			async (code) => {
+				offer();
+				render(UpdatesScreen);
+				await screen.findByTestId('updates-rollback');
+				failed(code);
+				await until(() => expect(words()).toMatch(/^The install failed\. /));
+			}
+		);
+
 		it('the password dialog says what happens and the call carries the password', async () => {
 			offer();
 			pw.real = true;
@@ -1315,10 +1444,12 @@ describe('the Updates screen', () => {
 		it.each([
 			['not_supervised', 'supervisor that can restart'],
 			['image_mode', 'image does the updating'],
-			['busy', 'check or install is running'],
-			['no_previous_version', 'no previous version'],
+			['busy', 'another rollback is still under way'],
+			['no_previous_version', 'No earlier version is kept'],
 			['snapshot_missing', 'snapshot of your data'],
 			['not_built_yet', "Rolling back isn't built"],
+			['io', "couldn't read or write its update files"],
+			['helper_unavailable', "couldn't start the task Lodestar update helper"],
 			['something_new', "reason this version of Lodestar doesn't describe"]
 		])('shows the refusal %s in words', async (reason, words) => {
 			offer();

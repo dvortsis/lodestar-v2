@@ -391,6 +391,15 @@ describe('during and after the install', () => {
 		await waitFor(() => expect(document.activeElement).toBe(target));
 	});
 
+	it('says how far its start got, and offers to try again', async () => {
+		post = () => refuse(409, 'start_no_answer');
+		await open();
+		await fireEvent.click(await askButton());
+		await fireEvent.click(await screen.findByRole('button', { name: 'Confirm and install' }));
+		await screen.findByText(/It started but didn't answer/);
+		expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+	});
+
 	it('leaves focus on the button while the offer loads', async () => {
 		offerReply = () => new Promise<Response>(() => {}) as never;
 		await open();
@@ -457,6 +466,8 @@ describe('during and after the install', () => {
 		offerReply = () => ok({ ...OFFER, replaces: '5.0.3' });
 		await open();
 		await fireEvent.click(await askButton());
-		expect((await screen.findByTestId('wizard-cmp-offer')).textContent).toContain('replaces 5.0.3');
+		expect((await screen.findByTestId('wizard-cmp-offer')).textContent).toContain(
+			`${OFFER.version} (replaces 5.0.3)`
+		);
 	});
 });

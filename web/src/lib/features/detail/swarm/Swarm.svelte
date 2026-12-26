@@ -121,7 +121,9 @@
 	{/if}
 	{#if detail.completed !== null}
 		<p class="text-small text-muted-text tabular-nums" data-testid="detail-swarm-completed">
-			{m.detail_swarm_completed({ count: formatCount(detail.completed, locale) })}
+			{(detail.completed === 1 ? m.detail_swarm_completed_one : m.detail_swarm_completed)({
+				count: formatCount(detail.completed, locale)
+			})}
 		</p>
 	{/if}
 	{#if detail.last_scrape_at === null}

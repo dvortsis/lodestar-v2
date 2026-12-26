@@ -57,9 +57,12 @@
 		const q = w.quarantine;
 		if (!q) return null;
 		const label = m.workers_fact_quarantine();
-		if (q.reason === 'admin' && q.since !== null)
-			return { key: 'quarantine', label, value: m.workers_quarantine_admin(), at: q.since };
-		return { key: 'quarantine', label, value: m.workers_quarantine_unreadable() };
+		const value = {
+			admin: m.workers_quarantine_admin,
+			reverify_failed: m.workers_quarantine_reverify,
+			unreadable: m.workers_quarantine_unreadable
+		}[q.reason]();
+		return { key: 'quarantine', label, value, at: q.since ?? undefined };
 	});
 	const facts = $derived<Fact[]>([
 		{
@@ -165,6 +168,8 @@
 			<StatusLabel worker={w} />
 			{#if w.status === 'quarantined'}
 				<p class="text-small text-muted-text">{m.workers_quarantined_help()}</p>
+			{:else if w.status === 'offline' && w.drained}
+				<p class="text-small text-muted-text">{m.workers_drained_help()}</p>
 			{:else if w.status === 'offline'}
 				<p class="text-small text-muted-text">{m.workers_offline_help()}</p>
 			{:else if w.vpn_down}

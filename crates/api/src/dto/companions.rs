@@ -133,7 +133,8 @@ pub struct CompanionLogin {
 }
 
 /// Why the last start of a companion Lodestar installed failed, where
-/// there's something you can do about it. It's stopped.
+/// there's something you can do about it. It's stopped. One whose first
+/// start failed (`start_…`) isn't installed: the install was undone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CompanionFailure {
     /// `host_settings_refused` (it refused its own settings),
@@ -144,8 +145,12 @@ pub struct CompanionFailure {
     /// time, or something else answered on its port),
     /// `downloads_home` (its downloads folder is a home folder, holds one or
     /// is hidden in one),
-    /// `api_key_missing` (Lodestar has no key for it: make a new one) or
-    /// `settings_damaged` (its settings file can't be read).
+    /// `api_key_missing` (Lodestar has no key for it: make a new one),
+    /// `settings_damaged` (its settings file can't be read),
+    /// `start_not_made` (no process could be started for it),
+    /// `start_port_taken` (another program holds its port),
+    /// `start_ended` (it started and ended by itself) or
+    /// `start_no_answer` (it started and didn't answer on its port).
     pub code: String,
     /// The settings file that holds `setting`, or that's damaged, on this
     /// computer; null when neither is so.
@@ -161,6 +166,10 @@ pub struct CompanionFailure {
 /// One companion: the list's row and the detail.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Companion {
+    /// Where you added it, and whether it answers there. Null when you
+    /// didn't add it, or Lodestar installed it.
+    #[schema(required = true)]
+    pub added: Option<CompanionAdded>,
     /// The version an install or update would fetch here; null when it's
     /// up to date or can't be installed here (`refusal` says why).
     #[schema(required = true)]
@@ -231,6 +240,37 @@ pub struct Companion {
     /// The templates it offers.
     #[schema(inline)]
     pub templates: Vec<TemplateKind>,
+}
+
+/// A companion you run and added by its address or after a detection.
+/// Lodestar asks it for its version every 30 seconds, without signing in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CompanionAdded {
+    /// Where Lodestar reaches it, e.g. `http://192.168.1.5:8080`.
+    pub address: String,
+    /// You confirmed Lodestar's settings for it. Without that, no source
+    /// or download client counts on it.
+    pub confirmed: bool,
+    /// What the last checks saw. It's only what whoever answers there says:
+    /// it confirms nothing, and nothing is set by it. Null until the first
+    /// check at this address has run.
+    #[schema(required = true, inline)]
+    pub seen: Option<CompanionSeen>,
+}
+
+/// What Lodestar's checks saw at the address of a companion you added. Any
+/// program can answer as another does, so none of these says that it's the
+/// companion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CompanionSeen {
+    /// Something answers as that program would.
+    Answers,
+    /// Something answers, but not as that program would.
+    AnswersOtherwise,
+    /// Lodestar can't reach it there: nothing answers, the name doesn't
+    /// resolve, or its certificate or address is refused.
+    NoAnswer,
 }
 
 /// Whether a companion's traffic follows the crawl interface, when one

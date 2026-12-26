@@ -26,25 +26,41 @@
 	interface Props {
 		/** W5's search state; tests pass `createSearchState(nav)`. Defaults to `search`. */
 		searchState?: SearchState;
+		/** The results couldn't load: no suggestions, which would lie over their Retry. */
+		quiet?: boolean;
 	}
-	let { searchState }: Props = $props();
+	let { searchState, quiet }: Props = $props();
 
 	// svelte-ignore non_reactive_update (bound at mount, before anything reads it)
 	let el: HTMLDivElement;
-	let empty = $state(true);
+	/** What the bar holds, for the placeholder and Natural phrasing. */
+	let text = $state('');
 	let Live = $state<typeof import('./Live.svelte').default>();
 	// svelte-ignore non_reactive_update (read by calls and by the URL effect, which needn't rerun on it)
 	let live: LiveApi | undefined;
 	let Syntax = $state<SyntaxComponent>();
 	let syntaxOpen = $state(false);
+	/** The panel open under the bar; the lazy part sets it. */
+	let panel = $state<'natural' | 'builder' | null>(null);
 	/** Enter pressed before the editor loaded: submitted once it has. */
 	let pendingSubmit = false;
 	/** An IME composition is open (tracked from first paint, for an editor that loads mid-way). */
 	let composing = false;
 	let loading: Promise<unknown> | undefined;
 
+	/** The editor couldn't load. Said, since some browsers never ask for a failed part again (CI's
+	 *  Chromium 141, say): there only a reload helps, and until then the bar can't search. */
+	let failed = $state(false);
+
+	/** Never rejects: the bar stays as it is, and the next press tries again. */
 	function engage() {
-		return (loading ??= import('./Live.svelte').then((mod) => (Live = mod.default)));
+		return (loading ??= import('./Live.svelte').then(
+			(mod) => (Live = mod.default),
+			() => {
+				loading = undefined;
+				failed = true;
+			}
+		));
 	}
 
 	onMount(() => onFirstInteraction(engage));
@@ -62,7 +78,7 @@
 		const hidden = p.get('hidden');
 		if (q || p.get('browse') === '1' || hidden === '1' || hidden === 'true') void engage();
 		// eslint-disable-next-line svelte/no-dom-manipulating -- Svelte renders nothing inside the bar
-		if (!live) empty = !(el.textContent = /^.*$/.test(q as string) ? q : '');
+		if (!live) text = el.textContent = (/^.*$/.test(q as string) && q) || '';
 	});
 
 	/** `/` (search.focus): focus with the caret at the end. */
@@ -82,18 +98,21 @@
 			.then(tick)
 			.then(() => live);
 
-	const openSyntax = async (event: MouseEvent) => {
-		const button = event.currentTarget as HTMLElement;
-		let loaded: SyntaxComponent | undefined;
-		try {
-			loaded = await (await ready())?.loadSyntax();
-		} catch {
-			return; // the chunk didn't load: the button stays, and a press tries again
-		}
-		// Open only if the user is still at the button: a slow load mustn't pull focus from typing.
-		const still = document.activeElement === button || document.activeElement === document.body;
+	// Both open only if focus is still where the press left it: a slow load mustn't pull it from typing.
+	// Read at the press, as Safari doesn't focus a button that is pressed.
+	const openSyntax = async () => {
+		const at = document.activeElement;
+		const loaded = await (await ready())?.loadSyntax();
+		if (!loaded) return; // the chunk didn't load: the bar says so
+		const still = document.activeElement === at;
 		Syntax = loaded;
 		if (still) syntaxOpen = true;
+	};
+
+	/** Builder and Natural phrasing are there from the first paint (§10.4): a press loads the rest. */
+	const openPanel = async (which: 'natural' | 'builder') => {
+		const at = document.activeElement;
+		(await ready())?.openPanel(which, at);
 	};
 
 	const tryQuery = async (query: string) => (await ready())?.tryQuery(query);
@@ -104,11 +123,11 @@
 
 <search
 	data-search-bar
-	class="flex flex-col gap-1 xx-large:max-w-6xl"
+	class="flex flex-wrap items-center gap-x-2 gap-y-1 xx-large:max-w-6xl"
 	aria-labelledby="search-query-label"
 >
 	<span id="search-query-label" class="sr-only">{m.search_query_label()}</span>
-	<div class="flex items-center gap-2">
+	<div class="flex w-full items-center gap-2">
 		<div class="relative min-w-0 flex-1">
 			<!-- The listbox (S-search-4) attaches here: aria-controls, and aria-expanded while open.
 			     ARIA 1.2 needs aria-controls only while the popup is shown, which it never is yet. -->
@@ -131,20 +150,21 @@
 				data-testid="query-editor"
 				class="block w-full overflow-x-auto rounded-field border border-field-border bg-base-100 px-4 text-body-lg {FOCUS_RING}"
 				style="height:var(--query-bar-height);padding-block:calc(var(--spacing) * 3 - var(--border));white-space:pre;overflow-y:hidden;scrollbar-width:none"
-				oninput={() => (empty = !el.textContent)}
+				oninput={() => (text = el.textContent!)}
 				oncompositionstart={() => (composing = true)}
 				oncompositionend={() => (composing = false)}
 				onkeydown={(e) => {
 					if (e.key === 'Enter' && !Live) {
 						e.preventDefault();
 						pendingSubmit = true;
+						engage(); // again, if it failed before: the bar says when it can't
 					}
 				}}
 			></div>
 			<!-- The placeholder: never the accessible name (that is the label). The short one fits a phone. -->
 			<span
 				aria-hidden="true"
-				hidden={!empty}
+				hidden={!!text}
 				class="pointer-events-none absolute inset-0 truncate px-4 py-3 text-body-lg text-muted-text"
 				><span class="medium:hidden">{m.search_query_placeholder_short()}</span><span
 					class="hidden medium:inline">{m.search_query_placeholder()}</span
@@ -161,19 +181,39 @@
 			>
 		{/if}
 	</div>
+	<!-- `ms-1`: its text starts where the field's does. -->
+	<button
+		class="ms-1 btn btn-ghost btn-sm {FOCUS_RING} {TARGET_MIN}"
+		aria-expanded={panel === 'builder'}
+		onclick={() => openPanel('builder')}>{m.search_assist_builder()}</button
+	>
+	<button
+		class="btn btn-ghost btn-sm {FOCUS_RING} {TARGET_MIN}"
+		aria-expanded={panel === 'natural'}
+		disabled={!text.trim()}
+		onclick={() => openPanel('natural')}>{m.search_assist_natural()}</button
+	>
 	{#if Live}
 		<Live
+			bind:panel
 			bind:this={live}
 			{el}
 			{searchState}
+			{quiet}
 			message="search-query-message"
 			{onescape}
-			onempty={(v: boolean) => (empty = v)}
+			ontext={(v: string) => (text = v)}
 			composing={() => composing}
 			takeSubmit={() => pendingSubmit && !(pendingSubmit = false)}
 		/>
 	{:else}
-		<!-- The message line's place: one text-small line, always, so nothing shifts. -->
-		<p id="search-query-message" role="status" class="text-small">&nbsp;</p>
+		<!-- The message's place: beside the buttons, whose row is always there, so nothing shifts. -->
+		<p
+			id="search-query-message"
+			role="status"
+			class={failed ? 'basis-full text-small text-error' : 'min-w-0 flex-1 text-small'}
+		>
+			{failed ? m.search_query_part_failed() : ''}
+		</p>
 	{/if}
 </search>

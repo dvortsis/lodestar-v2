@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { PAGE_BODY_FULL, PAGE_FRAME } from '$lib/ui/layout/classes';
+	import { PAGE_BODY, PAGE_FRAME } from '$lib/ui/layout/classes';
 	import type { Snippet } from 'svelte';
 	import { onMount, setContext } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
@@ -91,7 +91,7 @@
 {/snippet}
 
 <div class={PAGE_FRAME} data-page-frame="">
-	<div class={PAGE_BODY_FULL}>
+	<div class={PAGE_BODY}>
 		<div class="settings-shell grid gap-8 x-large:items-start">
 			<!-- Below 1024 px the list shows on the Overview alone; a screen opens full width. -->
 			<!-- `justify-start!`: a touch target centres its label; these line up with the box. -->
@@ -148,6 +148,12 @@
 			/* `--above`: what is above it on the page (find-keys.ts); until then, the top bar. */
 			max-height: max(20rem, calc(100dvh - var(--above, 81px) - var(--spacing) * 6));
 		}
+		/* A group's heading stays at the top while its screens scroll, so it shows there is more above. */
+		.settings-list h2 {
+			position: sticky;
+			top: calc(var(--spacing) * -1);
+			background: var(--color-base-200);
+		}
 		/* The room at its sides is for the focus rings, which the box would cut off. */
 		.settings-list {
 			min-height: 0;
@@ -155,6 +161,8 @@
 			padding: var(--spacing);
 			overflow-y: auto;
 			overscroll-behavior: contain;
+			/* Room for the group's heading above a link the focus goes to. */
+			scroll-padding-top: calc(var(--spacing) * 8);
 		}
 	}
 </style>

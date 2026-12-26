@@ -214,8 +214,8 @@ def publish(api, verify, tag, folder, files, pub, env, sleep=time.sleep):
     if release["draft"]:
         need(same_text(release["body"], body),
              f"the draft's text isn't docs/releases/{tag}.md's: it was edited. To put the tagged text back, "
-             f"re-run the job {DRAFT_JOB!r} (its page, Re-run job). That job and then this one each ask for the "
-             "owner's approval again.")
+             f"re-run the job {DRAFT_JOB!r} (its page, Re-run job). GitHub then runs that job, the images' and "
+             "this one again, and each asks for the owner's approval again.")
     before = assets_of(read, release["id"])
     check_files(read, verify, tag, before, files, pub)
     if not release["draft"]:
