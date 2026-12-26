@@ -1585,13 +1585,13 @@ mod tests {
 
     /// A v0.5.1 install accepted notice 3 (R-rc5-notice), a v0.5.2 one
     /// notice 4 and a later development build notice 5 (owner §2.55), each
-    /// stored as `notice_version`. This build's notice is 6 (owner §2.87):
-    /// it shows once at sign-in, accepting it records 6 in the same field,
-    /// and it stays accepted across a restart.
+    /// stored as `notice_version`; v0.6.0 and v0.6.1 stored 6. This build's
+    /// notice is 7: it shows once at sign-in, accepting it records 7 in the
+    /// same field, and it stays accepted across a restart.
     #[test]
-    fn an_earlier_install_sees_version_6_once() {
-        assert_eq!(crate::legal::NOTICE_VERSION, 6);
-        for earlier in [3, 4, 5] {
+    fn an_earlier_install_sees_version_7_once() {
+        assert_eq!(crate::legal::NOTICE_VERSION, 7);
+        for earlier in [3, 4, 5, 6] {
             let (dir, auth) = fresh();
             let path = dir.path().join("auth.json");
             let token = auth.setup_token().unwrap();
@@ -1602,13 +1602,13 @@ mod tests {
             std::fs::write(&path, file.to_string()).unwrap();
 
             let auth = Auth::load(&path, false).unwrap();
-            assert!(auth.notice_pending(), "version {earlier} accepted, 6 shown");
+            assert!(auth.notice_pending(), "version {earlier} accepted, 7 shown");
             assert_eq!(auth.accept_notice(earlier), Err(AuthError::NoticeRequired));
-            auth.accept_notice(6).unwrap();
+            auth.accept_notice(7).unwrap();
             assert!(!auth.notice_pending());
             let file: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            assert_eq!(file["notice_version"], 6, "the same field, raised");
+            assert_eq!(file["notice_version"], 7, "the same field, raised");
             let auth = Auth::load(&path, false).unwrap();
             assert!(!auth.notice_pending(), "shown once, not again");
         }

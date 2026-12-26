@@ -315,7 +315,8 @@ describe('account sources (SRC-15c)', () => {
 		expect(bodyOf(0)).toEqual({
 			credentials: { username: 'me', api_key: KEY },
 			password: PW,
-			enabled: true
+			enabled: true,
+			endpoints: withSpec.endpoints
 		});
 		expect(screen.getByRole('dialog').textContent).toContain('Your details were saved.');
 		expect((screen.getByTestId('credential-api_key') as HTMLInputElement).value).toBe('');
@@ -404,7 +405,12 @@ describe('account sources (SRC-15c)', () => {
 		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 		expect(writes()).toHaveLength(1);
 		expect(writes()[0]!.url).not.toContain('/credentials');
-		expect(bodyOf(0)).toEqual({ enabled: true, password: PW });
+		// With the address the dialog names, so another one saved meanwhile is refused.
+		expect(bodyOf(0)).toEqual({
+			enabled: true,
+			password: PW,
+			endpoints: withSpec.endpoints
+		});
 	});
 
 	it('asks for missing required fields and sends nothing', async () => {
@@ -459,9 +465,9 @@ describe('account sources (SRC-15c)', () => {
 		);
 	});
 
-	it('turns Confirm off when the server says the notice changed', async () => {
+	it.each(['consent_required', 'addresses_changed'])('turns Confirm off on %s', async (code) => {
 		setup(withSpec);
-		net.error('PATCH /sources/{id}/credentials', 409, 'consent_required', {
+		net.error('PATCH /sources/{id}/credentials', 409, code, {
 			reason: 'credentials_saved'
 		});
 		await open(5);

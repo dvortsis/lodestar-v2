@@ -230,14 +230,14 @@ fn registered_sources_and_consent_classes_match_section_2() {
         "Legal Notice section 2: an unconfigured Prowlarr may reach something"
     );
     assert!(
-        !lodestar_pipeline::control::consent_text_approved(m.consent),
-        "Legal Notice section 2 says Prowlarr or Jackett can't be turned on in this version, but \
-         the consent gate now lets its class through"
+        lodestar_pipeline::control::consent_text_approved(m.consent),
+        "Legal Notice section 2 says Prowlarr or Jackett can be turned on, but the consent gate \
+         refuses its class"
     );
     for phrase in [
         "one Account source, **Prowlarr or Jackett**, which asks the indexer manager you run",
-        "Prowlarr or Jackett can't be turned on in this version either.",
-        "after you accept what an Account source does and enter its API key",
+        "Prowlarr or Jackett stays off until you turn it on in Settings → Sources, accept what an \
+         Account source does, and enter its API key; you confirm with your admin password.",
         "Built: **Prowlarr or Jackett**, the indexer manager you run yourself.",
         "Lodestar contacts only the address you give it",
     ] {
@@ -245,7 +245,7 @@ fn registered_sources_and_consent_classes_match_section_2() {
             &n,
             s2,
             phrase,
-            "Prowlarr is registered, Consent::Account, gated off",
+            "Prowlarr is registered, Consent::Account, off by default",
         );
     }
     // Configured, it reaches the address you give it alone, under the
@@ -502,11 +502,11 @@ fn data_folder_exceptions_match_section_5() {
         "`%SystemRoot%\\Temp\\lodestar-service.log`",
         "windows/temp_log.rs NAME",
     );
-    // The count of the list above, now five with the Event Log.
+    // The count of the list above, now six with the workers' own files.
     require(
         &n,
         s5,
-        "in your data folder, with five exceptions:",
+        "in your data folder, with six exceptions:",
         "section 5's list",
     );
 }
@@ -718,4 +718,60 @@ fn event_log_writers_match_section_5() {
             "main.wxs must register the {source:?} Event Log source and remove it on uninstall"
         );
     }
+}
+
+/// What 1.0 adds: workers, companions, the outputs' own adult settings.
+#[test]
+fn workers_companions_and_adult_outputs() {
+    let n = read(NOTICE);
+    let spool = read("crates/pipeline/src/spool.rs");
+    assert!(
+        spool.contains("pub const MAX_AGE_SECS: i64 = 24 * 3600;"),
+        "Legal Notice section 5: a worker's unsent results are no longer kept 24 hours at most"
+    );
+    require(
+        &n,
+        "5",
+        "(while it runs, it deletes results older than 24 hours)",
+        "pipeline/src/spool.rs MAX_AGE_SECS",
+    );
+    for host in lodestar_companions::catalogue::DOWNLOAD_HOSTS {
+        assert!(
+            *host == "github.com" || host.ends_with(".githubusercontent.com"),
+            "Legal Notice section 5: companions may be downloaded from {host} too"
+        );
+    }
+    require(
+        &n,
+        "5",
+        "for companions you ask it to install (downloaded from GitHub)",
+        "companions/src/catalogue.rs DOWNLOAD_HOSTS",
+    );
+    let content = read("crates/lodestar/src/settings/content.rs");
+    for setting in ["torznab_adult: false,", "export_adult: false,"] {
+        assert!(
+            content.contains(setting),
+            "Legal Notice section 3: an output's adult setting is no longer off by default"
+        );
+    }
+    require(
+        &n,
+        "3",
+        "(Torznab and exports each have a setting of their own, also off by default)",
+        "settings/content.rs",
+    );
+    assert!(
+        item(
+            &read("crates/lodestar/src/config.rs"),
+            "impl Default for Cluster {"
+        )
+        .contains("            enabled: false,\n"),
+        "Legal Notice section 2: workers are no longer off by default"
+    );
+    require(
+        &n,
+        "2",
+        "**Workers and companions are off until you add them.**",
+        "config.rs: the cluster's `enabled` is false",
+    );
 }

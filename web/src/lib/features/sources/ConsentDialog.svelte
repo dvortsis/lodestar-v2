@@ -7,8 +7,7 @@
 	// password: secrets are write-only, never prefilled or read back, sent once to
 	// `PATCH /sources/{id}/credentials` with the password and `"enabled": true`, so one password
 	// check covers storing and turning on, and cleared from the component whether that worked or not.
-	// With nothing typed, the enable alone is sent. The server's answer is shown as it is (the gate
-	// stays closed in v0.5.2: no client-side bypass).
+	// With nothing typed, the enable alone is sent. The server's answer is shown as it is.
 	import { tick, untrack } from 'svelte';
 	import { api, ApiError } from '$lib/api/client';
 	import { m } from '$lib/paraglide/messages.js';
@@ -27,6 +26,7 @@
 		onenable: (body: {
 			consent?: ConsentClass;
 			consent_version?: string;
+			endpoints?: string[];
 			password?: string;
 		}) => Promise<void>;
 		/**
@@ -122,14 +122,14 @@
 				try {
 					updated = await api.patch('/sources/{id}/credentials', {
 						path: { id: s.id },
-						body: { credentials: typed, password, enabled: true }
+						body: { credentials: typed, password, enabled: true, endpoints: s.endpoints }
 					});
 				} finally {
 					creds = {};
 				}
 				onupdated?.(updated);
 			} else {
-				await onenable({ password });
+				await onenable({ password, endpoints: s.endpoints });
 			}
 			open = false;
 		} catch (err) {

@@ -946,7 +946,7 @@ impl SourceWrites for OpsWrites<'_> {
     fn forget_key<'a>(&'a self, id: u8) -> BoxFuture<'a, bool> {
         Box::pin(async move {
             self.0
-                .patch_source_credentials(id, vec![("api_key".into(), None)])
+                .patch_source_credentials(id, vec![("api_key".into(), None)], None)
                 .await
                 .is_ok()
         })
@@ -3208,8 +3208,7 @@ mod tests {
             id,
             editable,
         };
-        // Your own setup, then on (seeded as a build before the consent
-        // gate did, since the API can't enable an Account source now).
+        // Your own setup, then on.
         let change = lodestar_pipeline::control::SourceChange {
             config: Some(
                 r#"{"url":"http://192.168.1.5:9696","manager":"jackett","agents":3}"#.into(),
@@ -3225,7 +3224,14 @@ mod tests {
             ))))
             .await
         );
-        store.lock().unwrap().enable_source(id, None).unwrap();
+        let on = lodestar_pipeline::control::SourceChange {
+            enabled: Some(true),
+            password_confirmed: true,
+            ..Default::default()
+        };
+        if let Err(e) = w.control.update_source(id, on).await {
+            panic!("turning your own source on: {e:?}");
+        }
         (pipeline, w)
     }
 

@@ -668,7 +668,9 @@ pub struct Source {
     /// template, path and query included, such as
     /// `https://cache.example/~me/{hash}.torrent`. These are the
     /// addresses it runs with now: settings saved since apply at the next
-    /// start (`restart_required`).
+    /// start (`restart_required`). An indexer manager's (Prowlarr or
+    /// Jackett) is the one saved now, which the next start uses; empty, it
+    /// can't be turned on.
     pub endpoints: Vec<String>,
     /// What it finds reflects your own setup (download clients, indexers,
     /// Sonarr and Radarr): kept private, and never named to an API key or
@@ -783,12 +785,10 @@ pub struct SourceList {
 pub struct SourcePatch {
     /// The consent class you acknowledge.
     ///
-    /// This build refuses to enable any source whose class isn't `none`
-    /// (`400 invalid_setting` on `enabled`), with or without this field: it
-    /// can't show its consent text yet, so nothing is acknowledged or
-    /// stored. Once a later version shows the class's consent text, this
-    /// is needed to enable a source whose `needs` is `endpoints_ack` or
-    /// `consent`, and must be its class.
+    /// Needed to enable a source whose `needs` is `endpoints_ack` or
+    /// `consent`, and must be its class. An `external` source is refused
+    /// with or without it (`400 invalid_setting` on `enabled`): this build
+    /// can't show its consent text yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false, inline)]
     pub consent: Option<ConsentClass>,
@@ -796,7 +796,13 @@ pub struct SourcePatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub consent_version: Option<String>,
-    /// The admin password, to enable a `restricted` or `overlay` source,
+    /// The source's `endpoints` as you showed them. If they've changed
+    /// since, nothing is saved (`409 addresses_changed`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub endpoints: Option<Vec<String>>,
+    /// The admin password, to enable an `account`, `restricted` or
+    /// `overlay` source,
     /// to change any source's `egress`, or to change an `account`
     /// source's `config` (`428 confirm_required` without it). Asked every
     /// time; never stored, logged or serialized.
@@ -890,6 +896,11 @@ pub struct CredentialsPatch {
     #[serde(default)]
     #[schema(value_type = bool, required = false)]
     pub enabled: Option<bool>,
+    /// The source's `endpoints` as you showed them. If they've changed
+    /// since, nothing is stored (`409 addresses_changed`).
+    #[serde(default)]
+    #[schema(value_type = Vec<String>, required = false)]
+    pub endpoints: Option<Vec<String>>,
 }
 
 impl std::fmt::Debug for CredentialsPatch {

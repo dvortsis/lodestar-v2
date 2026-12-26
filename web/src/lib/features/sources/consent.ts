@@ -122,7 +122,8 @@ export function enableRefusal(e: unknown): { text: string; stale: boolean; passw
 	if (!(e instanceof ApiError) || e.status === 0) return out(m.sources_error_network());
 	if (e.code === 'bad_password') return out(m.sources_cx_wrong_password(), { password: true });
 	if (e.code === 'confirm_required') return out(m.sources_cx_password_needed(), { password: true });
-	if (e.code === 'consent_required') return out(m.sources_cx_stale(), { stale: true });
+	if (e.code === 'consent_required' || e.code === 'addresses_changed')
+		return out(m.sources_cx_stale(), { stale: true });
 	if (e.code === 'purge_running') return out(m.sources_error_purge_running());
 	// The server's own sentence says what happened and what to do (the consent gate's, "purge it
 	// again", ...); it never repeats a secret.

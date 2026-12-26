@@ -7,16 +7,19 @@
 //! class and version `GET /sources` gives. A source that needs no consent
 //! (Sonarr/Radarr webhooks, None) can still be turned on. One an earlier
 //! build turned on with an acknowledgement is switched off at the next
-//! start, before it runs, and the log says so.
+//! start, before it runs, and the log says so. Prowlarr or Jackett
+//! (Account) is turned on with an address, its API key and the admin
+//! password (X-consent-gate-lift-account).
 #![cfg(unix)]
 
 use std::io::{BufRead, Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use lodestar_store::unverified::Network;
 use lodestar_store::{Store, StoreConfig};
 use serde_json::Value;
 
@@ -305,14 +308,80 @@ fn a_source_that_needs_consent_cant_be_turned_on_and_one_that_doesnt_can() {
     assert!(!log.contains(PASSWORD), "the password is never logged");
 }
 
-/// Prowlarr / Jackett (X-prowlarr-settings, restored by
-/// X-prowlarr-register): registered, off, and kept off by the gate however
-/// it's asked, even with its address and API key saved. Its settings are
-/// saved through the plugin's rules, apply at the next start, and its key
-/// is never echoed or logged.
+/// A stand-in indexer manager on 127.0.0.1: answers with Prowlarr's
+/// recorded pages and keeps the head of every request it gets.
+struct Manager {
+    origin: String,
+    heads: Arc<Mutex<Vec<String>>>,
+}
+
+impl Manager {
+    fn start() -> Manager {
+        let page = |name: &str| {
+            let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../sources-plugins/fixtures/prowlarr/prowlarr_rss")
+                .join(name);
+            std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+        };
+        let pages = [
+            ("/api/v1/indexer", page("001.body")),
+            ("/1/api?", page("002.body")),
+            ("/2/api?", page("003.body")),
+        ];
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let seen = heads.clone();
+        // Ends with the test process.
+        std::thread::spawn(move || {
+            for sock in listener.incoming() {
+                let Ok(mut sock) = sock else { continue };
+                let _ = sock.set_read_timeout(Some(Duration::from_secs(10)));
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && matches!(sock.read(&mut byte), Ok(1)) {
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                let path = head.split_whitespace().nth(1).unwrap_or_default();
+                let (status, body) = match pages.iter().find(|(p, _)| path.starts_with(p)) {
+                    Some((_, body)) => (200, body.as_str()),
+                    None => (404, ""),
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                seen.lock().unwrap().push(head);
+                let _ = sock.write_all(reply.as_bytes());
+            }
+        });
+        Manager { origin, heads }
+    }
+
+    fn heads(&self) -> Vec<String> {
+        self.heads.lock().unwrap().clone()
+    }
+}
+
+fn error_code(r: &str) -> String {
+    let v: Value = serde_json::from_str(body(r)).unwrap();
+    v["error"]["code"].as_str().unwrap_or_default().to_owned()
+}
+
+/// Prowlarr / Jackett (X-prowlarr-settings, X-consent-gate-lift-account):
+/// registered and off. It's turned on only with an address, its API key
+/// and the admin password, and runs from the next start. Then it asks
+/// only the saved address, with the key, and what a private indexer
+/// reported is private. Its key is never echoed or logged, and removing it
+/// turns the source off at once.
 #[test]
-fn prowlarr_is_registered_off_and_its_settings_save() {
+fn prowlarr_is_turned_on_with_an_address_a_key_and_the_password() {
     const KEY: &str = "0123456789abcdef0123456789abcdef";
+    /// What the recorded private and public indexers list.
+    const PRIVATE: &str = "00112233445566778899aabbccddeeff00112233";
+    const PUBLIC: &str = "1f2e3d4c5b6a79880123456789abcdeffedcba98";
+    let manager = Manager::start();
     let dir = tempfile::tempdir().unwrap();
     let mut s = Server::start(dir.path(), true);
 
@@ -320,6 +389,7 @@ fn prowlarr_is_registered_off_and_its_settings_save() {
     assert_eq!(p["consent"], "account", "{p}");
     assert_eq!(p["enabled"], false, "off by default: {p}");
     assert_eq!(p["needs"], "credentials", "{p}");
+    assert_eq!(p["endpoints"], serde_json::json!([]), "{p}");
     assert!(
         p["editable"]
             .as_array()
@@ -355,6 +425,23 @@ fn prowlarr_is_registered_off_and_its_settings_save() {
     s.stop();
     drop(s);
     let mut s = Server::start(dir.path(), false);
+    let credentials = format!("/api/v1/sources/{id}/credentials");
+    // The key, and no address: stored, and still off.
+    let r = s.send(
+        "PATCH",
+        &credentials,
+        &format!(
+            r#"{{"credentials":{{"api_key":"{KEY}"}},"enabled":true,"password":"{PASSWORD}"}}"#
+        ),
+    );
+    assert_eq!(status(&r), 400, "{r}");
+    assert!(
+        body(&r).contains("has no address yet") && body(&r).contains("credentials_saved"),
+        "{r}"
+    );
+    assert!(!r.contains(KEY), "{r}");
+    assert_eq!(s.source("prowlarr")["enabled"], false);
+
     let r = s.patch(
         id,
         &format!(r#"{{"config":{{"url":"http://prowlarr.lan:9696","manager":"prowlarr","api_key":"{KEY}"}},"password":"{PASSWORD}"}}"#),
@@ -365,48 +452,139 @@ fn prowlarr_is_registered_off_and_its_settings_save() {
     let r = s.patch(
         id,
         &format!(
-            r#"{{"config":{{"url":"http://prowlarr.lan:9696/","manager":"prowlarr","agents":3}},"password":"{PASSWORD}"}}"#
+            r#"{{"config":{{"url":"{}/","manager":"prowlarr","agents":3}},"password":"{PASSWORD}"}}"#,
+            manager.origin
         ),
     );
     assert_eq!(status(&r), 200, "{r}");
-    let r = s.send(
-        "PATCH",
-        &format!("/api/v1/sources/{id}/credentials"),
-        &format!(r#"{{"credentials":{{"api_key":"{KEY}"}},"password":"{PASSWORD}"}}"#),
-    );
-    assert_eq!(status(&r), 200, "{r}");
-    assert!(!r.contains(KEY), "{r}");
     let p = s.source("prowlarr");
     assert_eq!(
         p["restart_required"], true,
         "saved settings apply at the next start: {p}"
     );
+    assert_eq!(
+        p["endpoints"],
+        serde_json::json!([manager.origin]),
+        "the dialog names the saved address: {p}"
+    );
     assert_eq!(p["credentials"], serde_json::json!(["api_key"]), "{p}");
     assert!(!p.to_string().contains(KEY), "{p}");
 
-    // The gate keeps it off, whatever is stored.
-    assert_gated(&s.patch(id, r#"{"enabled":true}"#));
-    assert_gated(&s.patch(
-        id,
-        &format!(r#"{{"enabled":true,"password":"{PASSWORD}"}}"#),
-    ));
-    let log = s.stop();
-    assert!(!log.contains(KEY), "the key is never logged");
+    // A start with an address and a key saved doesn't turn it on. (It also
+    // begins a new allowance.)
+    s.stop();
     drop(s);
-
-    // At the next start it's built from what was saved, and still off.
     let mut s = Server::start(dir.path(), false);
     let p = s.source("prowlarr");
     assert_eq!(p["enabled"], false, "{p}");
     assert_ne!(p["health"]["running"], true, "{p}");
     assert_eq!(p["restart_required"], false, "running what was saved: {p}");
-    assert!(!p.to_string().contains(KEY), "{p}");
-    assert_gated(&s.patch(id, r#"{"enabled":true}"#));
+
+    // The password is asked for, and has to be right.
+    let r = s.patch(id, r#"{"enabled":true}"#);
+    assert_eq!(
+        (status(&r), error_code(&r).as_str()),
+        (428, "confirm_required"),
+        "{r}"
+    );
+    let r = s.patch(id, r#"{"enabled":true,"password":"not the password"}"#);
+    assert_eq!(
+        (status(&r), error_code(&r).as_str()),
+        (401, "bad_password"),
+        "{r}"
+    );
+    // So has the address that was shown, sent with the key or without it.
+    for (path, field) in [
+        (format!("/api/v1/sources/{id}"), ""),
+        (credentials.clone(), r#""credentials":{"api_key":null},"#),
+    ] {
+        let r = s.send(
+            "PATCH",
+            &path,
+            &format!(
+                r#"{{{field}"enabled":true,"endpoints":["http://prowlarr.lan:9696"],"password":"{PASSWORD}"}}"#
+            ),
+        );
+        assert_eq!(
+            (status(&r), error_code(&r).as_str()),
+            (409, "addresses_changed"),
+            "{r}"
+        );
+    }
+    let p = s.source("prowlarr");
+    assert_eq!(p["enabled"], false, "{p}");
+    assert_eq!(p["credentials"], serde_json::json!(["api_key"]), "{p}");
+    let r = s.patch(
+        id,
+        &format!(
+            r#"{{"enabled":true,"endpoints":["{}"],"password":"{PASSWORD}"}}"#,
+            manager.origin
+        ),
+    );
+    assert_eq!(status(&r), 200, "{r}");
+    let p = s.source("prowlarr");
+    assert_eq!(p["enabled"], true, "{p}");
+    assert_eq!(p["restart_required"], true, "{p}");
     let log = s.stop();
     assert!(!log.contains(KEY), "the key is never logged");
-    let db = std::fs::read(dir.path().join("lodestar.db")).unwrap();
+    assert_eq!(
+        manager.heads(),
+        Vec::<String>::new(),
+        "nothing was sent yet"
+    );
+    drop(s);
+
+    // From the next start it runs, on what was saved.
+    let mut s = Server::start(dir.path(), false);
+    wait_for("the source running", || {
+        (s.source("prowlarr")["health"]["running"] == true).then_some(())
+    });
+    let p = s.source("prowlarr");
+    assert_eq!(p["restart_required"], false, "running what was saved: {p}");
+    assert!(!p.to_string().contains(KEY), "{p}");
+    let db = dir.path().join("lodestar.db");
+    let found = |hash: &str| {
+        let key: Vec<u8> = (0..20)
+            .map(|i| u8::from_str_radix(&hash[2 * i..2 * i + 2], 16).unwrap())
+            .collect();
+        wait_for("what an indexer listed", || {
+            Store::open_reader(&db, StoreConfig::default())
+                .unwrap()
+                .unverified(Network::Bt, &key)
+                .unwrap()
+        })
+    };
+    let private = found(PRIVATE);
+    assert!(private.private_source && private.claims_private);
+    assert!(!found(PUBLIC).private_source);
+    // The list and the two torrent indexers' pages, each with the key.
+    let heads = manager.heads();
+    for head in &heads {
+        let path = head.split_whitespace().nth(1).unwrap();
+        assert!(
+            path == "/api/v1/indexer" || path.starts_with("/1/api?") || path.starts_with("/2/api?"),
+            "{path}"
+        );
+        assert!(!path.contains(KEY), "the key goes in a header: {path}");
+        assert!(
+            head.lines()
+                .any(|l| l.eq_ignore_ascii_case(&format!("x-api-key: {KEY}"))),
+            "{path}"
+        );
+    }
+
+    // Without its key it's off and stopped, at once.
+    let r = s.send("PATCH", &credentials, r#"{"credentials":{"api_key":null}}"#);
+    assert_eq!(status(&r), 200, "{r}");
+    let p = s.source("prowlarr");
+    assert_eq!(p["enabled"], false, "{p}");
+    assert_eq!(p["health"]["running"], false, "{p}");
+    assert_eq!(p["needs"], "credentials", "{p}");
+    let log = s.stop();
+    assert!(!log.contains(KEY), "the key is never logged");
+    let bytes = std::fs::read(&db).unwrap();
     assert!(
-        !db.windows(KEY.len()).any(|w| w == KEY.as_bytes()),
+        !bytes.windows(KEY.len()).any(|w| w == KEY.as_bytes()),
         "the database holds the key sealed only"
     );
 }

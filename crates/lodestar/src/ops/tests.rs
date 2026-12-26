@@ -1157,8 +1157,7 @@ const GATED: [(&str, Consent); 5] = [
 
 /// Asserts a `PATCH /sources/{id}` answer is the consent gate's refusal
 /// (X-consent-gate-052): this build can't turn on a source of its class
-/// (External, until the Legal Notice's new wording; Account, until
-/// X-consent-gate-lift r2), however it's asked.
+/// (External, until the Legal Notice's new wording), however it's asked.
 #[track_caller]
 fn assert_asks_consent((status, e): (u16, Value), class: &str, what: &str) {
     assert_eq!(
@@ -1455,8 +1454,7 @@ async fn source_consent_names_each_class() {
 /// `PATCH /sources/{id}/credentials` with `"enabled": true`: one request,
 /// one password check, for storing and turning on. Without the password,
 /// or with a wrong one, nothing is stored and nothing turned on. With it,
-/// the values are stored and the enable is refused by the consent gate,
-/// saying the values stayed stored.
+/// the values are stored and the source is on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn account_credentials_and_enable_share_one_check() {
     let plugins = gated();
@@ -1501,18 +1499,16 @@ async fn account_credentials_and_enable_share_one_check() {
             "nothing written: {body}"
         );
     }
-    let (status, e) = f
+    let (status, s) = f
         .send(creds(
             json!({ "credentials": { "api_key": SECRET }, "enabled": true,
                             "password": "correct horse battery" }),
         ))
         .await;
-    assert_gated((status, e.clone()), "store and turn on");
-    assert_eq!(e["error"]["reason"], json!("credentials_saved"), "{e}");
-    let s = f.source(&c, "account").await;
+    assert_eq!(status, 200, "{s}");
     assert_eq!(
         (s["credentials"].clone(), s["state"].clone()),
-        (json!(["api_key"]), json!("disabled"))
+        (json!(["api_key"]), json!("enabled"))
     );
     f.pipeline.shutdown().await.unwrap();
 }
@@ -1632,16 +1628,19 @@ async fn no_class_can_be_enabled_past_its_condition() {
         "no acknowledgement recorded"
     );
 
-    // Account: refused like External, before credentials are looked at,
-    // until its credentials dialog ships approved text (§2.49,
-    // X-consent-gate-polish). It still says it needs them.
+    // Account: refused until its credentials are stored, with or without
+    // an acknowledgement or the password.
     for body in [
         json!({ "enabled": true }),
         json!({ "enabled": true, "consent": "account", "consent_version": "" }),
+        json!({ "enabled": true, "password": "correct horse battery" }),
     ] {
-        assert_gated(
-            f.patch(&c, "account", body.clone()).await,
-            &body.to_string(),
+        let (status, e) = f.patch_from(12, &c, "account", body.clone()).await;
+        assert!(status >= 400, "{body}: {e}");
+        assert_eq!(
+            e["error"]["code"],
+            json!("credentials_required"),
+            "{body}: {e}"
         );
     }
     let s = f.source(&c, "account").await;
@@ -1698,10 +1697,13 @@ async fn no_class_can_be_enabled_past_its_condition() {
     );
     // Enabling an Account source asks for the admin password, every time.
     assert_eq!(s["password_required"], json!(true), "{s}");
-    // Stored credentials don't open it either.
-    assert_gated(
-        f.patch(&c, "account", json!({ "enabled": true })).await,
-        "account with credentials",
+    let (status, e) = f
+        .patch_from(12, &c, "account", json!({ "enabled": true }))
+        .await;
+    assert_eq!(
+        (status, e["error"]["code"].clone()),
+        (428, json!("confirm_required")),
+        "{e}"
     );
     let s = f.source(&c, "account").await;
     assert_eq!(
@@ -1791,20 +1793,16 @@ async fn no_class_can_be_enabled_past_its_condition() {
     assert_no_plaintext(f.dir.path());
 
     // Disabling keeps the acknowledgement; removing the credentials of an
-    // enabled Account source switches it off. One a build before the gate
-    // turned on is seeded, as the API no longer can.
-    {
-        let mut store = Store::open(&db, StoreConfig::default()).unwrap();
-        let id = store
-            .sources()
-            .unwrap()
-            .into_iter()
-            .find(|r| r.plugin == "account")
-            .unwrap()
-            .id;
-        store.enable_source(id, None).unwrap();
-    }
-    assert_eq!(f.source(&c, "account").await["enabled"], json!(true));
+    // enabled Account source switches it off.
+    let (status, s) = f
+        .patch_from(
+            12,
+            &c,
+            "account",
+            json!({ "enabled": true, "password": "correct horse battery" }),
+        )
+        .await;
+    assert_eq!((status, s["enabled"].clone()), (200, json!(true)), "{s}");
     let (status, s) = f
         .send(creds(json!({ "credentials": { "api_key": null } })))
         .await;

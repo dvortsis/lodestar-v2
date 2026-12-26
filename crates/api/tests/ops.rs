@@ -377,6 +377,7 @@ impl OpsApi for FakeOps {
         &self,
         id: u8,
         changes: Vec<(String, Option<lodestar_api::ops::Secret>)>,
+        _: Option<Vec<String>>,
     ) -> BoxFuture<'_, Result<Source, OpsError>> {
         Box::pin(async move {
             let mut sources = self.sources.lock().unwrap();
