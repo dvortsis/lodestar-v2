@@ -175,12 +175,15 @@
 	$effect(() => {
 		let off: (() => void) | undefined;
 		let gone = false;
-		void import('$lib/state/events.svelte').then(({ events }) => {
-			if (gone) return;
-			off = events.on('settings', (e) => form.received(e), {
-				onResync: () => void form.resync()
-			});
-		});
+		void import('$lib/state/events.svelte').then(
+			({ events }) => {
+				if (gone) return;
+				off = events.on('settings', (e) => form.received(e), {
+					onResync: () => void form.resync()
+				});
+			},
+			() => {}
+		); // a save still finds what changed elsewhere
 		return () => {
 			gone = true;
 			off?.();

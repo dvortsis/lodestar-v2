@@ -17,6 +17,7 @@
 	import { formatCount } from '$lib/format';
 	import { ask } from '../form/dialogs';
 	import { ApiError } from '$lib/api/client';
+	import { missed } from '$lib/ui/part/part';
 	import {
 		LEVELS,
 		PAUSE_DAYS,
@@ -333,11 +334,12 @@
 			const name = to === 'image' ? m.settings_updates_rollback_dialog_image() : to;
 			// The dialog's own chunk loads here too, so leaving the screen meanwhile is seen before
 			// it opens.
-			const [{ confirmWithPassword, dismissPasswordDialogs }] = await Promise.all([
+			const mods = await Promise.all([
 				import('../security/confirm'),
 				import('../security/PasswordDialog.svelte')
-			]);
-			if (store.signal.aborted) return;
+			]).catch(missed);
+			if (!mods || store.signal.aborted) return;
+			const [{ confirmWithPassword, dismissPasswordDialogs }] = mods;
 			for (;;) {
 				const lost = status?.rollback.lost_torrents;
 				// The container image's own version does the restore, an update installed over it or not;

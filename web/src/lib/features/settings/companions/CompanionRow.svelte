@@ -8,6 +8,8 @@
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
 	import Badge from '$lib/ui/labels/Badge.svelte';
+	import { opened } from '$lib/ui/part/opened';
+	import { part } from '$lib/ui/part/part';
 	import {
 		failureWords,
 		installWords,
@@ -210,12 +212,12 @@
 		</p>
 	{/if}
 	{#if c.added}
-		{#await import('./Added.svelte') then { default: Added }}
+		{#await part(import('./Added.svelte')) then Added}
 			<Added {store} {c} ondone={panelSaved} />
 		{/await}
 	{/if}
 	{#if c.login || c.failure}
-		{#await import('./Login.svelte') then { default: Login }}
+		{#await part(import('./Login.svelte')) then Login}
 			<Login {c} />
 		{/await}
 	{/if}
@@ -300,26 +302,26 @@
 	{#if error}<Banner kind="error">{error}</Banner>{/if}
 	{#if note}<Banner kind="info">{note}</Banner>{/if}
 
-	{#if panel === 'logs'}{#await import('./Logs.svelte') then { default: Logs }}<Logs
+	{#if panel === 'logs'}{#await part(import('./Logs.svelte')) then Logs}<Logs
 				{store}
 				id={c.id}
 			/>{/await}{/if}
 	{#if panel === 'route' && routeOffered}
-		{#await import('./Route.svelte') then { default: Route }}
+		{#await part(import('./Route.svelte')) then Route}
 			<Route {store} {c} bind:draft ondone={panelSaved} onrefused={routeRefused} />
 		{/await}
 	{/if}
 	{#if panel === 'login' && installed && c.login}
-		{#await import('./LoginAsk.svelte') then { default: LoginAsk }}
+		{#await part(import('./LoginAsk.svelte')) then LoginAsk}
 			<LoginAsk {store} {c} ondone={panelSaved} />
 		{/await}
 	{/if}
 	{#if panel === 'credentials'}
-		{#await import('./Credentials.svelte') then { default: Credentials }}
+		{#await part(import('./Credentials.svelte')) then Credentials}
 			<Credentials {store} id={c.id} name={c.name} fields={c.credentials} {pasteOffered} />
 		{/await}
 	{/if}
-	{#if panel === 'template'}{#await import('./Templates.svelte') then { default: Templates }}<Templates
+	{#if panel === 'template'}{#await part(import('./Templates.svelte')) then Templates}<Templates
 				{store}
 				id={c.id}
 				kinds={c.templates}
@@ -330,7 +332,7 @@
      exit animation, then goes (as `ask()` does). -->
 {#key offer}
 	{#if offer}
-		{#await import('./InstallDialog.svelte') then { default: InstallDialog }}
+		{#await opened(import('./InstallDialog.svelte'), () => (offer = null)) then InstallDialog}
 			<InstallDialog
 				{offer}
 				runs={c.runs}
@@ -348,7 +350,7 @@
 {/key}
 {#key plan}
 	{#if plan}
-		{#await import('./RemoveDialog.svelte') then { default: RemoveDialog }}
+		{#await opened(import('./RemoveDialog.svelte'), () => (plan = null)) then RemoveDialog}
 			<RemoveDialog
 				name={c.name}
 				{plan}
