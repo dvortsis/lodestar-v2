@@ -32,6 +32,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_companions_install_failed_n,
 		m.settings_logging_ev_companions_install_failed_h
 	],
+	'companions.start_failed': [
+		m.settings_logging_ev_companions_start_failed_n,
+		m.settings_logging_ev_companions_start_failed_h
+	],
 	'companions.rolled_back': [
 		m.settings_logging_ev_companions_rolled_back_n,
 		m.settings_logging_ev_companions_rolled_back_h

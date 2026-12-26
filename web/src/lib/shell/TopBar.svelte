@@ -31,8 +31,12 @@
 	// and positioning, ~35 KB) is fetched on hover or focus, never at load.
 	type MoreComponent = typeof import('./OverflowMenu.svelte').default;
 	let More = $state<MoreComponent>();
-	let moreLoad: Promise<MoreComponent> | undefined;
-	const loadMore = () => (moreLoad ??= import('./OverflowMenu.svelte').then((mod) => mod.default));
+	let moreLoad: Promise<MoreComponent | undefined> | undefined;
+	const loadMore = () =>
+		(moreLoad ??= import('./OverflowMenu.svelte').then(
+			(mod) => mod.default,
+			() => (moreLoad = undefined) // the next hover, focus or press asks again
+		));
 	async function openMore() {
 		More = await loadMore();
 	}

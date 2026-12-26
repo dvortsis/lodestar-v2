@@ -71,6 +71,12 @@ fn fake_companion() {
                 "READ_OTHER {}",
                 read(data.join("companions").join("prowlarr").join("config.xml"))
             );
+            #[cfg(target_os = "linux")]
+            {
+                use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
+                let got = openat2(CWD, ".", OFlags::PATH, Mode::empty(), ResolveFlags::empty());
+                let _ = writeln!(out, "OPENAT2 {:?}", got.err());
+            }
             let wrote = std::fs::write("probe.txt", b"x").is_ok();
             let _ = writeln!(out, "WRITE_HOME {}", if wrote { "ok" } else { "denied" });
         }
@@ -88,8 +94,54 @@ fn fake_companion() {
 fn fake_launcher() {
     #[cfg(target_os = "linux")]
     if std::env::var_os(lodestar_companions::supervise::limits_linux::PLAN_ENV).is_some() {
+        if std::env::var_os("FAKE_SYSTEMD").is_some() {
+            without_openat2();
+        }
         std::process::exit(lodestar_companions::supervise::limits_linux::run_launcher());
     }
+}
+
+/// Answers `openat2` with `ENOSYS` from here on, in this process and what it
+/// starts, as systemd does in a service with `RestrictSUIDSGID=`.
+#[cfg(target_os = "linux")]
+fn without_openat2() {
+    use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, apply_filter};
+    /// The same on every architecture.
+    const OPENAT2: i64 = 437;
+    let filter = SeccompFilter::new(
+        [(OPENAT2, Vec::new())].into(),
+        SeccompAction::Allow,
+        SeccompAction::Errno(rustix::io::Errno::NOSYS.raw_os_error() as u32),
+        std::env::consts::ARCH.try_into().unwrap(),
+    );
+    let program: BpfProgram = filter.unwrap().try_into().unwrap();
+    apply_filter(&program).unwrap();
+}
+
+/// Every event logged in this binary: its id and its fields.
+#[cfg(target_os = "linux")]
+struct Logged(std::sync::Mutex<Vec<String>>);
+
+#[cfg(target_os = "linux")]
+impl lodestar_log::Sink for Logged {
+    fn record(&self, record: &lodestar_log::Record<'_>) {
+        let text = record.text(lodestar_log::Mask::NONE, None);
+        let fields = text.strip_prefix(record.event.message).unwrap_or(&text);
+        let line = format!("{}{fields}", record.event.id);
+        self.0.lock().unwrap().push(line);
+    }
+}
+
+/// What's been logged since the first call, whichever test made it.
+#[cfg(target_os = "linux")]
+fn logged() -> Vec<String> {
+    static SINK: std::sync::OnceLock<Logged> = std::sync::OnceLock::new();
+    let sink = SINK.get_or_init(|| Logged(std::sync::Mutex::new(Vec::new())));
+    let _ = lodestar_log::set_sink(sink);
+    for e in lodestar_companions::log_events::CATALOGUE.events {
+        e.set_on(true);
+    }
+    sink.0.lock().unwrap().clone()
 }
 
 fn id(s: &str) -> CompanionId {
@@ -438,16 +490,24 @@ mod linux {
     }
 
     async fn run_one(s: &Setup, sb: &Sandbox, mode: &str) -> (Supervisor, LogRing) {
+        run_one_with(s, sb, mode, &[]).await
+    }
+
+    /// The same with `set` in its environment.
+    async fn run_one_with(
+        s: &Setup,
+        sb: &Sandbox,
+        mode: &str,
+        set: &[&str],
+    ) -> (Supervisor, LogRing) {
         let mut sup = Supervisor::new(s.data.clone(), sb.hook(), fast())
             .await
             .unwrap_or_else(|e| panic!("{e}"));
         let (mode, data) = (OsString::from(mode), s.data.clone().into_os_string());
-        let raw = spec(
-            &s.data,
-            "qbittorrent",
-            s.exe.clone(),
-            &[("FAKE_MODE", &mode), ("FAKE_DATA", &data)],
-        );
+        let one = OsString::from("1");
+        let mut env = vec![("FAKE_MODE", &mode), ("FAKE_DATA", &data)];
+        env.extend(set.iter().map(|k| (*k, &one)));
+        let raw = spec(&s.data, "qbittorrent", s.exe.clone(), &env);
         let (wrapped, _) = sb
             .prepare(
                 raw,
@@ -505,6 +565,51 @@ mod linux {
             }
         }
         sup.shutdown().await;
+    }
+
+    /// Under Lodestar's own systemd unit `openat2` isn't there
+    /// ([`without_openat2`]). A companion starts all the same, and is as
+    /// confined: its launcher, its sandbox and containment on, as shipped.
+    /// In a process of its own, since containment takes every other child
+    /// of the process for a stray.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_companion_starts_where_systemd_takes_openat2_away() {
+        use lodestar_companions::supervise::contain;
+        const NAME: &str = "linux::a_companion_starts_where_systemd_takes_openat2_away";
+        if std::env::var_os("LODESTAR_TEST_CONTAINED").is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME, "--nocapture"])
+                .env("LODESTAR_TEST_CONTAINED", "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            let why = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                out.status.success() && said.contains("1 passed"),
+                "{said}{why}"
+            );
+            return;
+        }
+        contain::enable();
+        let s = setup("qbittorrent");
+        let sb = sandbox(Limits::default());
+        let (sup, ring) = run_one_with(&s, &sb, "probe", &["FAKE_SYSTEMD"]).await;
+        let lines = wait_lines(&ring, "WRITE_HOME", 1).await;
+        assert_eq!(lines, ["WRITE_HOME ok"]);
+        let mut want = vec!["OPENAT2 Some(Os { code: 38"];
+        if landlock_enforced(&s, &sb) {
+            want.extend(["READ_DATA denied", "READ_RUN denied", "READ_OTHER denied"]);
+        }
+        let all = ring.lines();
+        for want in want {
+            assert!(all.iter().any(|l| l.starts_with(want)), "{want:?}: {all:?}");
+        }
+        assert!(contain::is_on() && contain::start());
+        sup.shutdown().await;
+        assert_eq!(
+            contain::sweep(contain::SWEEP_WAIT),
+            contain::Swept::default()
+        );
     }
 
     fn landlock_enforced(s: &Setup, sb: &Sandbox) -> bool {
@@ -650,11 +755,43 @@ mod linux {
         sup.shutdown().await;
     }
 
+    /// The same in its sandbox: its end isn't taken for the launcher's.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_program_that_ends_at_once_was_started_in_its_sandbox() {
+        let s = setup("qbittorrent");
+        let sb = sandbox(Limits::default());
+        let copied = std::process::Command::new("cp")
+            .arg("-L")
+            .arg("/bin/false")
+            .arg(&s.exe)
+            .status();
+        assert!(copied.unwrap().success());
+        for round in 0..100 {
+            let raw = spec(&s.data, "qbittorrent", s.exe.clone(), &[]);
+            let confinement = Confinement {
+                install: s.install.clone(),
+                downloads: None,
+            };
+            let (wrapped, _) = sb.prepare(raw, &confinement).unwrap();
+            let hook = sb.hook();
+            let started = tokio::task::spawn_blocking(move || {
+                lodestar_companions::supervise::process::spawn(&wrapped, hook.as_ref())
+            });
+            let mut started = started
+                .await
+                .unwrap()
+                .unwrap_or_else(|e| panic!("round {round}: {e}"));
+            let exit = started.child.wait().await.unwrap();
+            assert_eq!(exit.code(), Some(1), "round {round}");
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_launcher_that_cant_launch_fails_the_start() {
         // A damaged plan, and a target that became a link out of
         // `<data>/companions/`: the launcher exits, the hook sees it and the
         // start fails, so nothing is recorded.
+        logged();
         for case in ["damaged plan", "target outside companions"] {
             let s = setup("qbittorrent");
             let sb = sandbox(Limits::default());
@@ -699,6 +836,14 @@ mod linux {
             })
             .await;
             assert!(got.restarts >= 2, "{case}");
+            // The log has the launcher's own code, once.
+            let code = got.not_started.unwrap();
+            assert!(code.starts_with("launcher_"), "{case}: {code}");
+            let line =
+                format!("companions.start_failed companion=qbittorrent reason={code} exit=0");
+            let logged = logged();
+            let of = |l: &&String| **l == line;
+            assert_eq!(logged.iter().filter(of).count(), 1, "{case}: {logged:?}");
             assert!(
                 !s.data
                     .join("companions")
