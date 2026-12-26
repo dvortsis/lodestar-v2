@@ -1865,6 +1865,7 @@ impl lodestar_api::ApiEvents for Events {
     }
 
     fn opened(&self, id: i64) {
+        self.interest(id);
         if let Some(v) = &self.verify {
             v.ask(id);
         }
@@ -2291,23 +2292,29 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     /// X-verify-opened-first: an opened torrent goes to the verify feeder,
-    /// and to nobody with scraping off. Loading its details or finding it
-    /// goes there neither way.
+    /// and to nobody with scraping off. A hit in a search never does.
     #[test]
     fn an_opened_torrent_is_asked_for_only_while_scraping() {
         use lodestar_api::ApiEvents;
         for scraped in [true, false] {
             let (feeder, mut asked) = lodestar_pipeline::verify_feed::opened();
+            let (hints, mut hinted) = crate::torrent_cache::InterestHints::new();
             let events = Events {
                 health: None,
                 rollups: Arc::default(),
-                torrent_cache: None,
+                torrent_cache: Some(hints),
                 verify: asked_on_open(scraped, Some(&feeder)),
             };
             events.interest(6);
             events.opened(7);
             assert_eq!(asked.try_recv().ok(), scraped.then_some(7));
             assert!(asked.try_recv().is_err());
+            // Opening one is interest too, whatever the feeder does.
+            assert_eq!(
+                [hinted.try_recv().ok(), hinted.try_recv().ok()],
+                [Some(6), Some(7)]
+            );
+            assert!(hinted.try_recv().is_err());
         }
     }
 

@@ -9,8 +9,8 @@ rem waits for Enter here instead of closing it unread.
 set "LODESTAR_PORTABLE_WINDOW=1"
 rem Open the web page once the server has had a moment to start. It answers on
 rem this PC only (127.0.0.1) unless bind in data\config.toml sets another address.
-rem /d: a browser this starts would otherwise keep this folder in use, and
-rem Windows would refuse to delete it while the browser runs.
+rem /d: Windows can't delete a folder that a program was started from while the
+rem program runs: the small window that waits, and perhaps the browser.
 start "" /d "%SystemRoot%" cmd /c "timeout /t 3 /nobreak >nul & start http://127.0.0.1:8090/"
 rem An update interrupted between its two renames leaves no lodestar.exe here and
 rem the previous version in data\bin: put it back. Never over an existing one.
