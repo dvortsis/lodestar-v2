@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { render, screen } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/svelte';
 import StatusPill from './StatusPill.svelte';
 import type { PillState } from './status';
 
@@ -112,5 +112,60 @@ describe('StatusPill', () => {
 		await rerender({ state: { kind: to, ...none } });
 		expect(link.dataset.state).toBe(to);
 		expect(document.activeElement).toBe(link);
+	});
+
+	describe('the explanation', () => {
+		const to = (kind: PillState['kind']) => ({ state: { kind, ...none } as PillState });
+		const tip = () => screen.queryByRole('tooltip');
+		const opened = () => waitFor(() => expect(tip()).toBeTruthy(), { timeout: 10_000 });
+		const gone = () => waitFor(() => expect(tip()).toBeNull(), { timeout: 10_000 });
+		const link = () => screen.getByTestId('status-pill');
+
+		it('opens again only when the pill is reached again, not when its words come back', async () => {
+			const { rerender } = render(StatusPill, to('stalled'));
+			link().focus();
+			await opened();
+			await rerender(to('crawling'));
+			await gone();
+			link().blur();
+			await rerender(to('stalled'));
+			expect(link().getAttribute('aria-describedby')).toBeNull();
+			expect(tip()).toBeNull();
+			link().focus();
+			await opened();
+		});
+
+		it.each([true, false])(
+			'drops an opening that was on its way when the words went (they go: %s)',
+			async (go) => {
+				vi.useFakeTimers();
+				try {
+					const { rerender } = render(StatusPill, to('stalled'));
+					const pointer = (type: string) =>
+						link().dispatchEvent(new PointerEvent(type, { pointerType: 'mouse', bubbles: true }));
+					pointer('pointerenter');
+					pointer('pointermove');
+					if (go) await rerender(to('crawling'));
+					await vi.advanceTimersByTimeAsync(1_000);
+					if (go) {
+						pointer('pointerleave');
+						await rerender(to('stalled'));
+						await vi.advanceTimersByTimeAsync(1_000);
+					}
+					// While they stay, the same pointer opens it.
+					expect(link().hasAttribute('aria-describedby')).toBe(!go);
+				} finally {
+					vi.useRealTimers();
+				}
+			}
+		);
+
+		it('is announced, not opened, when the words arrive under the focus', async () => {
+			const { rerender } = render(StatusPill, to('crawling'));
+			link().focus();
+			await rerender(to('stalled'));
+			expect(screen.getByTestId('status-pill-announce').textContent).not.toBe('');
+			expect(tip()).toBeNull();
+		});
 	});
 });

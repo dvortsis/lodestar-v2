@@ -25,6 +25,15 @@
 		open = $bindable(false),
 		shared = false
 	}: Props = $props();
+
+	// Bits UI leaves a disabled root open, and it would show by itself once words come back: it's
+	// closed when they go. A pending opening is caught too, as this reads `open`.
+	$effect(() => {
+		if (open && !content) open = false;
+	});
+	// The last words stay while the box fades out.
+	let last = '' as string | Snippet;
+	const shown = $derived(content ? (last = content) : last);
 </script>
 
 {#snippet tip()}
@@ -34,18 +43,16 @@
 				{@render trigger({ props })}
 			{/snippet}
 		</Tooltip.Trigger>
-		{#if content}
-			<Tooltip.Portal>
-				<Tooltip.Content
-					{side}
-					sideOffset={4}
-					role="tooltip"
-					class="ls-pop z-50 max-w-xs rounded-field border border-base-300 bg-base-100 px-2 py-1 text-small text-base-content"
-				>
-					{#if typeof content === 'string'}{content}{:else}{@render content()}{/if}
-				</Tooltip.Content>
-			</Tooltip.Portal>
-		{/if}
+		<Tooltip.Portal>
+			<Tooltip.Content
+				{side}
+				sideOffset={4}
+				role="tooltip"
+				class="ls-pop z-50 max-w-xs rounded-field border border-base-300 bg-base-100 px-2 py-1 text-small text-base-content"
+			>
+				{#if typeof shown === 'string'}{shown}{:else}{@render shown()}{/if}
+			</Tooltip.Content>
+		</Tooltip.Portal>
 	</Tooltip.Root>
 {/snippet}
 
