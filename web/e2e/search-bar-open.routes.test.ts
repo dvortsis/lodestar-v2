@@ -149,25 +149,31 @@ test('a panel that loads slowly leaves someone typing alone', async ({ page, go,
 	await expect(page.getByRole('region', { name: 'Natural phrasing preview' })).toHaveCount(0);
 });
 
-test('the button pressed last wins, whichever loads first', async ({ page, go, mock }) => {
-	server(mock, () => body(hits(3)));
-	const gate = await scripts(page);
-	await go('/search?q=lantern');
-	await field(page).click();
-	await assisted(page);
-	await page.keyboard.press('Escape');
-	gate.mode = 'hold';
-	await button(page, 'Builder').click();
-	await expect.poll(() => gate.asked).toBeGreaterThan(0);
-	gate.mode = 'pass';
-	await button(page, 'Natural phrasing').click();
-	const natural = page.getByRole('region', { name: 'Natural phrasing preview' });
-	await expect(natural).toBeVisible();
-	gate.release();
-	await page.waitForLoadState('networkidle');
-	await expect(natural).toBeVisible();
-	await expect(page.getByRole('region', { name: 'Query builder' })).toHaveCount(0);
-});
+for (const safari of [false, true])
+	test(`the button pressed last wins, whichever loads first${safari ? ', in Safari' : ''}`, async ({
+		page,
+		go,
+		mock
+	}) => {
+		server(mock, () => body(hits(3)));
+		const gate = await scripts(page);
+		await go('/search?q=lantern');
+		await field(page).click();
+		await assisted(page);
+		await page.keyboard.press('Escape');
+		if (safari) await pressLikeSafari(page);
+		gate.mode = 'hold';
+		await button(page, 'Builder').click();
+		await expect.poll(() => gate.asked).toBeGreaterThan(0);
+		gate.mode = 'pass';
+		await button(page, 'Natural phrasing').click();
+		const natural = page.getByRole('region', { name: 'Natural phrasing preview' });
+		await expect(natural).toBeVisible();
+		gate.release();
+		await page.waitForLoadState('networkidle');
+		await expect(natural).toBeVisible();
+		await expect(page.getByRole('region', { name: 'Query builder' })).toHaveCount(0);
+	});
 
 for (const width of [640, 768])
 	test(`an error at 200% text has room to be read, ${width} px`, async ({ page, go, mock }) => {
@@ -298,6 +304,44 @@ test("Enter says so when the editor can't load, and searches after a reload", as
 	await page.keyboard.press('Enter');
 	await expect(page).toHaveURL(/[?&]q=lantern/);
 	await expect(grid(page)).toBeVisible();
+});
+
+for (const width of [320, 768, 1366, 2560])
+	test(`Builder starts where the field's text does, ${width} px`, async ({ page, go, mock }) => {
+		server(mock, () => body(hits(3)));
+		await page.setViewportSize({ width, height: 800 });
+		await go('/search?q=lantern');
+		await expect(page.locator('#search-query-message[data-live]')).toHaveCount(1);
+		/** The left edge of an element's own text. */
+		const left = (el: Element) => {
+			const range = document.createRange();
+			range.selectNodeContents(el);
+			return range.getBoundingClientRect().left;
+		};
+		expect(await button(page, 'Builder').evaluate(left)).toBeCloseTo(
+			await field(page).evaluate(left),
+			0
+		);
+	});
+
+test("a part that couldn't load is no longer said after a search", async ({ page, go, mock }) => {
+	server(mock, () => body(hits(3)));
+	const gate = await scripts(page);
+	await go('/search?q=lantern');
+	await field(page).click();
+	await assisted(page);
+	await page.keyboard.press('Escape');
+	const message = page.locator('#search-query-message');
+	gate.mode = 'fail';
+	await button(page, 'Builder').click();
+	await expect(message).toContainText('Reload the page');
+	gate.release();
+	await field(page).click();
+	await page.keyboard.press('End');
+	await page.keyboard.type(' keeper');
+	await page.keyboard.press('Enter');
+	await expect(page).toHaveURL(/[?&]q=lantern\+keeper/);
+	await expect(message).toHaveText('');
 });
 
 test('the toolbar has two text sizes, and room before the banner', async ({ page, go, mock }) => {

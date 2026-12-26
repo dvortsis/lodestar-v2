@@ -6,6 +6,13 @@ Safari doesn't focus a button that is pressed. Focus goes to the nearest parent 
 - **"Change" on a shortcut stops listening at a press elsewhere** (`ShortcutsField.svelte`), not only when the button loses focus. Otherwise the next key typed became the shortcut. A finger that scrolls doesn't end it. A refusal under a row stays until the click, so its line going away no longer moves the button being pressed: at 390 px that press was lost.
 - **Tested by imitation, in Chromium** (`web/e2e/support/safari-press.ts`). CI's Playwright image may well have WebKit, but on Linux WebKit does focus a pressed button (`HTMLFormControlElement::isMouseFocusable`), so these tests would pass there without the fixes. Nobody has tried them in a real Safari yet.
 
+## Four things from the review of X-va-search-bar-open
+
+- **"Builder" starts where the field's text does,** at every width (4 px further in).
+- **A search takes away "This part of the page couldn't load".** The part has nothing to do with the search that worked.
+- **Two lines got tests of their own:** Enter asks again for an editor that couldn't load, and the panel button pressed last wins in Safari too.
+- **The pictures of the empty Search page from 768 px up, and the theme set's, are drawn anew.** They still lacked Builder and Natural phrasing, as a small change on a large picture stays under the comparison's tolerance.
+
 ## Left for after 1.0 (X-focus-nowhere)
 
 Someone who presses with the mouse and goes on with the keyboard or a screen reader starts from `<main>`, at the top of the page. Nothing is stuck. All from reading the code. One shared helper for "focus is nowhere" that counts `<main>` as well as `<body>` would cover most of it.
@@ -14,4 +21,4 @@ Someone who presses with the mouse and goes on with the keyboard or a screen rea
 - **Focus moved only when it is on `<body>`,** after the pressed button is gone: Filters and Blocklists after a change, Logging's files and banners, Jobs, Insights' Undo line, the companion chip, Search's filter chips. Likewise Logging's presets, which take focus back only if they still had it.
 - **Settings' select and switch fields:** a check that waits for the field to lose focus may only run at Save.
 
-- **Owns:** `web/src/lib/ui/overlays/Popover.svelte`, `web/src/lib/features/shortcuts/ShortcutsField.{svelte,test.ts}`, `web/e2e/safari-press.routes.test.ts`, `web/e2e/support/safari-press.ts`, that helper's use in `web/e2e/search-bar-open.routes.test.ts`, its plan entry and placement, this file.
+- **Owns:** `web/src/lib/features/search/query/{QueryBar,Live}.svelte`, `web/src/lib/features/search/query/engage-again.test.ts`, the Search pictures, `web/src/lib/ui/overlays/Popover.svelte`, `web/src/lib/features/shortcuts/ShortcutsField.{svelte,test.ts}`, `web/e2e/safari-press.routes.test.ts`, `web/e2e/support/safari-press.ts`, `web/e2e/search-bar-open.routes.test.ts`, its plan entry and placement, this file.
