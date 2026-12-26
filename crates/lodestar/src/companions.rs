@@ -2505,6 +2505,30 @@ pub(crate) fn downloads_rule(
     Ok(Some(real.to_owned()))
 }
 
+/// Whether the disk is read-only for this process, as the packaged Linux
+/// service's is (`ProtectSystem=strict`): the root and `/var` both. The root
+/// alone isn't enough, because some systems always mount theirs that way and
+/// keep what can be written under `/var`. Decided by what this process sees,
+/// not by who started it. A mount that can't be read counts as writable:
+/// this only says more ahead of the folder's own check. Blocking.
+fn disk_read_only(mounted: impl Fn(&Path) -> Option<bool>) -> bool {
+    ["/", "/var"]
+        .iter()
+        .all(|p| mounted(Path::new(p)) == Some(true))
+}
+
+/// Whether the file system at `path` is read-only as it's mounted here.
+#[cfg(target_os = "linux")]
+fn mounted_read_only(path: &Path) -> Option<bool> {
+    let flags = rustix::fs::statvfs(path).ok()?.f_flag;
+    Some(flags.contains(rustix::fs::StatVfsMountFlags::RDONLY))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mounted_read_only(_: &Path) -> Option<bool> {
+    None
+}
+
 /// Whether this process can create a file in `dir`: one it creates and
 /// deletes at once. Blocking.
 fn writable(dir: &Path) -> bool {
@@ -2605,10 +2629,14 @@ impl CompanionsApi for Service {
     ) -> lodestar_api::ops::BoxFuture<'_, Result<InstallOffer, CompanionsError>> {
         Box::pin(async move {
             let e = self.entry(&id)?;
-            let o = self
-                .off(move |s| s.manager.offer(&e.id).map_err(refused))
+            let (o, disk_read_only) = self
+                .off(move |s| {
+                    let o = s.manager.offer(&e.id).map_err(refused)?;
+                    Ok((o, disk_read_only(mounted_read_only)))
+                })
                 .await?;
             Ok(InstallOffer {
+                disk_read_only,
                 id: o.id.as_str().to_owned(),
                 licence: o.licence,
                 name: o.name,
@@ -7751,5 +7779,25 @@ mod tests {
         assert!(post_rules::write(g.as_fd()).is_err());
         assert!(file.is_dir());
         assert_eq!(std::fs::read_dir(root.join("gluetun")).unwrap().count(), 1);
+    }
+
+    /// The packaged service sees `/` and `/var` read-only. A root that is
+    /// always so, with a `/var` to write to, isn't that, and what can't be read
+    /// is never taken for it.
+    #[test]
+    fn only_a_disk_that_is_read_only_throughout_counts() {
+        let disk = |root: Option<bool>, var: Option<bool>| {
+            disk_read_only(move |p| if p == Path::new("/") { root } else { var })
+        };
+        assert!(disk(Some(true), Some(true)));
+        for (root, var) in [
+            (Some(true), Some(false)),
+            (Some(false), Some(true)),
+            (Some(false), Some(false)),
+            (Some(true), None),
+            (None, None),
+        ] {
+            assert!(!disk(root, var), "{root:?} {var:?}");
+        }
     }
 }

@@ -167,6 +167,11 @@
 					data-testid="wizard-cmp-sandbox-accept"
 				/>
 			{/if}
+			{#if offer.disk_read_only && !offer.replaces}
+				{#await import('../../settings/companions/service') then { serviceWords }}
+					<Banner kind="info">{serviceWords()}</Banner>
+				{/await}
+			{/if}
 			<Field
 				label={m.settings_companions_downloads_label()}
 				help={offer.replaces

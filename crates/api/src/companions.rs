@@ -255,7 +255,7 @@ fn refusal_message(code: &str) -> &'static str {
             "Another program uses the companion's port, so nothing was changed. Stop that program, then try again."
         }
         "login_not_saved" => {
-            "Lodestar couldn't save the setting, so it stopped the companion. Make sure the disk Lodestar's data is on isn't full, then choose again who has to sign in."
+            "Lodestar couldn't save the setting, so it stopped the companion. Make sure the disk Lodestar's data is on isn't full, choose again who has to sign in, then restart the companion."
         }
         "credential_present" => "A key or password you added is stored for it. Remove that first.",
         "unsandboxed_unconfirmed" => {

@@ -288,6 +288,9 @@ fn install(
 ) -> Outcome {
     let (m, rt, store) = open(config, false)?;
     let offer = m.offer(id).map_err(refused)?;
+    if let Some(said) = service_folder(&offer, cfg!(target_os = "linux")) {
+        println!("{said}\n");
+    }
     // Checked before anything is shown or saved (CMP-02).
     let folder = crate::companions::downloads_rule(&store, &config.data_dir, id, downloads, true)
         .map_err(|code| Failure::Refused(downloads_refusal(code)))?;
@@ -457,6 +460,21 @@ fn sandbox_drop_text(
     )
 }
 
+/// What a first install of qBittorrent says ahead of its downloads folder
+/// on Linux. The server is stopped while this command runs, and a shell can
+/// write where the packaged service can't, so it answers for the service in
+/// words: what this process sees says nothing of it.
+fn service_folder(offer: &Offer, linux: bool) -> Option<&'static str> {
+    let asked = offer.id.as_str() == lodestar_companions::configure::qbittorrent::ID
+        && offer.replaces.is_none();
+    (linux && asked).then_some(
+        "This checks the downloads folder as you can see it. Lodestar checks it again when it \
+         runs, and its Linux service can't save downloads outside its own folder yet. If you \
+         use the service, run qBittorrent as a container (lodestar companion compose \
+         qbittorrent), or add your own in Settings, Companions, Companions you already run.",
+    )
+}
+
 /// The sentence for a downloads folder the install refuses (CMP-02).
 fn downloads_refusal(code: &str) -> String {
     match code {
@@ -464,7 +482,9 @@ fn downloads_refusal(code: &str) -> String {
              existing folder outside Lodestar's data folder, like /srv/downloads"
             .into(),
         "takes_no_downloads" => "only qBittorrent takes --downloads".into(),
-        "downloads_not_found" => "--downloads: that folder doesn't exist; create it first".into(),
+        "downloads_not_found" => "--downloads: Lodestar can't see that folder; check the path, \
+             that it exists and that Lodestar may open it"
+            .into(),
         "downloads_overlap_data" => "--downloads: that folder overlaps Lodestar's data folder; \
              choose one outside it"
             .into(),
@@ -821,6 +841,39 @@ mod tests {
         assert!(downloads.path().join("film.mkv").exists());
     }
 
+    fn an_offer(level: Level, reason: &'static str) -> Offer {
+        Offer {
+            id: CompanionId::parse("qbittorrent").unwrap(),
+            name: "qBittorrent".into(),
+            version: lodestar_companions::inputs::Version::parse("5.0.4").unwrap(),
+            sha256: Sha256::parse_hex(&"ab".repeat(32)).unwrap(),
+            size: 1,
+            licence: "GPL-2.0-or-later".into(),
+            replaces: None,
+            sandbox: Sandboxed { level, reason },
+        }
+    }
+
+    /// The service's limit is told of only where a folder is asked for: the
+    /// first install of qBittorrent, on Linux.
+    #[test]
+    fn the_services_limit_is_said_ahead_of_the_folder() {
+        let offer = |id: &str, replaces: Option<&str>| Offer {
+            id: CompanionId::parse(id).unwrap(),
+            replaces: replaces.map(|v| lodestar_companions::inputs::Version::parse(v).unwrap()),
+            ..an_offer(Level::Full, "landlock")
+        };
+        let said = service_folder(&offer("qbittorrent", None), true).unwrap();
+        assert!(said.contains("companion compose qbittorrent"), "{said}");
+        for (o, linux) in [
+            (offer("qbittorrent", None), false),
+            (offer("qbittorrent", Some("5.0.0")), true),
+            (offer("prowlarr", None), true),
+        ] {
+            assert_eq!(service_folder(&o, linux), None);
+        }
+    }
+
     /// The confirmation names the sandbox level, warns wherever it isn't
     /// full, and asks for `--accept-unsandboxed` only where there's none.
     #[test]
@@ -900,23 +953,13 @@ mod tests {
     /// no sandbox it's refused without the flag.
     #[test]
     fn the_install_token_carries_the_flag_as_given() {
-        let offer = |level, reason| Offer {
-            id: CompanionId::parse("qbittorrent").unwrap(),
-            name: "qBittorrent".into(),
-            version: lodestar_companions::inputs::Version::parse("5.0.4").unwrap(),
-            sha256: Sha256::parse_hex(&"ab".repeat(32)).unwrap(),
-            size: 1,
-            licence: "GPL-2.0-or-later".into(),
-            replaces: None,
-            sandbox: Sandboxed { level, reason },
-        };
         let typed = format!(" {} ", "ab".repeat(32));
         for (level, reason) in [
             (Level::Full, "landlock"),
             (Level::Partial, "landlock_no_scopes"),
             (Level::None, "no_safe_wrapper"),
         ] {
-            let o = offer(level, reason);
+            let o = an_offer(level, reason);
             let t = confirmed(&o, &typed, true).unwrap_or_else(|_| panic!("{reason}"));
             assert!(t.accept_unsandboxed);
             assert_eq!((t.version, t.sha256), (o.version.clone(), o.sha256));
@@ -926,13 +969,13 @@ mod tests {
             }
         }
         let Err(Failure::Refused(why)) =
-            confirmed(&offer(Level::None, "no_safe_wrapper"), &typed, false)
+            confirmed(&an_offer(Level::None, "no_safe_wrapper"), &typed, false)
         else {
             panic!("not refused");
         };
         assert!(why.contains("--accept-unsandboxed"), "{why}");
         assert!(matches!(
-            confirmed(&offer(Level::Full, "landlock"), "nope", true),
+            confirmed(&an_offer(Level::Full, "landlock"), "nope", true),
             Err(Failure::Refused(_))
         ));
     }

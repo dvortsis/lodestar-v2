@@ -117,6 +117,7 @@ impl CompanionsApi for Fake {
         Box::pin(async move {
             Fake::known(&id)?;
             Ok(InstallOffer {
+                disk_read_only: false,
                 id,
                 licence: "GPL-2.0-or-later".into(),
                 name: "qBittorrent".into(),

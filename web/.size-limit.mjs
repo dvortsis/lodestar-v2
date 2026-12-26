@@ -446,6 +446,9 @@ const settingsCompanionsAsk = [/features\/settings\/companions\/LoginAsk\.svelte
 // How far a start got, in words (X-cmp-first-start): it loads once a start has failed, for the row, the
 // install dialog, Sources' setup and the wizard, so each of those stops at it. Its own entry below.
 const companionsStart = [/features\/settings\/companions\/start\.ts$/];
+// What the Linux service can't do yet (X-cmp-service-folder) loads only where it's so, the same way.
+const companionsService = [/features\/settings\/companions\/service\.ts$/];
+const companionsWords = [...companionsStart, ...companionsService];
 // Outputs (OUT-2): the icon and purpose line load after the first view, like Companions'; its
 // 18+ dialog and Security's key flows (through `key-flows.ts`) load on the first press that needs them.
 const settingsOutputsModules = [/features\/settings\/outputs\/icon\.ts$/];
@@ -966,7 +969,7 @@ const settingsWorkersModulesLazy = requireMeasuredJs(
 const companionsFirstView =
 	settingsHandBuilt.find(({ name }) => name === 'CompanionsScreen')?.files ?? [];
 // Both stop at Security's password dialog (the route editor's save), measured in Security's parts.
-const companionsPartsOf = (keep, stop = companionsStart) => [
+const companionsPartsOf = (keep, stop = companionsWords) => [
 	...new Set(
 		Object.keys(manifest)
 			.filter(keep)
@@ -991,6 +994,10 @@ const settingsCompanionsPartsLazy = requireMeasuredJs(
 const companionsStartLazy = requireMeasuredJs(
 	'Companions start failure (on demand)',
 	companionsPartsOf((key) => companionsStart.some((re) => re.test(key)), [])
+);
+const companionsServiceLazy = requireMeasuredJs(
+	'Companions service notice (on demand)',
+	companionsPartsOf((key) => companionsService.some((re) => re.test(key)), [])
 );
 const settingsCompanionsAskLazy = requireMeasuredJs(
 	'Settings companions login setting (on demand)',
@@ -1129,7 +1136,7 @@ const sourcesConfigLazy = (() => {
 const sourcesCompanionLazy = filtersLazy({
 	name: 'Sources companion chip and setup (on demand)',
 	keys: sourcesCompanion,
-	stop: [...sourcesLater, ...sourcesConfig, ...companionsStart]
+	stop: [...sourcesLater, ...sourcesConfig, ...companionsWords]
 });
 const filtersPackImpactLazy = filtersLazy({
 	name: 'Filters pack impact (on demand)',
@@ -1448,7 +1455,7 @@ const wizardLazy = requireMeasuredJs('Wizard steps (on demand)', [
 						...settingsEdit,
 						...settingsMessages,
 						...listenerStep,
-						...companionsStart
+						...companionsWords
 					],
 					false,
 					wizardFirst
@@ -1852,7 +1859,9 @@ export default [
 	// added: its address, what the checks see there and Remove address with its question, in en and zh.
 	// X-cmp-first-start (runner §2.26, 2026-12-26): 37,710 → 37,958 B, measured 37,946 B: the install dialog
 	// loads why a start failed.
-	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '37958 B'),
+	// X-cmp-service-folder (runner grant, 2026-12-25): 37,958 → 38,069 B, measured 38,057 B: the service notice
+	// ahead of the downloads folder, and its refusal's longer sentence.
+	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '38069 B'),
 	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6.15 KB'),
 	// The row's web login and why a start failed (X-sec-S6-05): measured 3.19 kB,
 	// 3.25 kB with what it says when it isn't asked for, and 3.37 kB with the reason for one that
@@ -1865,10 +1874,13 @@ export default [
 	// Whom a companion's web login is asked of (X-sec-S6-05-b): measured 7.39 kB; 7.69 kB with the
 	// restart it can need and a fuller warning, and with what to do when it can't be saved (X-cmp-pins);
 	// 7,715 B with `main`'s newer Vite.
-	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '7715 B'),
+	// X-cmp-service-folder (runner grant, 2026-12-25): 7,715 → 7,738 B, measured 7,726 B: Restart after a save.
+	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '7738 B'),
 	// How far a start got (X-cmp-first-start): the four sentences in en and zh,
 	// measured 760 B.
 	entry('Companions start failure (on demand)', companionsStartLazy, '772 B'),
+	// What the Linux service can't do yet (X-cmp-service-folder), in en and zh, measured 517 B.
+	entry('Companions service notice (on demand)', companionsServiceLazy, '529 B'),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
 	// WK-16: Workers' icon and purpose line, measured 687 B; limit = measured + ~8%.
 	entry('Settings workers icon and purpose (on demand)', settingsWorkersModulesLazy, '0.74 KB'),
@@ -2119,7 +2131,8 @@ export default [
 	// changes as Settings companions parts.
 	// X-cmp-first-start (runner grant, 2026-12-25): 31,543 → 31,972 B, measured 31,960 B: the same dialog, and
 	// why a start failed once it's closed.
-	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '31972 B'),
+	// X-cmp-service-folder (runner grant, 2026-12-25): 31,972 → 32,083 B, measured 32,071 B: the same dialog.
+	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '32083 B'),
 	// S-filters-2c: the flows' one door, `flows-door.ts`: the root's preload list (~0.5 KB), fetched
 	// before the flows on the first change from Filters, a result's menu, the drawer or /t, as Save
 	// search's loader is. Measured 0.53 KB; limit = measured + 10%.
@@ -2643,7 +2656,8 @@ export default [
 	// + the listener refusal's longer sentence (X-sec-SD-14): 63.96 → 63.98 KB, measured 63.97 kB.
 	// X-cmp-first-start (runner grant, 2026-12-25): 63.98 KB → 64,494 B, measured 64,482 B: the qBittorrent
 	// step loads why a start failed, and offers to try again.
-	entry('Wizard steps (on demand)', wizardLazy, '64494 B'),
+	// X-cmp-service-folder (runner grant, 2026-12-25): 64,494 → 64,626 B, measured 64,614 B: the same notice.
+	entry('Wizard steps (on demand)', wizardLazy, '64626 B'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:

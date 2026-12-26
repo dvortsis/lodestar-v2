@@ -154,6 +154,12 @@
 			/>
 		{/if}
 		{#if askDownloads}
+			{#if offer.disk_read_only && !offer.replaces}
+				<!-- It informs and locks nothing: a folder the system opened to Lodestar is still taken. -->
+				{#await import('./service') then { serviceWords }}
+					<Banner kind="info">{serviceWords()}</Banner>
+				{/await}
+			{/if}
 			<Field
 				label={m.settings_companions_downloads_label()}
 				help={offer.replaces
