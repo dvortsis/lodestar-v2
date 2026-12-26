@@ -4404,9 +4404,6 @@ mod tests {
         }
     }
 
-    /// CMP-02 (review B1): the configuration carries the downloads folder
-    /// as qBittorrent's save path, and its route; a companion with none
-    /// keeps its own setting.
     /// Windows' crash codes are above `i32::MAX`.
     #[test]
     fn an_exit_code_keeps_its_bits() {
@@ -4415,6 +4412,9 @@ mod tests {
         assert_eq!((exit_bits(0), exit_bits(134)), (0, 134));
     }
 
+    /// CMP-02 (review B1): the configuration carries the downloads folder
+    /// as qBittorrent's save path, and its route; a companion with none
+    /// keeps its own setting.
     #[test]
     fn the_configuration_sets_the_downloads_folder_as_the_save_path() {
         let qbt = CompanionId::parse("qbittorrent").unwrap();
