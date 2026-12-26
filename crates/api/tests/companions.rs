@@ -62,6 +62,7 @@ const FULL: CompanionSandbox = CompanionSandbox {
 
 fn companion(id: &str) -> Companion {
     Companion {
+        added: None,
         available: Some("5.1.2".into()),
         credentials: vec!["webui_password".into()],
         egress: None,

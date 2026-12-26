@@ -1,6 +1,6 @@
 # Release runbook: the owner's four approvals
 
-What the owner sees after pushing a tag `vX.Y.Z`, what each approval makes public, and what to do when a job fails. It holds from the release after 0.6.1 on (`docs/decisions/2026-12-25-X-release-publish-needs.md`). The jobs are in `.github/workflows/release.yml`; the keys are described in `packaging/keys/README.md`.
+The owner's own page for the day is [release-day.md](release-day.md). This one has the reasons behind it: what the owner sees after pushing a tag `vX.Y.Z`, what each approval makes public, and what to do when a job fails. It holds from the release after 0.6.1 on (`docs/decisions/2026-12-25-X-release-publish-needs.md`). The jobs are in `.github/workflows/release.yml`; the keys are described in `packaging/keys/README.md`.
 
 ## The line
 
@@ -32,6 +32,8 @@ An agent session does steps 1 to 3. The owner does step 4, only after the check 
 
 1. **On the day the release line leaves `main`,** `main` takes the next version: `python3 .github/scripts/set_version.py X.Y.Z`, by a pull request. Otherwise a nightly made after that day counts as older than the release and is offered it, though it may already hold a newer library format. The check below refuses the tag until it's done.
 2. **On the release line,** `python3 .github/scripts/set_version.py X.Y.Z --release` sets the version and pins the Unraid templates. It also lists each place in the README and the guide that names the last release, to go through by hand.
+   - **`migrates` and `reindex` in `docs/releases/vX.Y.Z.update.json`** say what the update to this release does: it changes the library's format, it rebuilds the search index. The update tests print what they saw, and compare it once the file is there.
+   - If the file says `false` and a later pull request adds a migration or a new index, that pull request goes red. Change the file in it.
 3. **The last pull request before the tag is against the release line itself.** It isn't merged. Wait until its checks are green, then ask whether its newest commit is ready. This changes nothing and makes no tag:
 
    ```bash
@@ -40,6 +42,7 @@ An agent session does steps 1 to 3. The owner does step 4, only after the check 
 
    It runs what the release's first job runs, on that commit, and names everything that's missing at once. It also asks whether `main` is on a higher version, whether the tag is free, and whether the four checks passed on that commit. The last line is one of these:
    - **READY, once the line is moved:** go on with step 4. "Tag is on main or a release line" then shows `--`, because step 4 does that part.
+   - **READY:** the release line holds the commit already, for example when the final version goes on the candidate's own commit. Go on with step 4; the script then only makes the tag.
    - **NOT READY:** the lines with `NO` say what's missing.
    - **NOT KNOWN:** something isn't settled, such as a clone that is behind or a check that is still running. It isn't a yes. The lines with `??` say what to do.
 
@@ -54,7 +57,7 @@ An agent session does steps 1 to 3. The owner does step 4, only after the check 
 python3 .github/scripts/release_verify.py vX.Y.Z
 ```
 
-It downloads every file and compares it with the signed checksums, and checks the build records, the image tags and both update lists. The last line is **ALL FINE**, **WRONG** with the part that is, or **NOT ALL KNOWN** when something didn't answer. If it's WRONG, tell the owner at once: people may be installing it.
+It downloads every file and compares it with the signed checksums, and checks the build records, the image tags and both update lists. The last line is **ALL FINE**, **WRONG** with the part that is, or **NOT ALL KNOWN** when something didn't answer. **In the first minutes after publishing,** GitHub may not show everything yet. The script tries again for only about 17 seconds. So wait a few minutes and run it again before you believe a WRONG. If it still says so, tell the owner at once: people may be installing it.
 
 **Then** add the released version to the update test, so the next release is tested against it (`packaging/smoke/released.json`). It's one line in `crates/lodestar/tests/fixtures/make-library.sh`, one run of that script, a README beside the library, and one row. An agent session does this. If it's forgotten, the next release stops in its first job and names the missing version.
 
