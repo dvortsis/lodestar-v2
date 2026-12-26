@@ -725,6 +725,7 @@ placement:
   - X-flake-peer-check-port
   - X-flake-insights-table-toggle
   - X-flake-axe-fade
+  - X-flake-drawer-slide
   - X-bench-open-vocab
   - X-ci-ok-allowlist
   - X-ci-e2e-shards
