@@ -47,7 +47,7 @@ use lodestar_companions::loopback::Approved;
 use lodestar_companions::manager::{
     Api, ApiConfigure, DOWNLOADS_HOME, Downloader, Health, Host, InstallToken, Launch, Manager,
     ManagerError, Outcome, Parts, Prelaunch, Refusal, Routes, RowError, Rows, Run, STORE_FAILED,
-    Snapshot, Supervised, field_of, fields_of, monitored,
+    Snapshot, Supervised, Undone, field_of, fields_of, monitored,
 };
 use lodestar_companions::supervise::bind::Bindings;
 use lodestar_companions::supervise::egress::Follows;
@@ -241,6 +241,7 @@ impl Run for Unwired {
     fn outcome(&self, _: &CompanionId) -> Option<Outcome> {
         None
     }
+    fn keep_log(&self, _: &CompanionId) {}
 }
 
 impl ApiConfigure for Unwired {
@@ -899,6 +900,11 @@ impl Run for Wiring {
     fn outcome(&self, id: &CompanionId) -> Option<Outcome> {
         self.supervised.get().and_then(|s| s.outcome(id))
     }
+    fn keep_log(&self, id: &CompanionId) {
+        if let Some(s) = self.supervised.get() {
+            s.keep_log(id);
+        }
+    }
 }
 
 impl ApiConfigure for Wiring {
@@ -1498,32 +1504,20 @@ impl std::fmt::Debug for Service {
 const LOGIN_NOTICE_SECS: i64 = 30 * 86_400;
 
 /// Saves `previous` as `id`'s downloads folder again after its install
-/// failed with `e`. An update that was refused at its start tried the
-/// earlier version with the new folder too, so that one is started again
-/// with its own.
-async fn put_back(
-    manager: &Manager,
-    store: Arc<Mutex<Store>>,
-    id: CompanionId,
-    previous: Option<String>,
-    e: &ManagerError,
-) {
-    let again = previous.is_some() && matches!(e, ManagerError::Step { step: "start", .. });
-    let of = id.clone();
-    let saved =
-        tokio::task::spawn_blocking(move || save_downloads(&store, &of, previous.as_deref()));
-    if saved.await.map_or(true, |r| r.is_err()) {
-        lodestar_log::log_event!(
-            INSTALL_FAILED,
-            companion = configure::qbittorrent::ID,
-            version = "",
-            step = "downloads_restore",
-            reason = "store"
-        );
-    } else if again {
-        // If it doesn't start, its row says so.
-        let _ = manager.start(&id).await;
-    }
+/// failed, for the manager to run ahead of the earlier version's start
+/// ([`Manager::install_or`]).
+fn put_back(store: Arc<Mutex<Store>>, id: CompanionId, previous: Option<String>) -> Undone {
+    Arc::new(move || {
+        if save_downloads(&store, &id, previous.as_deref()).is_err() {
+            lodestar_log::log_event!(
+                INSTALL_FAILED,
+                companion = configure::qbittorrent::ID,
+                version = "",
+                step = "downloads_restore",
+                reason = "store"
+            );
+        }
+    })
 }
 
 /// The manager's answer as the API's stable code.
@@ -2715,15 +2709,18 @@ impl CompanionsApi for Service {
                     p.0.notify_one();
                     p.1.notified().await;
                 }
-                let installed = manager.install(&token).await;
                 // A failed install puts the earlier folder back while it
                 // still holds this companion's lock, so another install
                 // can't save its own in between (second read, I1), and
-                // even when the request was dropped.
-                if let Err(e) = &installed
-                    && let Some(previous) = before
+                // even when the request was dropped. An update has it back
+                // before the earlier version starts again; any other failure,
+                // here.
+                let undone = before.map(|previous| put_back(store, id, previous));
+                let installed = manager.install_or(&token, undone.clone()).await;
+                if installed.is_err()
+                    && let Some(undone) = undone
                 {
-                    put_back(&manager, store, id, previous, e).await;
+                    let _ = tokio::task::spawn_blocking(move || undone()).await;
                 }
                 installed
             })
@@ -6775,6 +6772,7 @@ mod tests {
         fn outcome(&self, _: &CompanionId) -> Option<Outcome> {
             Some(Outcome::Ended(1))
         }
+        fn keep_log(&self, _: &CompanionId) {}
     }
 
     /// The row of an install that was undone says why, and its log can be
@@ -6817,19 +6815,37 @@ mod tests {
         assert_eq!(s.logs("qbittorrent".into()).await.unwrap().len(), 1);
     }
 
-    /// Starts anything, and notes the downloads folder saved as it does.
-    #[cfg(unix)]
-    struct Folders(Arc<Mutex<Store>>, Mutex<Vec<Option<PathBuf>>>);
+    /// What a failed install puts back: the folder saved before it, or none.
+    #[tokio::test]
+    async fn a_failed_install_puts_its_own_folder_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let qbt = CompanionId::parse("qbittorrent").unwrap();
+        for previous in [Some("/srv/own"), None] {
+            save_downloads(&store, &qbt, Some("/srv/new")).unwrap();
+            let undone = put_back(store.clone(), qbt.clone(), previous.map(str::to_owned));
+            for _ in 0..2 {
+                undone();
+                assert_eq!(downloads_row(&store, &qbt), previous.map(PathBuf::from));
+            }
+        }
+    }
 
-    #[cfg(unix)]
-    impl Run for Folders {
+    /// Starts anything, and notes the folder its sandbox would be given.
+    #[cfg(target_os = "linux")]
+    struct Granted(CompanionRoutes, Mutex<Vec<Option<PathBuf>>>);
+
+    #[cfg(target_os = "linux")]
+    impl Run for Granted {
         fn start(&self, l: Launch) -> BoxFuture<'_, Result<(), &'static str>> {
-            let saved = downloads_row(&self.0, &l.id);
-            self.1.lock().unwrap().push(saved);
-            Box::pin(async { Ok(()) })
+            Box::pin(async move {
+                let pre = self.0.route(&l.id).await.ok_or("no_route")?;
+                self.1.lock().unwrap().push(pre.downloads);
+                Ok(())
+            })
         }
         fn healthy<'a>(&'a self, _: &'a CompanionId, _: &'a Target) -> BoxFuture<'a, bool> {
-            Box::pin(async { true })
+            Box::pin(async { false })
         }
         fn stop<'a>(&'a self, _: &'a CompanionId) -> BoxFuture<'a, ()> {
             Box::pin(async {})
@@ -6838,7 +6854,7 @@ mod tests {
             None
         }
         fn recheck<'a>(&'a self, _: &'a CompanionId, _: &'a Target) -> BoxFuture<'a, bool> {
-            Box::pin(async { true })
+            Box::pin(async { false })
         }
         fn refusal(&self, _: &CompanionId) -> Option<&'static str> {
             None
@@ -6846,24 +6862,49 @@ mod tests {
         fn outcome(&self, _: &CompanionId) -> Option<Outcome> {
             None
         }
+        fn keep_log(&self, _: &CompanionId) {}
     }
 
-    /// After an update refused at its start, the earlier version is started
-    /// with its own downloads folder again. After any other failure, and a
-    /// first install's, the folder is only put back.
-    #[cfg(unix)]
+    /// Lodestar crashed in the middle of an update that changed the
+    /// downloads folder: the earlier version starts with the one folder
+    /// that's saved, the new one, and saves there too.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn an_update_refused_at_its_start_goes_back_to_its_own_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let s = service(dir.path(), pinned(), NATIVE, Arc::new(Unwired));
-        installed(&s, dir.path(), "qbittorrent").await;
+    async fn after_a_crash_in_an_update_the_earlier_version_has_one_folder() {
+        use lodestar_companions::state::{Op, OpKind, Record, Step, save};
+        let (_t, dir) = plain_tmp();
+        let [(_a, own), (_b, new)] = [plain_tmp(), plain_tmp()];
+        let s = service(&dir, pinned(), NATIVE, Arc::new(Unwired));
+        installed(&s, &dir, "qbittorrent").await;
         stored(&s, "qbittorrent", Field::WebUiPassword);
         let qbt = CompanionId::parse("qbittorrent").unwrap();
+        // The folder it had, then what an update saves ahead of its install.
+        s.save_downloads(&qbt, own.to_str()).unwrap();
+        s.save_downloads(&qbt, new.to_str()).unwrap();
         let store = s.rows.0.clone();
         drop(s);
-        let run = Arc::new(Folders(store.clone(), Mutex::default()));
+        let home = dir.join("companions/qbittorrent");
+        let [old, next] = ["5.1.2", "9.9.9"].map(|v| Version::parse(v).unwrap());
+        for v in [&old, &next] {
+            std::fs::create_dir_all(home.join(v.as_str())).unwrap();
+        }
+        let op = Op {
+            kind: OpKind::Update,
+            version: Some(next),
+            step: Step::Committed,
+        };
+        let crashed = Record {
+            installed: Some(old),
+            op: Some(op),
+        };
+        save(&home, &crashed).unwrap();
+
+        let run = Arc::new(Granted(
+            CompanionRoutes::new(store.clone()),
+            Mutex::default(),
+        ));
         let (m, _) = manager_with(
-            dir.path().to_path_buf(),
+            dir.clone(),
             store.clone(),
             pinned(),
             NATIVE,
@@ -6871,23 +6912,12 @@ mod tests {
             Arc::new(Unwired),
         )
         .unwrap();
-        for (step, previous, starts) in [
-            ("start", Some("/srv/own"), true),
-            ("start", None, false),
-            ("health", Some("/srv/own"), false),
-        ] {
-            save_downloads(&store, &qbt, Some("/srv/new")).unwrap();
-            let previous = previous.map(str::to_owned);
-            let e = ManagerError::Step {
-                step,
-                code: DOWNLOADS_HOME,
-            };
-            put_back(&m, store.clone(), qbt.clone(), previous.clone(), &e).await;
-            let previous = previous.map(PathBuf::from);
-            assert_eq!(downloads_row(&store, &qbt), previous);
-            let with = std::mem::take(&mut *run.1.lock().unwrap());
-            assert_eq!(with, Vec::from_iter(starts.then_some(previous)), "{step}");
-        }
+        m.recover().await;
+        // Its health is refused here: only what it's started with counts.
+        m.start(&qbt).await.unwrap_err();
+        assert_eq!(*run.1.lock().unwrap(), [Some(new.clone())]);
+        let configured = configured_downloads(&store, &qbt).unwrap();
+        assert_eq!(configured.save_path().as_str(), new.to_str().unwrap());
     }
 
     /// CMP-02: the saved folder reaches each start (its grant) and each

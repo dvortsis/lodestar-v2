@@ -9,11 +9,12 @@
 //! - **no source plugin starts:** the DHT doesn't bind its sockets or
 //!   bootstrap, and no other source dials out (each one's task waits here,
 //!   then runs as usual);
-//! - **the scrape scheduler** asks no tracker and no DHT node;
+//! - **the scrape scheduler starts paused**, so it asks no tracker and no
+//!   DHT node;
 //! - **the fetch pool starts paused**, so no metadata fetch or lookup runs.
 //!
-//! The plugins and the scheduler start on their own when it turns `true`.
-//! The pool's pause is [`crate::Control`]'s, which lifts the hold and
+//! The plugins start on their own when it turns `true`. The pool's and the
+//! scheduler's pause is [`crate::Control`]'s, which lifts the hold and
 //! then applies the user's own pause setting. A sender dropped while still
 //! held keeps everything held (fail closed).
 

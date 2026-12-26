@@ -70,7 +70,7 @@
 			type="button"
 			data-chip-remove
 			aria-label={removeLabel ?? m.common_remove()}
-			class="inline-flex size-6 shrink-0 items-center justify-center rounded-selector hover:bg-hover {FOCUS_RING} {TARGET_MIN}"
+			class="inline-flex size-6 items-center justify-center rounded-selector hover:bg-hover {FOCUS_RING} {TARGET_MIN}"
 			onclick={remove}
 			{onkeydown}
 		>
