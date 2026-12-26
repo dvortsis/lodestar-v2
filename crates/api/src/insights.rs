@@ -239,10 +239,15 @@ fn sealed_before(now_h: i64, floor: Option<i64>) -> i64 {
 /// What the overview needs from the process beyond [`OpsApi`]: the
 /// binary implements it.
 pub trait InsightsSource: Send + Sync + fmt::Debug {
-    /// Unix seconds of the writer's last flush: its last commit, or its
-    /// last look that found nothing to write and nothing waiting. `None`
-    /// if there was neither since the start.
+    /// Unix seconds of the writer's last flush (its last commit), or
+    /// `None` if it hasn't committed since the start.
     fn last_flush(&self) -> Option<i64>;
+    /// Unix seconds when the writer last looked and had nothing to write
+    /// and nothing waiting, or `None` if it hasn't since the start: an
+    /// idle writer commits nothing, and isn't stalled.
+    fn last_idle(&self) -> Option<i64> {
+        None
+    }
     /// When the pipeline started (unix seconds).
     fn started_at(&self) -> i64;
     /// A value that changes whenever Insights writes rollups of its own
@@ -1783,21 +1788,23 @@ fn searchable_before(
 }
 
 /// The snapshot fields, read for every request.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Snapshot {
     now: i64,
     paused: bool,
     searchable: Option<u64>,
     index_lag_s: Option<u64>,
     imported: Option<u64>,
-    last_flush: Option<i64>,
-    started_at: i64,
+    stale: Option<Stale>,
 }
 
 /// Stale (§10.9.6): more than [`STALE_AFTER_S`] since the writer's last
-/// flush (the start, when there was none).
-fn stale_of(now: i64, paused: bool, last_flush: Option<i64>, started_at: i64) -> Option<Stale> {
-    let last = last_flush.unwrap_or(started_at);
+/// flush (the start, when there was none). While running, its last look
+/// with nothing to write counts too; while paused only a flush does, since
+/// "paused" says that nothing new is counted.
+fn stale_of(now: i64, paused: bool, source: &dyn InsightsSource) -> Option<Stale> {
+    let idle = source.last_idle().filter(|_| !paused);
+    let last = (source.last_flush().max(idle)).unwrap_or_else(|| source.started_at());
     (now - last > STALE_AFTER_S).then(|| Stale {
         reason: if paused { "paused" } else { "writer_stalled" }.into(),
         since: last,
@@ -1825,14 +1832,13 @@ pub async fn health_now(s: &ApiState) -> Option<HealthNow> {
     let now = source.now();
     Some(HealthNow {
         paused: stats.paused,
-        writer_stalled: !stats.paused
-            && stale_of(now, false, source.last_flush(), source.started_at()).is_some(),
+        writer_stalled: !stats.paused && stale_of(now, false, &*source).is_some(),
         index_lag: stats.index_lag_s.is_some_and(|l| l > INDEX_LAG_S),
     })
 }
 
 fn apply_snapshot(r: &mut OverviewResponse, s: Snapshot) {
-    r.stale = stale_of(s.now, s.paused, s.last_flush, s.started_at);
+    r.stale = s.stale;
     let lagging = s.index_lag_s.filter(|&l| l > INDEX_LAG_S);
     r.kpi.health = match (s.paused, &r.stale, lagging) {
         (true, _, _) => Health {
@@ -1954,8 +1960,7 @@ pub(crate) async fn overview_response(
         searchable: stats.searchable_torrents,
         index_lag_s: stats.index_lag_s,
         imported: source.imported(),
-        last_flush: source.last_flush(),
-        started_at: source.started_at(),
+        stale: stale_of(now, stats.paused, &*source),
     };
     let adult = s.adult.shown();
     let reader = s.reader.clone();

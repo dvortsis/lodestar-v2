@@ -88,7 +88,7 @@ export function stallReason(p: ProgressSnapshot): StallReason | null {
 	const named = STALL_REASONS.find(
 		(r) => p.reasons.includes(r) && (!QUIET_REASONS.includes(r) || quietCounts(p, r))
 	);
-	// A starved idle pipeline carries `writer_stalled` too (the writer skips empty commits), so the
+	// A starved pipeline can carry `writer_stalled` too (a batch that waits to be written), so the
 	// stored-rate verdict comes first or the idle rule would hide the very case it exists for.
 	// Nothing stored is expected while sampling is held back, however long that lasts, nor in the
 	// hours it covers. With the DHT off nothing has to arrive at all.
