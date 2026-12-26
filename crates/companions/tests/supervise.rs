@@ -311,6 +311,8 @@ async fn the_companion_gets_a_minimal_env_its_folder_and_no_stdin() {
             "TMP",
             "USERPROFILE",
         ]);
+    } else {
+        want.push("TMPDIR");
     }
     want.sort();
     assert_eq!(env, format!("ENV {}", want.join(",")));

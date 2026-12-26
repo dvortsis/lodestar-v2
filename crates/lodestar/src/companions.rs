@@ -1810,6 +1810,13 @@ impl Service {
         } else {
             None
         };
+        let login = if ours { self.login(&e.id)? } else { None };
+        // qBittorrent's is there from its first start, made with its config.
+        let sign_in_as = if ours && e.id.as_str() == configure::qbittorrent::ID {
+            Some(lodestar_companions::config_files::DEFAULT_USERNAME.to_owned())
+        } else {
+            login.as_ref().and_then(|l| l.user.clone())
+        };
         Ok(Companion {
             added,
             available,
@@ -1830,7 +1837,8 @@ impl Service {
             installed: installed.map(|v| v.as_str().to_owned()),
             interface,
             licence: e.licence.spdx.clone(),
-            login: if ours { self.login(&e.id)? } else { None },
+            login,
+            sign_in_as,
             name: e.name.clone(),
             opt_in: e.opt_in,
             refusal,
@@ -4505,6 +4513,26 @@ mod tests {
         s.rows.forget(&pid).unwrap();
         assert_eq!(s.get(id()).await.unwrap().login, None);
         assert_eq!(s.rows.noted(&set).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn the_row_names_whom_to_sign_in_as() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = service(dir.path(), pinned(), NATIVE, Arc::new(Unwired));
+        let named = async |id: &str| s.get(id.to_owned()).await.unwrap().sign_in_as;
+        assert_eq!(named("qbittorrent").await, None, "not installed");
+        installed(&s, dir.path(), "qbittorrent").await;
+        // The name its config is written with, whose password can be shown.
+        let config = lodestar_companions::config_files::Username::default();
+        assert_eq!(named("qbittorrent").await.as_deref(), Some(config.as_str()));
+        installed(&s, dir.path(), "prowlarr").await;
+        assert_eq!(named("prowlarr").await, None, "not started yet");
+        let pid = CompanionId::parse("prowlarr").unwrap();
+        let login = lodestar_companions::manager::login_key(&pid);
+        s.rows.note(&login, Some("yours")).unwrap();
+        assert_eq!(named("prowlarr").await, None, "yours");
+        s.rows.note(&login, Some("lodestar")).unwrap();
+        assert_eq!(named("prowlarr").await.as_deref(), Some("lodestar"));
     }
 
     /// The row says whom the login is asked of, and nothing of what was

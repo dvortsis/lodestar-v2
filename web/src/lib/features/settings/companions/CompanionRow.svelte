@@ -216,7 +216,7 @@
 			<Added {store} {c} ondone={panelSaved} />
 		{/await}
 	{/if}
-	{#if c.login || c.failure}
+	{#if c.login || c.failure || c.sign_in_as}
 		{#await part(import('./Login.svelte')) then Login}
 			<Login {c} />
 		{/await}
