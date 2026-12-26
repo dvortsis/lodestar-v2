@@ -265,7 +265,7 @@
 	"settings_companions_downloads_required": "请输入下载文件夹。",
 	"settings_companions_downloads_bad": "请输入完整路径，例如 /srv/downloads，只能包含字母、数字、空格和 - _ .，且不能是系统文件夹、主文件夹、包含主文件夹的文件夹，或其中的隐藏文件夹。其中的普通文件夹（例如 Downloads）可以使用。",
 	"settings_companions_downloads_not_found": "Lodestar 看不到该文件夹。请检查路径、该文件夹是否存在，以及 Lodestar 是否有权打开它。",
-	"settings_companions_downloads_service": "Lodestar 的 Linux 服务目前还无法把下载内容保存到自己的文件夹之外。请将 qBittorrent 作为容器运行，或添加你自己的。两者都在“设置 → 配套组件”中：qBittorrent 一行的“作为独立容器运行”，以及“你已在运行的配套组件”。",
+	"settings_companions_downloads_service": "除非你已自行为它开放某个文件夹，否则 Lodestar 的 Linux 服务目前还无法把下载内容保存到自己的文件夹之外。请将 qBittorrent 作为容器运行，或添加你自己的。两者都在“设置 → 配套组件”中：qBittorrent 一行的“作为独立容器运行”，以及“你已在运行的配套组件”。",
 	"settings_companions_downloads_overlap_data": "该文件夹位于 Lodestar 数据文件夹内，或包含 Lodestar 数据文件夹。请选择其他文件夹。",
 	"settings_companions_downloads_inside_companion": "该文件夹位于 qBittorrent 自己的文件夹内，移除时会被删除。请选择其他文件夹。",
 	"settings_companions_downloads_takes_none": "只有 qBittorrent 使用下载文件夹。",

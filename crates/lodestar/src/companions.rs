@@ -653,6 +653,7 @@ async fn start_with(
         changing: Arc::default(),
         routing: Arc::default(),
         watched: Arc::default(),
+        mounted: mounted_read_only,
         #[cfg(test)]
         park: None,
     });
@@ -1478,6 +1479,9 @@ pub struct Service {
     routing: Arc<tokio::sync::Mutex<()>>,
     /// What the watch last saw of the companions you added, once it runs.
     watched: Arc<OnceLock<tokio::sync::watch::Receiver<lodestar_companions::watch::Watched>>>,
+    /// Whether the file system at a path is mounted read-only
+    /// ([`mounted_read_only`]); another answer only in tests.
+    mounted: fn(&Path) -> Option<bool>,
     /// A test's pause inside a native install, once it holds the lock:
     /// says so on the first, waits for the second.
     #[cfg(test)]
@@ -1704,6 +1708,7 @@ impl Service {
             changing: self.changing.clone(),
             routing: self.routing.clone(),
             watched: self.watched.clone(),
+            mounted: self.mounted,
             #[cfg(test)]
             park: self.park.clone(),
         }
@@ -2632,7 +2637,7 @@ impl CompanionsApi for Service {
             let (o, disk_read_only) = self
                 .off(move |s| {
                     let o = s.manager.offer(&e.id).map_err(refused)?;
-                    Ok((o, disk_read_only(mounted_read_only)))
+                    Ok((o, disk_read_only(s.mounted)))
                 })
                 .await?;
             Ok(InstallOffer {
@@ -2934,7 +2939,12 @@ impl CompanionsApi for Service {
                 let generate = |input: &ServiceInput| -> Result<(Option<String>, Vec<UnraidFile>), TemplateError> {
                     Ok(match kind {
                         TemplateKind::Compose => {
-                            (Some(compose::compose(s.catalogue, &e.id, input)?), Vec::new())
+                            let text = if s.host.in_container {
+                                compose::compose(s.catalogue, &e.id, input)?
+                            } else {
+                                compose::compose_native(s.catalogue, &e.id, input)?
+                            };
+                            (Some(text), Vec::new())
                         }
                         TemplateKind::Unraid => (
                             None,
@@ -3734,6 +3744,30 @@ pub(crate) mod post_rules {
     }
 }
 
+/// The command line's manager over `store` and the compiled-in catalogue,
+/// on Linux x86-64 and outside a container, wherever the test runs.
+#[cfg(test)]
+pub(crate) fn test_manager(dir: &std::path::Path, store: Arc<Mutex<Store>>) -> Manager {
+    let host = Host {
+        platform: Some((
+            lodestar_companions::catalogue::Platform::Linux,
+            lodestar_companions::catalogue::Arch::X86_64,
+        )),
+        in_container: false,
+    };
+    let unwired = Arc::new(Unwired);
+    manager_with(
+        dir.to_path_buf(),
+        store,
+        lodestar_companions::builtin().unwrap(),
+        host,
+        unwired.clone(),
+        unwired,
+    )
+    .unwrap()
+    .0
+}
+
 /// A [`Service`] over `store` and the compiled-in catalogue, on Linux
 /// x86-64, with nothing started: for the guided endpoints' tests.
 #[cfg(test)]
@@ -3772,6 +3806,7 @@ pub(crate) fn test_service(
         changing: Arc::default(),
         routing: Arc::default(),
         watched: Arc::default(),
+        mounted: mounted_read_only,
         park: None,
     })
 }
@@ -4039,6 +4074,7 @@ mod tests {
             changing: Arc::default(),
             routing: Arc::default(),
             watched: Arc::default(),
+            mounted: mounted_read_only,
             park: None,
         }
     }
@@ -7798,6 +7834,77 @@ mod tests {
             (None, None),
         ] {
             assert!(!disk(root, var), "{root:?} {var:?}");
+        }
+    }
+
+    /// What this computer says of its mounts is what the kernel's own table
+    /// says, for each one that's read-only and each one that isn't.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_mount_is_read_as_the_kernel_lists_it() {
+        let table = std::fs::read_to_string("/proc/self/mounts").unwrap();
+        let mounts: Vec<(&str, bool)> = table
+            .lines()
+            .map(|l| {
+                let f: Vec<&str> = l.split(' ').collect();
+                (f[1], f[3].split(',').any(|o| o == "ro"))
+            })
+            .collect();
+        let mut checked = 0;
+        for (i, (point, read_only)) in mounts.iter().enumerate() {
+            // Not one that a later mount hides, or whose name is escaped.
+            let hidden = mounts[i + 1..]
+                .iter()
+                .any(|(later, _)| Path::new(point).starts_with(later));
+            if hidden || point.contains('\\') {
+                continue;
+            }
+            if let Some(got) = mounted_read_only(Path::new(point)) {
+                assert_eq!(got, *read_only, "{point}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "{table}");
+        assert_eq!(mounted_read_only(Path::new("/proc/no-such-folder")), None);
+    }
+
+    /// The offer carries what the disk is, asked of this computer unless a
+    /// test says otherwise.
+    #[tokio::test]
+    async fn an_offer_says_whether_the_disk_is_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = service(dir.path(), pinned(), NATIVE, Arc::new(Unwired));
+        let here = disk_read_only(mounted_read_only);
+        let got = s.offer("qbittorrent".into()).await.unwrap();
+        assert_eq!(got.disk_read_only, here);
+        for is in [true, false] {
+            let s = Service {
+                mounted: if is { |_| Some(true) } else { |_| Some(false) },
+                ..s.clone_parts()
+            };
+            let got = s.offer("qbittorrent".into()).await.unwrap();
+            assert_eq!(got.disk_read_only, is);
+        }
+    }
+
+    /// A template says how a Lodestar on this computer reaches the
+    /// companion; one in a container is on its network already.
+    #[tokio::test]
+    async fn a_template_fits_where_lodestar_runs() {
+        for in_container in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host {
+                in_container,
+                ..NATIVE
+            };
+            let s = service(dir.path(), pinned(), host, Arc::new(Unwired));
+            let r = serde_json::from_value(serde_json::json!({
+                "kind": "compose", "data_dir": "/srv/lodestar",
+                "config_dir": "/srv/qbittorrent", "downloads": "/srv/downloads"
+            }));
+            let t = s.template("qbittorrent".into(), r.unwrap()).await.unwrap();
+            let text = t.compose.unwrap();
+            assert_eq!(text.contains("network create"), !in_container, "{text}");
         }
     }
 }

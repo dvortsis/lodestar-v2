@@ -2,6 +2,7 @@
 // on a delay.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configure, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { clearIndexCache } from '../../settings/form/schema';
 import { writeProgress } from '../steps';
 import { wizardServer } from '../testing/server';
@@ -202,6 +203,10 @@ describe('Install qBittorrent for me', () => {
 		await open();
 		await fireEvent.click(await askButton());
 		await screen.findByLabelText('Downloads folder');
+		// The notice loads on its own: not said is told only once it could have been.
+		await import('../../settings/companions/service');
+		await vi.dynamicImportSettled();
+		await tick();
 		expect(screen.queryByText(/Lodestar's Linux service/)).toBeNull();
 	});
 

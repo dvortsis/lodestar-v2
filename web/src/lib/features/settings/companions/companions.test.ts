@@ -4,6 +4,7 @@
 // plain words; log text is text; the SOCKS5 and route notes show.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { initLocale } from '$lib/i18n/locale.svelte';
 import CompanionsScreen from './CompanionsScreen.svelte';
 import { interfaceWords, wordsFor } from './logic';
@@ -24,6 +25,12 @@ const until = (check: () => void) => waitFor(check, { timeout: 10_000 });
 
 const SHA = 'a'.repeat(63) + 'b';
 const SERVICE = /Lodestar's Linux service can't save downloads outside its own folder yet/;
+/** The notice loads on its own: that it isn't said can be told only once it could have been. */
+const noticeLoaded = async () => {
+	await import('./service');
+	await vi.dynamicImportSettled();
+	await tick();
+};
 const FULL = { level: 'full', reason: 'landlock' };
 const PARTIAL = { level: 'partial', reason: 'landlock_no_scopes' };
 const NONE = { level: 'none', reason: 'landlock_unavailable' };
@@ -261,6 +268,7 @@ describe('the install confirmation', () => {
 		await screen.findByRole('dialog', {}, { timeout: 10_000 });
 		expect(screen.queryByLabelText('Downloads folder')).toBeNull();
 		// It saves nothing outside its own folder, so a read-only disk isn't mentioned.
+		await noticeLoaded();
 		expect(screen.queryByText(SERVICE)).toBeNull();
 	});
 	it.each([
@@ -287,7 +295,10 @@ describe('the install confirmation', () => {
 			await fireEvent.click(screen.getByRole('button', { name: 'Update' }));
 			const dialog = await screen.findByRole('dialog', {}, { timeout: 10_000 });
 			if (said) await within(dialog).findByText(SERVICE, {}, { timeout: 10_000 });
-			else expect(within(dialog).queryByText(SERVICE)).toBeNull();
+			else {
+				await noticeLoaded();
+				expect(within(dialog).queryByText(SERVICE)).toBeNull();
+			}
 			// It informs only: the folder is asked for and the install can go on.
 			expect(within(dialog).getByLabelText('Downloads folder')).toBeTruthy();
 			const go = within(dialog).getByRole('button', { name: replaces ? 'Update' : 'Install' });
