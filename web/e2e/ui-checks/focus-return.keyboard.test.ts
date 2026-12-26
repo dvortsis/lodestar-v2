@@ -80,6 +80,7 @@ const CASES: Case[] = [
 			on('listCompanions', { companions: [companion] });
 			on('getCompanionInstallOffer', {
 				id: 'qbittorrent',
+				disk_read_only: false,
 				licence: 'GPL-2.0-or-later',
 				name: 'qBittorrent',
 				replaces: '5.0.0',
