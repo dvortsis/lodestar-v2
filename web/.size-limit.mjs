@@ -1725,7 +1725,8 @@ export default [
 	// X-va-small-marks (runner grant, 2026-12-25): 37,660 → 38,166 B, measured 38,154 B: the feed's whole address
 	// with Copy.
 	// X-va-page-frame (runner grant, 2026-12-25): 38,166 → 38,284 B, measured 38,272 B: the way back and the one state row.
-	routeEntry('Alert route (own JS + CSS)', alertView, '38284 B'),
+	// X-va-large-text (2026-12-26): 38,284 → 38,308 B, measured 38,296 B: a list starts over once.
+	routeEntry('Alert route (own JS + CSS)', alertView, '38308 B'),
 	routeEntry(
 		'Settings overview (own JS + CSS)',
 		own('/settings', { onDemand: [...settingsFirstView, ...settingsAbout] }),
@@ -2046,7 +2047,10 @@ export default [
 															? // Room for X-sec-SD-06 beside X-sec-SD-01-b and X-sec-SD-23 (runner §2.26, 2026-12-23):
 																// 45 KB → 45,248 B, measured 45,176 B with all three.
 																// X-va-settings-b (runner §2.26, 2026-12-25): 45,248 → 45,283 B, measured 45,271 B.
-																'45253 B'
+																// X-update-failure-words (runner §2.26, 2026-12-26): 45,105 → 45,582 B, measured 45,570 B (main 45,082 B): why a
+																// rollback didn't happen, in words (en, zh).
+																// X-va-large-text (runner §2.26, 2026-12-26): 45,582 → 45,741 B, measured 45,729 B on the merged tree.
+																'45741 B'
 															: '45 KB'
 		)
 	),

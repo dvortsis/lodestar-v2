@@ -294,6 +294,14 @@ fn start_again(drop_token: bool, purge: Option<&str>) -> std::io::Error {
     failed
 }
 
+/// Prints a line of [`prepare`]'s that the worker goes on after. Nobody may
+/// read stderr any more, and `eprintln!` would panic then.
+#[cfg(unix)]
+fn say(line: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "lodestar worker: {line}");
+}
+
 /// Keeps a write to a closed pipe or connection an error, not the end of
 /// the process. Rust starts a program with SIGPIPE ignored, but
 /// `Command::exec` sets it back to its default first, and leaves it so when
@@ -311,7 +319,7 @@ fn survive_sigpipe() {
             signal(SignalKind::pipe()).map(drop)
         });
     if let Err(e) = made {
-        eprintln!("lodestar worker: can't handle SIGPIPE ({})", e.kind());
+        say(format_args!("can't handle SIGPIPE ({})", e.kind()));
     }
 }
 
@@ -380,10 +388,10 @@ pub fn prepare(args: &WorkerArgs) -> Result<Option<String>, std::process::ExitCo
                 ));
             }
             // It only costs memory.
-            eprintln!(
-                "lodestar worker: couldn't start again with {PURGE_DELAY} ({kind}); it goes on, \
+            say(format_args!(
+                "couldn't start again with {PURGE_DELAY} ({kind}); it goes on, \
                  and keeps freed memory for longer"
-            );
+            ));
         }
     }
     Ok(data)

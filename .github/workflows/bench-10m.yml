@@ -188,7 +188,7 @@ jobs:
           echo "Dataset digest line: $(cat reports/dataset-digest.txt)"
 
       # A worker's resident memory against its 256 MB: the whole process with
-      # a full pool, and its DHT node with full tables, each family in a
+      # a full pool, and its DHT node with full tables, each kind in a
       # process of its own. No dataset.
       - name: worker memory
         if: env.SMOKE_ONLY != 'true'
@@ -198,9 +198,9 @@ jobs:
           # fails fails the step at the end.
           failed=0
           cargo test --release --locked -p lodestar --test worker_rss -- --ignored --nocapture | tee reports/worker-memory.txt || failed=1
-          for family in ipv4 ipv6; do
-            echo "DHT, $family" | tee -a reports/worker-memory.txt
-            MIMALLOC_PURGE_DELAY=10 cargo test --release --locked -p lodestar-dht --features testing-maps --test dht_memory -- --ignored --nocapture "$family" | tee -a reports/worker-memory.txt || failed=1
+          for node in ipv4 ipv6 main_node; do
+            echo "DHT, $node" | tee -a reports/worker-memory.txt
+            MIMALLOC_PURGE_DELAY=10 cargo test --release --locked -p lodestar-dht --features testing-maps --test dht_memory -- --ignored --nocapture "$node" | tee -a reports/worker-memory.txt || failed=1
           done
           exit "$failed"
 
