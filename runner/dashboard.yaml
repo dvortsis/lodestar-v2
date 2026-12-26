@@ -1122,6 +1122,7 @@ placement:
   - X-va-search-bar-open
   - X-va-settings
   - X-va-settings-b
+  - X-about-support
   - X-va-page-frame
   - X-va-page-frame-a
   - X-search-route-room
