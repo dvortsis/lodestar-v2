@@ -7,8 +7,8 @@
 // message catalogue (hard-coded English).
 //
 // Message-level, not a translation: placeholders such as {count} are kept exactly, so the app
-// still formats them. Run only by the nightly and manual job (.github/workflows/e2e.yml) and by
-// `npx playwright test --project=pseudo`; never by a PR run.
+// still formats them. Run only on pull requests and nightly (.github/workflows/e2e.yml), and by
+// `npx playwright test --project=pseudo`.
 //
 //   node scripts/pseudo-locale.mjs run [--port 4174]
 //     Copies web/ to a scratch folder outside the repository, swaps in the pseudo catalogue,
@@ -155,12 +155,22 @@ export const ALLOWED = [
 		why: 'fixture: Discover row titles "Title 1" to "Title 3"',
 		pattern: /^Title \d+$/,
 		when: (ctx) => /^discover-row-[0-9a-f]+-title$/.test(ctx.testid ?? '')
+	},
+	{
+		why: 'Intl joins the list of numbers a stage page lacks ("⟦…⟧, ⟦…⟧, and ⟦…⟧"): only between two messages',
+		pattern: new RegExp(`(?<=${CLOSE}),? and (?=${OPEN})`, 'g'),
+		when: (ctx) => ctx.route === 'insights-stage' && ctx.testid === 'insights-stage-more-na'
+	},
+	{
+		why: 'fixture: the source "Nyaa" in a stage page\'s table, named as its plugin reports itself',
+		pattern: /^Nyaa$/,
+		when: (ctx) => ctx.route === 'insights-stage' && ctx.tag === 'td'
 	}
 ];
 
 /**
  * KNOWN GAPS: hard-coded English the check found that the app still has. Each is a real defect,
- * listed so the nightly run reports new ones; the follow-up slice named in the decisions file
+ * listed so the check reports new ones; the follow-up slice named in the decisions file
  * removes them. Delete an entry when its fix lands (the check then guards it). They go first in
  * the list: a broader allowance would otherwise eat part of their text.
  */

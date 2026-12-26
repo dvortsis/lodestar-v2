@@ -6,7 +6,7 @@
 //   - hard-coded English: a visible text, label, title, placeholder or alt that holds a run of
 //     plain Latin letters. Every letter of every catalogue message is accented, so a plain run did
 //     not come from the catalogue.
-// Runs only in the `pseudo` project, against its own build, nightly and on manual dispatch.
+// Runs only in the `pseudo` project, against its own build: on pull requests, nightly and on manual dispatch.
 // The page is read once settled (support/settle.ts: no busy region or skeleton left), so a level
 // that loads late, such as Insights' Segments, is checked on every run, not only when it happens to
 // arrive first. It's read at rest, too: a row that slides into place sticks out of its panel

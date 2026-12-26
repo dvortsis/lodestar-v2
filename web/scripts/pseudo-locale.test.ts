@@ -160,6 +160,28 @@ describe('plainEnglish', () => {
 		expect(plainEnglish('Updated Nov 14, 2023, 22:13', { tag: 'span' })).toBe(true);
 	});
 
+	it('allows the "and" Intl puts between two messages, only in the stage page\'s list', () => {
+		const list = { route: 'insights-stage', tag: 'p', testid: 'insights-stage-more-na' };
+		const [a, b] = [pseudoText('One'), pseudoText('Two')];
+		const said = (names: string) => `${OPEN}Ñöţ ýéţ: ${names} ŀö${CLOSE}`;
+		expect(plainEnglish(said(`${a} and ${b}`), list)).toBe(false);
+		expect(plainEnglish(said(`${a}, ${a}, and ${b}`), list)).toBe(false);
+		// Another word, a word not between two messages, and the same list anywhere else.
+		expect(plainEnglish(said(`${a} or ${b}`), list)).toBe(true);
+		expect(plainEnglish(said(`${a} and more`), list)).toBe(true);
+		expect(plainEnglish(said(`and ${b}`), list)).toBe(true);
+		expect(plainEnglish(said(`${a} and ${b}`), { ...list, testid: null })).toBe(true);
+		expect(plainEnglish(said(`${a} and ${b}`), { ...list, route: 'insights' })).toBe(true);
+	});
+
+	it('allows the source "Nyaa" as a whole cell of a stage page\'s table', () => {
+		const cell = { route: 'insights-stage', tag: 'td' };
+		expect(plainEnglish('Nyaa', cell)).toBe(false);
+		expect(plainEnglish('Nyaa source', cell)).toBe(true);
+		expect(plainEnglish('Nyaa', { ...cell, tag: 'p' })).toBe(true);
+		expect(plainEnglish('Nyaa', { ...cell, route: 'settings-sources' })).toBe(true);
+	});
+
 	it('catches a plain letter that touches an end mark ("⟦…⟧s")', () => {
 		expect(plainEnglish(`${OPEN}Ĺöŕéɱ${CLOSE}s`)).toBe(true);
 		expect(plainEnglish(`s${OPEN}Ĺöŕéɱ${CLOSE}`)).toBe(true);

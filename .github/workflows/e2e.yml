@@ -2,9 +2,10 @@ name: E2E
 
 # PR run: Riverstone light/dark × 7 breakpoints × 2 densities, the rotating 6 themes, reduced
 # motion and keyboard-only projects (axe everywhere; baselines for key screens), split over three
-# jobs side by side, then Lighthouse CI.
+# jobs side by side; Lighthouse CI and the `pseudo` project (pseudo-locale build: overflow,
+# clipping, hard-coded English) in a fourth.
 # Nightly / manual: the `all-themes` project (axe on every route + key-screen baselines, 48 themes)
-# and the `pseudo` project (pseudo-locale build: overflow, clipping, hard-coded English).
+# and the `pseudo` project again.
 # Marker: on a same-repo PR carrying web/e2e/.update-snapshots, the fixture jobs also run, to
 # regenerate the real-server baselines (web/e2e/README.md "Updating snapshots").
 #
@@ -280,6 +281,26 @@ jobs:
           name: lighthouse-reports
           path: web/.lighthouseci
           retention-days: 14
+      # The pseudo-locale check (X-ui-checks-3) on every pull request that touches the web app, so a
+      # cut-off or hard-coded text shows here, not in the nightly (X-ci-steady). In this job because it
+      # has npm and the browser and isn't the slowest: about a minute, its own build included. The
+      # nightly runs it too (`all-themes`, below). `!cancelled()`: also when Lighthouse failed.
+      - name: Pseudo-locale check
+        if: ${{ !cancelled() }}
+        run: npx playwright test --project=pseudo --reporter=list,html --output=test-results-pseudo
+        env:
+          PLAYWRIGHT_HTML_OPEN: never
+          PLAYWRIGHT_HTML_REPORT: playwright-report-pseudo
+      - name: Upload the pseudo-locale report
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-report-pseudo
+          path: |
+            web/playwright-report-pseudo
+            web/test-results-pseudo
+          if-no-files-found: ignore
+          retention-days: 14
 
   # The one check to require in the ruleset (pull requests only). Always reports. Passes when
   # the comparison jobs passed, or were skipped because no web/E2E input changed. Fails when
@@ -346,8 +367,8 @@ jobs:
           PLAYWRIGHT_HTML_OPEN: never
           PLAYWRIGHT_JSON_OUTPUT_NAME: playwright-json/results.json
       # The pseudo-locale check (X-ui-checks-3): every route built from longer, accented messages,
-      # for overflow, clipped text and hard-coded English. Nightly and manual only, like this whole
-      # job. It builds a scratch copy of web/ OUTSIDE the repository (scripts/pseudo-locale.mjs), so
+      # for overflow, clipped text and hard-coded English. Pull requests run it in `lighthouse`, above.
+      # It builds a scratch copy of web/ OUTSIDE the repository (scripts/pseudo-locale.mjs), so
       # web/build, the Docker image and the release never see it. Its own report and output folders
       # keep the all-themes diffs above intact; `!cancelled()` runs it even when all-themes failed.
       # A failure here fails this job; the run summary below counts it with the all-themes run, so the
