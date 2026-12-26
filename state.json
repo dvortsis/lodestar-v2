@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-26T21:40:40Z",
+  "updated_at": "2026-12-26T21:55:32Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-26T21:40:40Z",
+  "last_heartbeat": "2026-12-26T21:55:32Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11940,16 +11940,16 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-26T21:40:40Z",
+    "updated": "2026-12-26T21:55:32Z",
     "items": [
       {
         "slot": 1,
-        "slice": "",
+        "slice": "X-filter17-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "Released: waits for an answer from the owner",
-        "since": "2026-12-26T09:40:16Z",
-        "status": "idle",
+        "doing": "The owner has answered: FILTER-17's fix, then the review says where a held text came from",
+        "since": "2026-12-26T21:55:32Z",
+        "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAFX6CPmqfDsodJPEh"
       },
@@ -11966,11 +11966,11 @@
       },
       {
         "slot": 3,
-        "slice": "X-vs-bitmagnet-testerbox",
+        "slice": "X-sec-SD-13",
         "role": "build",
         "agent": "claude",
-        "doing": "Waits for testerbox: the comparison with bitmagnet follows the crawls",
-        "since": "2026-12-26T09:40:16Z",
+        "doing": "SD-13's fix (small), until testerbox's result comes; then the comparison with bitmagnet",
+        "since": "2026-12-26T21:55:32Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAAC7unWF5zsptM2Xj"
@@ -11988,46 +11988,46 @@
       },
       {
         "slot": 5,
-        "slice": "M8-DOC-3b-5",
+        "slice": "X-consent-gate-lift-account",
         "role": "build",
         "agent": "claude",
-        "doing": "The guide: the release's version texts, on the candidate",
-        "since": "2026-12-26T09:40:16Z",
+        "doing": "The Legal Notice's version 7, approved by the owner, and Prowlarr or Jackett as a source",
+        "since": "2026-12-26T21:55:32Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAUYRtDGSa1h77KTLN"
       },
       {
         "slot": 6,
-        "slice": "X-prowlarr-login-always",
+        "slice": "X-sec-SD-15",
         "role": "build",
         "agent": "claude",
-        "doing": "Merged. Rests until the companions' versions are checked again at the candidate",
+        "doing": "A rollback puts back the library, not the choices",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
-        "since": "2026-12-26T18:40:21Z"
+        "since": "2026-12-26T21:55:32Z"
       },
       {
         "slot": 7,
-        "slice": "X-row-actions-room",
+        "slice": "X-va-insights-phone-b",
         "role": "build",
         "agent": "claude",
-        "doing": "Merged. Rests until the owner has answered on Insights",
+        "doing": "One row of five tiles at the top of Insights",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
-        "since": "2026-12-26T18:40:21Z",
+        "since": "2026-12-26T21:55:32Z",
         "status": "active"
       },
       {
         "slot": 8,
-        "slice": "M8-DOC-3a-3",
+        "slice": "X-setup-vpn-first",
         "role": "build",
         "agent": "claude",
-        "doing": "Rests: the guide's safety chapter comes just before the cut",
+        "doing": "First setup asks about a VPN before the first crawl",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
-        "since": "2026-12-26T15:40:36Z",
+        "since": "2026-12-26T21:55:32Z",
         "status": "active"
       }
     ]
@@ -12170,7 +12170,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-26T21:40:40Z",
+  "heartbeat": "2026-12-26T21:55:32Z",
   "updated": "2026-12-24T05:39:52Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
@@ -13308,5 +13308,5 @@
     "state": "handed back to the runner at 2026-12-13T04:48:40Z; Duet builds paused on the owner's word (2026-12-13T02:54Z)",
     "at": "2026-12-13T04:32Z"
   },
-  "last_heartbeat_note": "Nothing open for 1.0 but what waits for testerbox or the owner. G-cr-qual-2 runs since 18:09Z; its result comes about 19:30Z on 2026-12-27."
+  "last_heartbeat_note": "The owner answered the open 1.0 decisions on 2026-12-26; six slots build what they released. G-cr-qual-2 runs since 18:09Z; its result comes about 19:30Z on 2026-12-27."
 }
