@@ -7,6 +7,7 @@ import { overviewFixture } from '../src/lib/features/insights/overview/fixtures'
 
 const stats = {
 	data_bytes: 1,
+	dht_enabled: true,
 	disk_free_bytes: null,
 	fetched_per_hour: 0,
 	harvested_per_hour: 0,

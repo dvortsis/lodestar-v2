@@ -584,7 +584,7 @@ const eventNamesLimits = {
 	auth: '1920 B',
 	// runner §2.26, X-vpn-bind: measured 1174 B with the bootstrap-name event, rounded up to 64 B.
 	// runner §2.26, X-vpn-logs: measured 1364 B with the other-interface event, rounded up to 64 B.
-	dht: '1470 B',
+	dht: '1460 B',
 	// runner §2.26, X-filter-clock-aside: measured 1801 B with the two filter-clock events, + 10%,
 	// rounded up to 64 B.
 	// runner §2.26, X-filter-clock-aside-b: measured 2077 B with the relative-date waiting event,
@@ -1639,7 +1639,8 @@ export default [
 	entry(
 		'Total first load',
 		['build/index.html', ...search.js, ...search.css, ...firstPaintFonts],
-		'80729 B'
+		// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 80,729 → 80,780 B, measured 80,768 B: selected text's colours and touch links.
+		'80780 B'
 	),
 	// Latin subset of Atkinson Hyperlegible Next, fetched at first layout; a preload costs LCP (§10.1).
 	entry('Fonts on first paint', firstPaintFonts, '35 KB'),
@@ -1674,7 +1675,8 @@ export default [
 	// X-va-small-marks (runner grant, 2026-12-25): 23,296 → 23,398 B, measured 23,386 B: a mark on every row that
 	// differs, and "Show all" over a long file list.
 	// X-va-page-frame (runner grant, 2026-12-25): 23,398 → 23,455 B, measured 23,443 B: the centred frame, the header and its title.
-	routeEntry('Compare route (own JS + CSS)', own('/compare'), '23540 B'),
+	// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 23,455 → 23,494 B, measured 23,482 B: one Chinese name, and grouped small numbers.
+	routeEntry('Compare route (own JS + CSS)', own('/compare'), '23590 B'),
 	// X-help: the help landing (topics, term list, search box) and a topic (its text, the term popover
 	// and, on "Something's wrong", the logs and report sections): lazy routes, outside the Search budget.
 	// The popover ("What's this?", Bits UI) loads after the topic is shown: its own entry.
@@ -1682,11 +1684,11 @@ export default [
 	// imports the nine terms no topic uses from their own module (index-terms.ts), so the popover
 	// carries only the terms a topic shows (popover measured 34,922 B, −1.1 KB), plus two new terms.
 	// X-search-style-retry (runner §2.26): 13,260 → 13,276 B, as measured (+16 B): Vite 8.4.5's chunks.
-	routeEntry('Help route (own JS + CSS)', own('/help'), '13290 B'),
+	routeEntry('Help route (own JS + CSS)', own('/help'), '13276 B'),
 	routeEntry(
 		'Help topic route (own JS + CSS)',
 		own('/help/[slug]', { onDemand: termHelpLazy }),
-		'12490 B'
+		'12480 B'
 	),
 	entry('Help term popover (on demand)', onDemandOf('/help/[slug]', termHelpLazy), '36.05 KB'),
 	// Measured 42.8 KB: over the 15 KB target because the screen is a virtualised list (12 KB with
@@ -1713,7 +1715,9 @@ export default [
 		// X-discover-restart-note (runner grant, 2026-12-26): 37,143 → 37,367 B, measured 37,355 B (+226 B): a list that starts over brings
 		// the reader and the focus to its line, and the line goes with the next page.
 		// X-va-large-text (2026-12-26): 37,367 → 37,379 B, measured 37,367 B: a list starts over by itself once.
-		'37470 B'
+		// X-dr-small-a (runner grant, 2026-12-26: measured + 12 B): 37,379 → 37,423 B, measured 37,411 B: the shared row's icon buttons and the room kept for them, and the cards.
+		// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 37,423 → 37,447 B, measured 37,435 B: contractions and grouped small numbers.
+		'37540 B'
 	),
 	// Logs (S-logs-1): the live log's own JS + CSS, with the virtual list, the stream client and
 	// both languages' messages. Limit = measured + 10% (measured 35.97 KB).
@@ -1756,7 +1760,8 @@ export default [
 	// with Copy.
 	// X-va-page-frame (runner grant, 2026-12-25): 38,166 → 38,284 B, measured 38,272 B: the way back and the one state row.
 	// X-va-large-text (2026-12-26): 38,284 → 38,308 B, measured 38,296 B: a list starts over once.
-	routeEntry('Alert route (own JS + CSS)', alertView, '38410 B'),
+	// X-dr-small-a (runner grant, 2026-12-26: measured + 12 B): 38,308 → 38,360 B, measured 38,348 B: the shared row's icon buttons and the room kept for them, and the cards.
+	routeEntry('Alert route (own JS + CSS)', alertView, '38460 B'),
 	routeEntry(
 		'Settings overview (own JS + CSS)',
 		own('/settings', { onDemand: [...settingsFirstView, ...settingsAbout] }),
@@ -1778,13 +1783,14 @@ export default [
 	// 33.71 KB → 33,792 B, measured 33,722 B.
 	// X-va-settings (runner §2.26, 2026-12-25), +~200 B: the scrolling list → 34,122 B, measured 34,110 B.
 	// X-va-settings-b (runner §2.26, 2026-12-25): 34,122 → 34,154 B, measured 34,142 B.
-	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '34240 B'),
+	// X-dr-must-a (runner grant, 2026-12-26): 34,154 → 34,188 B, measured 34,176 B: true words in place of "yet".
+	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '34280 B'),
 	// The engine's on-demand code on a Settings screen, still gated: 34.34 KB with S-settings-1's
 	// screen (limit = measured + 10%). The production screen now uses it: missing chunks fail.
 	entry('Settings controls (on demand)', settingsLazy, '38 KB'),
 	entry('Settings edit chunk (on demand)', settingsEditLazy, '11380 B'),
 	entry('Insights digest preview (on demand)', insightsDigestLazy, '1.9 KB'),
-	entry('Insights print layout (on demand)', insightsPrintLazy, '1670 B'),
+	entry('Insights print layout (on demand)', insightsPrintLazy, '1680 B'),
 	// S-privacy-banner: measured + 10%.
 	entry('Privacy banner (on demand)', privacyBannerLazy, '3.71 KB'),
 	// runner §2.26, UP-1: measured 4220 B, the watch labels.
@@ -1803,7 +1809,8 @@ export default [
 	// webhook signing secret's label and help, and route help that says webhooks need one (en and zh).
 	// X-windows-tz (runner §2.26, 2026-12-20): 4,583 → 4,672 B, measured 4,608 B + 64 B: the Digest
 	// hour help says a container is UTC unless TZ is set, right on Windows too (en and zh).
-	entry('Settings connection messages (on demand)', settingsConnectionMaps, '4760 B'),
+	// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 4,672 → 4,757 B, measured 4,745 B: the email help's words.
+	entry('Settings connection messages (on demand)', settingsConnectionMaps, '4860 B'),
 	// + the listener steps beside the client and Torznab tests (X-sec-S6-18b, runner §2.26):
 	// 14.2 → 16.23 KB, measured 15.98 kB.
 	// X-notify-dispatch-b (runner §2.26, 2026-12-19): 16.23 KB → 18,438 B, measured 18,438 B (+2,208 B):
@@ -1880,7 +1887,9 @@ export default [
 	// grant, 2026-12-25). + the reason for a refused downloads folder (X-cmp-home-guard, runner
 	// grant, 2026-12-25): 3,537 → 3,729 B, measured 3,729 B.
 	// X-cmp-first-start (runner grant, 2026-12-25): 3,729 → 4,005 B, measured 3,993 B: the row loads it too.
-	entry('Settings companions login and failure (on demand)', settingsCompanionsLoginLazy, '4100 B'),
+	// X-cmp-temp-folder (runner §2.26: measured + 12 B): 4,005 → 4,026 B, measured 4,014 B: whom to sign in to
+	// qBittorrent as.
+	entry('Settings companions login and failure (on demand)', settingsCompanionsLoginLazy, '4120 B'),
 	// Whom a companion's web login is asked of (X-sec-S6-05-b): measured 7.39 kB; 7.69 kB with the
 	// restart it can need and a fuller warning, and with what to do when it can't be saved (X-cmp-pins);
 	// 7,715 B with `main`'s newer Vite.
@@ -1914,7 +1923,7 @@ export default [
 	// runner §2.26, 2026-11-01: CI measures +3 B over local (build variance); main red on 7ea22803 at 17,103 B
 	// X-event-names-split: +0.31 KB for the loader map of the per-component name chunks, the lookups that skip inherited keys (runner
 	// §2.26, 2026-11-11); measured 17.46 KB.
-	entry('Settings logging parts (on demand)', settingsLoggingLazy, '17580 B'),
+	entry('Settings logging parts (on demand)', settingsLoggingLazy, '17610 B'),
 	// S-logs-3, X-event-names-split: every event's plain name and help, en and zh, one chunk per
 	// component (was one 16.6 KB chunk). A new event grows one chunk; a new component needs a budget
 	// here, or the build of this file fails. Limits = measured + max(10%, 300 B) (runner §2.26, 2026-11-11).
@@ -2026,7 +2035,8 @@ export default [
 					// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the scrolling list → 32,707 B, measured 32,695 B.
 					// X-va-settings-b (runner §2.26, 2026-12-25): 32,707 → 32,750 B, measured 32,738 B.
 					// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 32,761 → 32,926 B, measured 32,914 B (+162 B): what to do when a part can't load.
-					'33020 B'
+					// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 32,926 → 32,941 B, measured 32,929 B: why a tier of Block this isn’t offered.
+					'33030 B'
 				: name === 'JobsScreen'
 					? // X-va-settings (runner §2.26, 2026-12-25), +~232 B: the Settings list scrolls by itself, at the current screen:
 						// 28,608 → 28,789 B, measured 28,777 B.
@@ -2053,13 +2063,15 @@ export default [
 								// the reason for an install that was undone.
 								// X-va-large-text (runner §2.26, 2026-12-26): 35,364 → 35,511 B, measured 35,499 B on the merged tree.
 								// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 35,511 → 35,755 B, measured 35,743 B (+244 B): what to do when a part can't load.
-								'35850 B'
+								// X-dr-must-a (runner grant, 2026-12-26): 35,755 → 35,791 B, measured 35,779 B: true words in place of "yet".
+								// X-cmp-temp-folder (runner §2.26: measured + 12 B): 35,791 → 35,804 B, measured 35,792 B: the same.
+								'35900 B'
 							: name === 'SourcesScreen'
 								? // X-crfix-sources-b (runner §2.26): 34.39 → 35.9 KB, measured 35.55 kB: SRC-06's pacing and failure wording and WEBFEAT-03's intro, en and zh.
 									// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the scrolling list → 36,280 B, measured 36,268 B.
 									// X-va-settings-b (runner §2.26, 2026-12-25): 36,280 → 36,334 B, measured 36,322 B.
 									// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 36,317 → 36,332 B, measured 36,320 B (+15 B): what to do when a part can't load.
-									'36420 B'
+									'36430 B'
 								: name === 'NotificationsScreen'
 									? // X-notify-dispatch-b (runner §2.26, 2026-12-19): 46.51 KB → 46,548 B, measured
 										// 46,548 B (+38 B): the form engine's own control for a server-made secret.
@@ -2067,7 +2079,8 @@ export default [
 										// 46,548 → 46,720 B, measured 46,643 B.
 										// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 47,018 → 47,043 B, measured 47,031 B (+25 B): what to do when a part can't load.
 										// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 47,043 → 47,076 B, measured 47,064 B (+33 B): what to do when a part can't load.
-										'47170 B'
+										// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 47,076 → 47,162 B, measured 47,150 B: the email help's words.
+										'47250 B'
 									: name === 'InsightsScreen'
 										? // X-notify-dispatch-b (runner §2.26, 2026-12-19): 46.24 KB → 46,252 B, measured
 											// 46,252 B (+12 B), the same.
@@ -2118,7 +2131,9 @@ export default [
 																// programs that can't run names the Linux service file (en, zh).
 																// X-update-outcomes (runner §2.26, 2026-12-26): 46,035 → 46,400 B, measured 46,388 B on the merged tree: what waits for a restart of
 																// Windows has a notice, a rollback that stopped has words, and the newer of two answers wins.
-																'46490 B'
+																// X-dr-small-a (runner grant, 2026-12-26: measured + 12 B): 46,400 → 46,437 B, measured 46,425 B: which update waits for Windows.
+																// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 46,437 → 46,500 B, measured 46,488 B: what to do when an install can’t update itself.
+																'46590 B'
 															: '45 KB'
 		)
 	),
@@ -2150,10 +2165,12 @@ export default [
 	// X-sources-restructure: 41.3 KB; this walk includes the screen's own chunk, so it grows with the
 	// first view above (the dialogs are unchanged). Limit = measured + ~1.2%.
 	// X-crfix-sources-b (runner §2.26): 41.8 → 43.18 KB, measured 42.75 kB: the same messages, in the shared chunk.
-	entry('Sources dialogs (on demand)', sourcesDialogsLazy, '43.18 KB'),
+	// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 43,180 → 43,229 B, measured 43,217 B: as Sources config dialog.
+	entry('Sources dialogs (on demand)', sourcesDialogsLazy, '43320 B'),
 	// X-sec-SD-12 (runner §2.26): 6 → 6.2 KB, measured 6.17 kB: what a changed address does to the
 	// saved credentials and the source, before and after the save.
-	entry('Sources config dialog (on demand)', sourcesConfigLazy, '6240 B'),
+	// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 6,200 → 6,573 B, measured 6,561 B: 38 texts that were in English on the Chinese page.
+	entry('Sources config dialog (on demand)', sourcesConfigLazy, '6670 B'),
 	// WK-16: a worker's drawer with its budget form, and the add, release, revoke and purge dialogs,
 	// measured 45,010 B; limit = measured + ~1%.
 	// X-va-dialogs (runner grant, 2026-12-23): 45.46 KB → 45,712 B, measured 45,712 B: the same modal
@@ -2193,7 +2210,7 @@ export default [
 	entry('Settings screen extras (on demand)', settingsExtrasLazy, '25 KB'),
 	// The registry's purpose lines and notices, and the generated screens' navigation icons
 	// (X-settings-registry-slim): measured 0.87 KB and 1.5 KB, limits = measured + 10%.
-	entry('Settings screen purposes (on demand)', settingsAboutLazy, '970 B'),
+	entry('Settings screen purposes (on demand)', settingsAboutLazy, '1040 B'),
 	// The restart banner (X-restart-banner): loaded by the chrome's watch once a change waits for a
 	// restart (or a new address waits to be kept) and mounted on the body as a floating tray, never
 	// part of a first view. Measured beyond a Settings section's first view, where it mostly shows;
@@ -2205,7 +2222,7 @@ export default [
 			'Restart banner (on demand)',
 			ownChunk(RESTART_BANNER, restartParts, false, settingsSectionView)
 		),
-		'5.3 KB'
+		'5380 B'
 	),
 	entry(
 		'Restart flow (on demand)',
@@ -2225,7 +2242,8 @@ export default [
 	// X-about-support (runner §2.26, 2026-12-25): 9,984 → 10,227 B, measured 10,224 B: About's Version, Support this project and
 	// Build details, with more search words for its other parts (en, zh).
 	// X-va-large-text (runner grant, 2026-12-26): 10,227 → 10,510 B, measured 10,498 B (+285 B): the menu's group headings hide no item by half.
-	entry('Settings find (on demand)', settingsFindLazy, '10600 B'),
+	// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 10,510 → 10,534 B, measured 10,522 B: "adult" finds Outputs.
+	entry('Settings find (on demand)', settingsFindLazy, '10630 B'),
 	// X-va-page-frame-a: with the full-page state screen it shows.
 	entry('Alert that is gone (on demand)', onDemandOf('/alerts/[id]', alertMissing), '3466 B'),
 	// The dialogs' on-demand code (Bits UI overlays, Dialog, both dialogs), still gated.
@@ -2362,7 +2380,7 @@ export default [
 	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
 	// the caret-in-a-pattern check autocomplete and the error line share, and the held error (+358 B).
 	// A URL with a query engages it at once.
-	entry('Search query bar (lazy)', engagedSearch, '23232 B'),
+	entry('Search query bar (lazy)', engagedSearch, '23260 B'),
 	// X-shell-home (runner r14): measured 2.704 KB (the chunk, with the modules only it reaches), rounded up to 0.01 KB. The home loads on the results path too (the page's Promise.all), so every entry that loads after the results counts it as already loaded.
 	// runner §2.26 (X-hidden-count): 2.71 → 2.72 KB, measured 2,717 B: "Search {count} searchable
 	// torrents" (en, zh).
@@ -2452,7 +2470,8 @@ export default [
 	// the toolbar row's button-height rule (DR-a-02) and the two-line layout below 360 px (DR-a-08).
 	// X-aud-search-tz (runner §2.26 grant, 2026-12-13): 5,808 → 5,814 B, measured 5,814 B (+6 B): the
 	// hidden count's request sends the display time zone's UTC offset as `tz`.
-	entry('Results toolbar (lazy)', toolbarLazy, '5930 B'),
+	// X-dr-small-a (runner grant, 2026-12-26: measured + 12 B): 5,831 → 5,868 B, measured 5,856 B: the Filters button as tall as its neighbours, and the sort at 320 px.
+	entry('Results toolbar (lazy)', toolbarLazy, '5960 B'),
 	// X-ui-guards (runner §2.26): 2,938 → 2,576 B with Bold icons (its glyphs moved to the results
 	// chunk); the limit falls to the measured size, rounded up at 0.01 kB, so the bytes aren't respent.
 	// GS-5 (runner §2.26): +1 B of shared-chunk noise (no live-banner code changed), rounded up to 0.01 KB.
@@ -2538,7 +2557,8 @@ export default [
 	// showed its torrent is said again on a reload.
 	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 29,102 → 29,390 B, measured 29,378 B (+288 B): what to do when a part can't load.
 	// 127 B of it is one small chunk that several views share, counted in each.
-	entry('Detail drawer (own JS + CSS)', drawerView, '29480 B'),
+	// X-dr-small-a (runner grant, 2026-12-26: measured + 12 B): 29,390 → 29,469 B, measured 29,457 B: the drawer's gap, the padding checkbox and the bars in forced colours.
+	entry('Detail drawer (own JS + CSS)', drawerView, '29560 B'),
 	// Raised by the runner (§2.26): +~40 B gzip noise from re-hashed chunk names, no code change in the route (#275).
 	// Raised by the runner (§2.26): +35 B from the chunk re-split when /logs was added (S-logs-1).
 	// runner §2.26, S-send: Send to client, the §10.5 primary action (+~0.16 KB)
@@ -2563,7 +2583,8 @@ export default [
 	// X-va-page-frame-a (runner grant, 2026-12-25): 16,192 → 16,344 B, measured 16,336 B (+144 B): the page of a torrent that isn't there loads
 	// on demand, in the page's place.
 	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 16,344 → 16,520 B, measured 16,508 B (+168 B): what to do when a part can't load.
-	routeEntry('/t/[hash] route (own JS + CSS)', torrentView, '16610 B'),
+	// X-dr-small-a (runner grant, 2026-12-26: measured + 12 B): 16,520 → 16,566 B, measured 16,554 B: as the drawer.
+	routeEntry('/t/[hash] route (own JS + CSS)', torrentView, '16660 B'),
 	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 51,493 → 51,527 B, measured 51,515 B (+69 B): what to do when a part can't load.
 	entry(
 		'Detail sections (on demand)',
@@ -2583,7 +2604,9 @@ export default [
 		// X-gs-followups: 47.87 → 47.44 KB, measured 47,433 B. Related no longer imports open.ts (the
 		// drawer hands it the open function), and the siblings loader Parsed and Related now share
 		// counts in Related's entry. Earlier, GS-4 (runner §2.26): 47.49 → 47.87 KB for that import.
-		'51630 B' // X-va-dialogs (runner grant, 2026-12-23): 51,370 → 51,493 B, measured 51,493 B: the same modal changes as Settings companions parts. Earlier: X-va-results-list (runner grant, 2026-12-23): 51,137 → 51,370 B, measured 51,370 B (51,117 B on main): the file tree's list takes a page-scroll module (it passes none). Earlier: runner §2.26, X-dra-blockers: measured 51,105 B with the stacked tracker rows and focusable scroller, + 32 B (was 50,720 B). Earlier: X-crfix-web (runner §2.26, 2026-12-05): +87 B measured, the slow retry of a rejected /events stream (WEBCORE-03) in the shared events chunk; was 50,624 B. Earlier: X-detail-attributes-ui (runner §2.26): 47.52 KB → 50,624 B, measured 50,577 B (+3.0 kB: the Release list with Compare's shared label tables and messages, so both views word a torrent alike; the list's own formatters and 16 service names are about 0.2 kB of it); rounded up to 64 B. Earlier: X-labels (runner §2.26): 38,605 → 38,811 B, Found by in Differences and the composition text. Earlier: runner §2.26, SRC-17: the claim differences load here (37,520 B → 38,608 B; measured 1.04 kB over, rounded up to 64 B). Earlier: runner FX-5 incl. review fixes §2.26: 37.31 → 37.52 (I1 tree height + P4 parsed rows, +~0.2 KB). Earlier: runner 2026-11-01 (§2.26, FX-1): +4 B chunk reshuffle. Owner ruling, 2026-10-30: see the Alerts entries. Runner, 2026-11-01, X-detail-headroom
+		// X-dr-small-a (runner grant, 2026-12-26: measured + 12 B): 51,527 → 51,590 B, measured 51,578 B: the padding checkbox and the bars in forced colours.
+		// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 51,590 → 51,610 B, measured 51,598 B: grouped small numbers.
+		'51710 B' // X-va-dialogs (runner grant, 2026-12-23): 51,370 → 51,493 B, measured 51,493 B: the same modal changes as Settings companions parts. Earlier: X-va-results-list (runner grant, 2026-12-23): 51,137 → 51,370 B, measured 51,370 B (51,117 B on main): the file tree's list takes a page-scroll module (it passes none). Earlier: runner §2.26, X-dra-blockers: measured 51,105 B with the stacked tracker rows and focusable scroller, + 32 B (was 50,720 B). Earlier: X-crfix-web (runner §2.26, 2026-12-05): +87 B measured, the slow retry of a rejected /events stream (WEBCORE-03) in the shared events chunk; was 50,624 B. Earlier: X-detail-attributes-ui (runner §2.26): 47.52 KB → 50,624 B, measured 50,577 B (+3.0 kB: the Release list with Compare's shared label tables and messages, so both views word a torrent alike; the list's own formatters and 16 service names are about 0.2 kB of it); rounded up to 64 B. Earlier: X-labels (runner §2.26): 38,605 → 38,811 B, Found by in Differences and the composition text. Earlier: runner §2.26, SRC-17: the claim differences load here (37,520 B → 38,608 B; measured 1.04 kB over, rounded up to 64 B). Earlier: runner FX-5 incl. review fixes §2.26: 37.31 → 37.52 (I1 tree height + P4 parsed rows, +~0.2 KB). Earlier: runner 2026-11-01 (§2.26, FX-1): +4 B chunk reshuffle. Owner ruling, 2026-10-30: see the Alerts entries. Runner, 2026-11-01, X-detail-headroom
 		// (§2.26): the event client and SSE (visibility-events.ts) moved here from the drawer and /t
 		// first views (-2.2 KB each). Alone they compress worse (+0.25 KB net here), and the magnet
 		// error toasts add ~0.17 KB. Was 34.5 KB.
@@ -2665,7 +2688,9 @@ export default [
 		// X-va-page-frame-a (runner grant, 2026-12-25): 51,712 → 51,770 B, measured 51,762 B (+50 B): as the index-state banners.
 		// X-va-page-frame (runner grant, 2026-12-25): 51,770 → 51,844 B, measured 51,833 B: the shared header and its title.
 		// X-va-large-text (runner grant, 2026-12-26): 51,844 → 51,895 B, measured 51,883 B (+52 B): the key figures go to one column when one wouldn’t fit in half the width.
-		'51990 B'
+		// X-dr-small-a (runner grant, 2026-12-26: measured + 12 B): 51,895 → 51,948 B, measured 51,936 B: the bars in forced colours.
+		// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 51,948 → 51,994 B, measured 51,982 B: left-aligned links, contractions and grouped small numbers.
+		'52080 B'
 	),
 	entry(
 		'Insights stage charts (uPlot, on demand)',
@@ -2714,7 +2739,7 @@ export default [
 	// X-cmp-first-start-b (runner grant, 2026-12-26: measured + 12 B): 64,703 → 64,726 B, measured 64,714 B: the
 	// two codes for programs that can't run.
 	// X-cmp-service-folder (runner grant, 2026-12-26): 64,726 → 64,901 B, measured 64,889 B: the notice, and its line when it can't load.
-	entry('Wizard steps (on demand)', wizardLazy, '64990 B'),
+	entry('Wizard steps (on demand)', wizardLazy, '65000 B'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:

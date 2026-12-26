@@ -48,7 +48,7 @@
 	"search_facets_presets": "{facet}预设",
 	"search_facets_at_least": "≥ {count}",
 	"search_facets_backfill_marker": "回填：由首次爬取找到，因此这些日期是 Lodestar 找到它们的时间，而不是发布时间。",
-	"search_facets_unavailable": "暂不可用",
+	"search_facets_unavailable": "目前没有计数",
 	"search_facets_unavailable_index": "索引正在重建；完成后计数会恢复。",
 	"search_facets_error": "无法加载筛选",
 	"search_facets_retry": "重试",

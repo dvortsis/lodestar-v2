@@ -3686,6 +3686,10 @@ export interface components {
             /** @enum {string} */
             op: "sig";
             sig: string;
+        } | {
+            /** @enum {string} */
+            op: "regex";
+            pattern: string;
         };
         /** @enum {string} */
         AstNumField: "size" | "files" | "largest" | "piece" | "year" | "season" | "episode" | "junk" | "seeders" | "leechers" | "trackers" | "dht";
@@ -4474,6 +4478,12 @@ export interface components {
              *     that record can't be read.
              */
             sandbox_confirmed: null | ("full" | "partial" | "none");
+            /**
+             * @description The user name of the web login Lodestar made for it, to open its web
+             *     page with; its password is the credential `webui_password`. Null
+             *     where Lodestar made none.
+             */
+            sign_in_as: string | null;
             /** @description The templates it offers. */
             templates: ("compose" | "unraid")[];
         };
@@ -4965,15 +4975,23 @@ export interface components {
         Connection: {
             /**
              * Format: int64
-             * @description How many are enabled (sources, lists, integrations); null for the
-             *     DHT, and for what this build doesn't have yet.
+             * @description The companions you added yourself, beside the `count` Lodestar
+             *     installed. Null for every other kind.
+             */
+            added: number | null;
+            /**
+             * Format: int64
+             * @description How many: trackers asked, sources running that connect out, lists
+             *     enabled, integrations and channels set up, companions installed,
+             *     workers joined. Null for the DHT and updates, and where it couldn't
+             *     be read.
              */
             count: number | null;
             /**
              * @description Something Lodestar connects to (§10.10.13 "No telemetry, ever").
              * @enum {string}
              */
-            kind: "dht" | "sources" | "blocklist_subscriptions" | "integrations" | "updates" | "companions" | "workers";
+            kind: "dht" | "trackers" | "sources" | "blocklist_subscriptions" | "integrations" | "updates" | "companions" | "workers";
             /**
              * Format: int64
              * @description Unix seconds of the last contact, where it's recorded (a list's
@@ -4983,10 +5001,10 @@ export interface components {
             /** @description The Settings screen that changes it (`/settings/<screen>`). */
             settings: string;
             /**
-             * @description Null for what this build doesn't have yet (updates until the
-             *     update engine, companions and workers until v0.6).
+             * @description Null where it couldn't be read, and for updates where Lodestar
+             *     can't check for them.
              */
-            state: null | ("on" | "paused" | "off");
+            state: null | ("on" | "paused" | "waiting" | "off");
         };
         /** @description Each stage ÷ the one before, 0–1; null when the one before is 0. */
         Conversion: {
@@ -11321,6 +11339,7 @@ export interface components {
          *     (`docs/metrics.md` §7.6).
          * @example {
          *       "data_bytes": 9126805504,
+         *       "dht_enabled": true,
          *       "disk_free_bytes": null,
          *       "fetched_per_hour": 1260,
          *       "harvested_per_hour": 184320,
@@ -11340,6 +11359,11 @@ export interface components {
              * @description Bytes the data directory holds (database, index, state).
              */
             data_bytes: number | null;
+            /**
+             * @description The DHT is on in the settings this process started with. Still true
+             *     while the crawler is paused, waits for the VPN or finds no nodes.
+             */
+            dht_enabled: boolean;
             /**
              * Format: int64
              * @description Bytes free on the data directory's volume; null where it can't be
@@ -11654,6 +11678,7 @@ export interface components {
          *       "channel": "stable",
          *       "connections": [
          *         {
+         *           "added": null,
          *           "count": null,
          *           "kind": "dht",
          *           "last_checked_at": null,

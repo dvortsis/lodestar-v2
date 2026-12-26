@@ -110,6 +110,27 @@ describe('pill progress states', () => {
 		expect(pill(progress({ reasons: ['index_lag'] }), idle).kind).toBe('stalled');
 	});
 
+	it('with the DHT off, nothing arriving is no stall; waiting for the VPN says so', () => {
+		const quiet = { ingestPerHour: 0, fetchedPerHour: 0, uptimeS: DAY };
+		const idle = (over: Partial<CrawlerSnapshot> = {}) =>
+			crawler({ fetch_active: 0, fetch_pending: 0, dht_nodes: null, ...over });
+		expect(pill(progress({ ...quiet, dhtOff: true }), idle()).kind).toBe('idle');
+		// On, but with no report from its node: that is no "off".
+		expect(pill(progress({ ...quiet, dhtOff: false }), idle())).toMatchObject({
+			kind: 'stalled',
+			reason: 'no_progress'
+		});
+		expect(
+			pill(progress({ ...quiet, dhtOff: false }), idle({ paused: true, vpn_down: 'missing' })).kind
+		).toBe('vpn_down');
+		// Off hides nothing the server names.
+		for (const reason of ['cohort_stalled', 'index_lag'])
+			expect(pill(progress({ ...quiet, dhtOff: true, reasons: [reason] }), idle())).toMatchObject({
+				kind: 'stalled',
+				reason
+			});
+	});
+
 	it('a starved idle pipeline that also carries writer_stalled reads as no_progress, not idle', () => {
 		const idle = crawler({ fetch_active: 0, fetch_pending: 0 });
 		const s = pill(
@@ -380,6 +401,17 @@ describe('progress source', () => {
 		const p = await createProgressSource()();
 		expect(overviewCalls()).toBe(0);
 		expect(p).toMatchObject({ fetchedPerHour: 1200, ingestPerHour: null, uptimeS: DAY });
+	});
+
+	it('knows the DHT is off only when /stats says so', async () => {
+		for (const [said, off] of [
+			[false, true],
+			[true, false],
+			[undefined, false]
+		] as const) {
+			route(stats({ dht_enabled: said }), overview());
+			expect((await createProgressSource()())?.dhtOff).toBe(off);
+		}
 	});
 
 	it('passes sampling_blocked through, and leaves it unknown without /stats', async () => {

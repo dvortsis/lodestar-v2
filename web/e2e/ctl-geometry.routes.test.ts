@@ -301,4 +301,41 @@ test.describe('on touch', () => {
 			expect(b.width).toBeGreaterThanOrEqual(44);
 		}
 	});
+
+	test('a short text link starts where the text beside it does', async ({ page, go, mock }) => {
+		await page.setViewportSize({ width: 390, height: 844 });
+		mock.on('listSavedSearches', []);
+		await go('/alerts');
+		const help = page.getByRole('link', { name: 'Help', exact: true });
+		await expect(help).toBeVisible({ timeout: 10_000 });
+		const [target, text] = await help.evaluate((el) => {
+			const range = document.createRange();
+			range.selectNodeContents(el);
+			return [el.getBoundingClientRect(), range.getBoundingClientRect()].map((r) => ({
+				left: r.left,
+				width: r.width
+			}));
+		});
+		expect(target!.width).toBeGreaterThanOrEqual(44);
+		expect(text!.width).toBeLessThan(40);
+		expect(Math.abs(text!.left - target!.left)).toBeLessThan(1);
+	});
+});
+
+test('selected text has the theme’s own pair of colours', async ({ page, go }) => {
+	await go('/dev/ui/controls');
+	const [selected, button] = await page.evaluate(() => {
+		const root = getComputedStyle(document.documentElement);
+		const probe = document.body.appendChild(document.createElement('span'));
+		const resolved = (color: string) => {
+			probe.style.color = color;
+			return getComputedStyle(probe).color;
+		};
+		const s = getComputedStyle(document.body, '::selection');
+		return [
+			[s.color, s.backgroundColor],
+			['--color-primary-content', '--color-primary'].map((t) => resolved(root.getPropertyValue(t)))
+		];
+	});
+	expect(selected).toEqual(button);
 });

@@ -522,6 +522,18 @@ describe('the Updates screen', () => {
 		expect(await screen.findByTestId('updates-notice-held_in_process')).toBeTruthy();
 	});
 
+	it.each([
+		['package_managed', 'Update it with the package manager.'],
+		['image_mode', 'the image does the updating'],
+		['noexec_unknown', 'Update it the way you installed it.']
+	])('says what to do with a new version it cannot install (%s)', async (reason, words) => {
+		status.releases = [release];
+		status.capability = { can_install: false, reason };
+		render(UpdatesScreen);
+		expect((await screen.findByTestId('updates-when')).textContent).toContain(words);
+		expect(screen.queryByTestId('updates-install')).toBeNull();
+	});
+
 	it('disables Install automatically with the reason beside it', async () => {
 		status.capability = { can_install: false, reason: 'noexec' };
 		render(UpdatesScreen);
@@ -1011,8 +1023,9 @@ describe('the Updates screen', () => {
 			const notice = await screen.findByTestId('updates-notice-install_restart');
 			expect(screen.queryByTestId('updates-install')).toBeNull();
 			expect(screen.getByTestId('updates-skip')).toBeTruthy();
+			// A newer version can be on offer by then, so this line doesn't call it "it".
 			expect(screen.getByTestId('updates-when').textContent?.trim()).toBe(
-				'Restart Windows to finish it.'
+				"Restart Windows first, to finish the update that's already installed."
 			);
 			expect(notice.textContent).toBe('Restart Windows to finish it.');
 			expect(screen.queryByTestId('updates-progress')).toBeNull();

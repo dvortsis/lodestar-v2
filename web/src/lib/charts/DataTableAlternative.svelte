@@ -12,14 +12,23 @@
 		rows: Record<string, string>[];
 		/** Visible (the "View as table" state) or only exposed to assistive tech. */
 		visible?: boolean;
+		/** The heading above says the caption: only a screen reader gets it here. */
+		untitled?: boolean;
 		testid?: string;
 	}
-	let { caption, columns, rows, visible = false, testid = 'data-table' }: Props = $props();
+	let {
+		caption,
+		columns,
+		rows,
+		visible = false,
+		untitled = false,
+		testid = 'data-table'
+	}: Props = $props();
 </script>
 
 <div class={visible ? 'overflow-x-auto' : 'sr-only'} data-testid={testid}>
 	<table class="w-full text-left text-small">
-		<caption class="py-2 text-left text-muted-text">{caption}</caption>
+		<caption class={untitled ? 'sr-only' : 'py-2 text-left text-muted-text'}>{caption}</caption>
 		<thead>
 			<tr>
 				{#each columns as c (c.key)}

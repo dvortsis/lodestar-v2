@@ -12863,6 +12863,25 @@
                 "type": "string"
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "`/…/` or `name:/…/`: names the pattern matches anywhere, ignoring\ncase unless it holds `(?-i)`.",
+            "required": [
+              "pattern",
+              "op"
+            ],
+            "properties": {
+              "op": {
+                "type": "string",
+                "enum": [
+                  "regex"
+                ]
+              },
+              "pattern": {
+                "type": "string"
+              }
+            }
           }
         ],
         "description": "A parsed query (§8), tagged by `op`."
@@ -14760,6 +14779,7 @@
           "runs",
           "sandbox",
           "sandbox_confirmed",
+          "sign_in_as",
           "held",
           "templates"
         ],
@@ -14935,6 +14955,13 @@
               }
             ],
             "description": "The sandbox level its install was confirmed at, or the lower one\nyou last accepted (X-companion-sandbox-start). Null when Lodestar\ndidn't install it, before its first start records one, or when\nthat record can't be read."
+          },
+          "sign_in_as": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The user name of the web login Lodestar made for it, to open its web\npage with; its password is the credential `webui_password`. Null\nwhere Lodestar made none."
           },
           "templates": {
             "type": "array",
@@ -15831,6 +15858,7 @@
       "Connection": {
         "type": "object",
         "required": [
+          "added",
           "count",
           "kind",
           "last_checked_at",
@@ -15838,13 +15866,22 @@
           "state"
         ],
         "properties": {
+          "added": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The companions you added yourself, beside the `count` Lodestar\ninstalled. Null for every other kind.",
+            "minimum": 0
+          },
           "count": {
             "type": [
               "integer",
               "null"
             ],
             "format": "int64",
-            "description": "How many are enabled (sources, lists, integrations); null for the\nDHT, and for what this build doesn't have yet.",
+            "description": "How many: trackers asked, sources running that connect out, lists\nenabled, integrations and channels set up, companions installed,\nworkers joined. Null for the DHT and updates, and where it couldn't\nbe read.",
             "minimum": 0
           },
           "kind": {
@@ -15852,6 +15889,7 @@
             "description": "Something Lodestar connects to (§10.10.13 \"No telemetry, ever\").",
             "enum": [
               "dht",
+              "trackers",
               "sources",
               "blocklist_subscriptions",
               "integrations",
@@ -15883,11 +15921,12 @@
                 "enum": [
                   "on",
                   "paused",
+                  "waiting",
                   "off"
                 ]
               }
             ],
-            "description": "Null for what this build doesn't have yet (updates until the\nupdate engine, companions and workers until v0.6)."
+            "description": "Null where it couldn't be read, and for updates where Lodestar\ncan't check for them."
           }
         }
       },
@@ -27648,6 +27687,7 @@
         "description": "`GET /stats`: what the global bar and status pill show\n(`docs/metrics.md` §7.6).",
         "required": [
           "data_bytes",
+          "dht_enabled",
           "disk_free_bytes",
           "fetched_per_hour",
           "harvested_per_hour",
@@ -27669,6 +27709,10 @@
             "format": "int64",
             "description": "Bytes the data directory holds (database, index, state).",
             "minimum": 0
+          },
+          "dht_enabled": {
+            "type": "boolean",
+            "description": "The DHT is on in the settings this process started with. Still true\nwhile the crawler is paused, waits for the VPN or finds no nodes."
           },
           "disk_free_bytes": {
             "type": [
@@ -27755,6 +27799,7 @@
         },
         "example": {
           "data_bytes": 9126805504,
+          "dht_enabled": true,
           "disk_free_bytes": null,
           "fetched_per_hour": 1260.0,
           "harvested_per_hour": 184320.0,
@@ -28412,6 +28457,7 @@
           "channel": "stable",
           "connections": [
             {
+              "added": null,
               "count": null,
               "kind": "dht",
               "last_checked_at": null,

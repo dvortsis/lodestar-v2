@@ -51,7 +51,7 @@ test('General export failures stay on the screen and can retry without exposing 
 	await go('/settings/general');
 	await page.getByRole('button', { name: 'Download saved settings' }).click();
 	await expect(
-		page.getByText('Could not download settings. Try again when Lodestar is available.')
+		page.getByText("Couldn't download settings. Try again when Lodestar is available.")
 	).toBeVisible();
 	await expect(page.getByText('private upstream error')).toHaveCount(0);
 	await expect(page).toHaveURL(/\/settings\/general/);
@@ -134,7 +134,7 @@ test('desktop navigation, field labels and unknown destinations', async ({ page,
 	await page.getByRole('option', { name: /^Network & VPN/ }).click();
 	await expect(page).toHaveURL(/\/settings\/network$/);
 	await expect(page.getByLabel('Web address', { exact: true })).not.toBeEditable();
-	await expect(page.getByText(/Network settings are read-only/)).toBeVisible();
+	await expect(page.getByText(/Network settings can only be read here/)).toBeVisible();
 	expect(mock.calls('patchSettingsBatch')).toHaveLength(0);
 	await go('/settings/does-not-exist');
 	await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible();

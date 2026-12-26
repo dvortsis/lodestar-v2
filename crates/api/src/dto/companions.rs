@@ -230,6 +230,11 @@ pub struct Companion {
     /// that record can't be read.
     #[schema(required = true, inline)]
     pub sandbox_confirmed: Option<SandboxLevel>,
+    /// The user name of the web login Lodestar made for it, to open its web
+    /// page with; its password is the credential `webui_password`. Null
+    /// where Lodestar made none.
+    #[schema(required = true)]
+    pub sign_in_as: Option<String>,
     /// Why Lodestar holds it stopped, as a stable code; null when it
     /// doesn't. `sandbox_level_dropped`: the sandbox on this computer is
     /// below `sandbox_confirmed` (or that record can't be read), so it

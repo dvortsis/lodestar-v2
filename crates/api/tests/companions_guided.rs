@@ -138,6 +138,7 @@ impl CompanionsGuidedApi for Fake {
                 licence: "GPL-2.0-or-later".into(),
                 failure: None,
                 login: None,
+                sign_in_as: None,
                 name: "qBittorrent".into(),
                 opt_in: false,
                 refusal: None,

@@ -1,0 +1,132 @@
+name: Companions, for real
+
+# X-cmp-real-smoke (docs/decisions/2026-12-25-X-cmp-real-smoke.md): installs
+# the real, pinned qBittorrent and Prowlarr through Lodestar's API, under the
+# shipped systemd unit, and looks at them from outside
+# (tools/companions-smoke/README.md). Not part of `ci-ok`.
+#
+# This log is public. It names the checks only when all of them held;
+# otherwise the report is encrypted to fuzz/findings.pem. Don't add a step
+# that prints the service's journal or a companion's answers.
+#
+# Nothing crawls: the DHT is off and the crawler paused, firewall rules set
+# before the first start let the service out over HTTPS only, qBittorrent has
+# no torrent and Prowlarr no indexer. The smoke checks each of these.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - ".github/workflows/companions-real-smoke.yml"
+      - "tools/companions-smoke/**"
+      - "crates/companions/data/catalogue.json"
+      - "packaging/systemd/lodestar.service"
+      - "packaging/windows/main.wxs"
+      # Read by the smoke: the certificate and the Legal Notice's version.
+      - "fuzz/findings.pem"
+      - "crates/api/src/legal.rs"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_RELEASE_DEBUG: "false"
+
+jobs:
+  installed:
+    name: real companions under the systemd unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: the smoke's own tests
+        run: python3 -I -m unittest discover -s tools/companions-smoke -p 'test_*.py' -v
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build the web UI
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # As a release is built, but for this machine's own target.
+      - name: Build Lodestar
+        run: cargo build --locked --release -p lodestar --bin lodestar --no-default-features --features web
+      - name: smoke
+        timeout-minutes: 45
+        run: |
+          # `exec`: a cancelled job's signal reaches the smoke, which still prints its report.
+          exec sudo env GITHUB_ACTIONS=true GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" \
+            python3 -I tools/companions-smoke/smoke.py --lodestar target/release/lodestar
+
+  # Prowlarr under the MSI's service (tools/companions-smoke/windows.py).
+  windows:
+    name: real companions under the Windows service
+    runs-on: windows-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build the web UI
+        working-directory: web
+        shell: bash
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: "1.100.1"
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: companions-real-smoke
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # As release.yml's package-windows builds them.
+      - name: Install cargo-wix
+        shell: pwsh
+        run: |
+          if ((cargo wix --version 2>$null) -match '0\.3\.9') {
+            Write-Output 'cargo-wix 0.3.9 from the cache'
+          } else {
+            cargo install --locked --force cargo-wix --version 0.3.9
+            if ($LASTEXITCODE -ne 0) { throw 'installing cargo-wix failed' }
+          }
+      - name: Build Lodestar
+        run: cargo build --locked --release -p lodestar --bin lodestar --no-default-features --features web --target x86_64-pc-windows-msvc
+      - name: WiX Toolset 3 is installed
+        shell: pwsh
+        run: |
+          $wix = Get-ChildItem 'C:\Program Files (x86)\WiX Toolset v3*\bin' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $wix) { throw 'WiX Toolset 3 is not on this runner image' }
+          $wix.FullName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: MSI
+        shell: pwsh
+        run: packaging/windows/build-msi.ps1 -Version 1.0.0 -OutDir dist
+      - name: smoke
+        timeout-minutes: 60
+        shell: pwsh
+        run: |
+          python -I tools/companions-smoke/windows.py --msi dist/lodestar-1.0.0-x86_64.msi
+          exit $LASTEXITCODE

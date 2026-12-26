@@ -96,6 +96,17 @@
 		align-items: center;
 		justify-content: center;
 	}
+	/* A short text link ("Help") starts where the text around it does. */
+	.target:is(.link, .underline) {
+		justify-content: flex-start;
+	}
+}
+
+/* Selected text (runner, 2026-12-26): the browser's own colours don't follow the theme, and on some
+   dark themes it reads under 4.5:1. The pair is the filled button's, gated in every theme. */
+::selection {
+	color: var(--color-primary-content);
+	background: var(--color-primary);
 }
 
 /* A state illustration built before the appearance answer (no cache on a first visit) is hidden once

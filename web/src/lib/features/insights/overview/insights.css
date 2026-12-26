@@ -108,6 +108,10 @@
 	color: var(--color-primary);
 	text-underline-offset: calc(var(--spacing) * 0.5);
 }
+/* A short word in a 44 px target starts where the text around it does. */
+.ins-link.target {
+	justify-content: flex-start;
+}
 .ins-link:focus-visible,
 .ins-stage:focus-visible,
 .ins-heading:focus-visible {

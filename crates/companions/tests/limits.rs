@@ -77,8 +77,33 @@ fn fake_companion() {
                 let got = openat2(CWD, ".", OFlags::PATH, Mode::empty(), ResolveFlags::empty());
                 let _ = writeln!(out, "OPENAT2 {:?}", got.err());
             }
+            for (k, folder) in std::env::vars_os() {
+                if let Some(name) = k.to_str().and_then(|k| k.strip_prefix("FAKE_FOLDER_")) {
+                    let wrote = std::fs::write(Path::new(&folder).join("f"), b"x").is_ok();
+                    let _ = writeln!(out, "WRITE_{name} {}", if wrote { "ok" } else { "denied" });
+                }
+            }
             let wrote = std::fs::write("probe.txt", b"x").is_ok();
             let _ = writeln!(out, "WRITE_HOME {}", if wrote { "ok" } else { "denied" });
+        }
+        // Saves a file as .NET does its login keys: written in the system's
+        // folder for temporary files, then moved to a folder of its own.
+        #[cfg(unix)]
+        "temp" => {
+            let saved = || -> std::io::Result<Vec<u8>> {
+                let made = std::env::temp_dir().join("tmpA1.tmp");
+                std::fs::write(&made, b"key")?;
+                std::fs::create_dir_all("asp")?;
+                std::fs::rename(&made, "asp/key.xml")?;
+                std::fs::read("asp/key.xml")
+            };
+            let said = |ok: bool| if ok { "ok" } else { "denied" };
+            let kept = saved().is_ok_and(|b| b == b"key");
+            let _ = writeln!(out, "TEMP_KEPT {}", said(kept));
+            let shared = format!("/tmp/lodestar-test-{}", std::process::id());
+            let got = std::fs::write(&shared, b"x").is_ok();
+            let _ = std::fs::remove_file(&shared);
+            let _ = writeln!(out, "SHARED_TMP {}", said(got));
         }
         _ => std::process::exit(64),
     }
@@ -669,6 +694,26 @@ mod linux {
         sup.shutdown().await;
     }
 
+    /// A companion's temporary files have a folder of their own in its
+    /// sandbox, and can be moved from there to the rest of its home. The
+    /// system's shared one stays out of reach.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_made_in_the_temp_folder_can_be_kept() {
+        let s = setup("qbittorrent");
+        let sb = sandbox(Limits::default());
+        let enforced = landlock_enforced(&s, &sb);
+        let (sup, ring) = run_one(&s, &sb, "temp").await;
+        let shared = wait_lines(&ring, "SHARED_TMP", 1).await;
+        let saved = wait_lines(&ring, "TEMP_KEPT", 1).await;
+        assert_eq!(saved, ["TEMP_KEPT ok"]);
+        if enforced {
+            assert_eq!(shared, ["SHARED_TMP denied"]);
+        }
+        let home = s.data.join("companions/qbittorrent/home");
+        assert_eq!(std::fs::read_dir(home.join("temp")).unwrap().count(), 0);
+        sup.shutdown().await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn landlock_keeps_the_companion_out_of_lodestars_data() {
         let s = setup("qbittorrent");
@@ -701,6 +746,51 @@ mod linux {
             }
         }
         sup.shutdown().await;
+    }
+
+    /// Each start's sandbox has the one downloads folder that start names:
+    /// after a change, in either direction, never the other one as well.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_start_has_the_one_downloads_folder_it_names() {
+        let s = setup("qbittorrent");
+        let sb = sandbox(Limits::default());
+        let folders = ["OWN", "NEW"].map(|n| s.data.parent().unwrap().join(n));
+        for f in &folders {
+            std::fs::create_dir_all(f).unwrap();
+        }
+        let enforced = landlock_enforced(&s, &sb);
+        for (at, other) in [(0, 1), (1, 0), (0, 1)] {
+            let mut sup = Supervisor::new(s.data.clone(), sb.hook(), fast())
+                .await
+                .unwrap();
+            let [own, new] = folders.clone().map(PathBuf::into_os_string);
+            let (mode, data) = (OsString::from("probe"), s.data.clone().into_os_string());
+            let env = [
+                ("FAKE_MODE", &mode),
+                ("FAKE_DATA", &data),
+                ("FAKE_FOLDER_OWN", &own),
+                ("FAKE_FOLDER_NEW", &new),
+            ];
+            let raw = spec(&s.data, "qbittorrent", s.exe.clone(), &env);
+            let confinement = Confinement {
+                install: s.install.clone(),
+                downloads: Some(folders[at].clone()),
+            };
+            let (wrapped, _) = sb.prepare(raw, &confinement).unwrap();
+            sup.add(companion(wrapped)).unwrap();
+            let ring = sup.logs(&id("qbittorrent")).unwrap();
+            wait_lines(&ring, "WRITE_HOME", 1).await;
+            let all = ring.lines();
+            let said = |i: usize, how: &str| {
+                let line = format!("WRITE_{} {how}", ["OWN", "NEW"][i]);
+                assert!(all.contains(&line), "{line:?}: {all:?}");
+            };
+            said(at, "ok");
+            if enforced {
+                said(other, "denied");
+            }
+            sup.shutdown().await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

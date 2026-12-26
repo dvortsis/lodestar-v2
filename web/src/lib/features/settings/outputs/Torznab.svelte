@@ -16,6 +16,7 @@
 	import { statusIcons } from '$lib/ui/status';
 	import { copyText } from '$lib/util/clipboard';
 	import { ask } from '../form/dialogs';
+	import AdultSwitch from './AdultSwitch.svelte';
 	import Result from './Status.svelte';
 	import { nameError, suggestName, torznabKeys, torznabUrl, wider, type Key } from './logic';
 	import type { components } from '$lib/api/schema';
@@ -329,4 +330,12 @@
 			>{m.settings_outputs_keys_security_link()}</a
 		>
 	</p>
+	<AdultSwitch
+		field="torznab_adult"
+		testid="outputs-torznab-adult"
+		heading={m.settings_outputs_torznab_adult_heading()}
+		help={m.settings_outputs_torznab_adult_help()}
+		title={m.settings_outputs_torznab_adult_title()}
+		body={m.settings_outputs_torznab_adult_body()}
+	/>
 </div>

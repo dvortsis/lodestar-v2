@@ -18,6 +18,7 @@
 
 	let { form, signal, ondiscard }: Props = $props();
 
+	// Where the restart tray would meet the bar, RestartBanner pins it to the window, under the tray.
 	// The bar never covers the focused field (§10.10.5): a field focused behind it scrolls clear,
 	// with the ramp's 4 (16 px at the default root size) of air.
 	let el = $state<HTMLElement>();
@@ -48,7 +49,7 @@
 </script>
 
 <div
-	class="ls-bar sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 border-t border-base-300 bg-base-100 py-2"
+	class="ls-bar sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 border-t border-base-300 bg-base-100 px-3 py-2"
 	data-testid="save-bar"
 	bind:this={el}
 >

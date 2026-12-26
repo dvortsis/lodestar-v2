@@ -1,24 +1,29 @@
 <script lang="ts">
-	// The 18+ confirmation for adult torrents in exports (§20.9): the same question "Show adult
-	// content" asks (B17), worded for exports. Focus starts on Cancel (§10.10.7).
+	// The 18+ confirmation for adult torrents in an output (§20.9): the same question "Show adult
+	// content" asks (B17), worded for that output. Focus starts on Cancel (§10.10.7).
 	import { m } from '$lib/paraglide/messages.js';
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Dialog from '$lib/ui/overlays/Dialog.svelte';
 
-	let { open = $bindable(false), onanswer }: { open?: boolean; onanswer: (ok: boolean) => void } =
-		$props();
+	interface Props {
+		open?: boolean;
+		title: string;
+		body: string;
+		onanswer: (ok: boolean) => void;
+	}
+	let { open = $bindable(false), title, body, onanswer }: Props = $props();
 	let cancelEl = $state<HTMLElement | null>(null);
 </script>
 
 <Dialog
 	bind:open
-	title={m.settings_outputs_adult_title()}
+	{title}
 	closeLabel={m.settings_outputs_dialog_close()}
 	onOpenChange={(next) => !next && onanswer(false)}
 	initialFocus={() => cancelEl?.querySelector('button')}
 >
 	<div class="flex flex-col gap-3" data-testid="outputs-adult-confirm">
-		<p>{m.settings_outputs_adult_body()}</p>
+		<p>{body}</p>
 		<p class="font-medium">{m.settings_outputs_adult_age()}</p>
 	</div>
 	{#snippet footer()}
