@@ -57,6 +57,7 @@ journalctl -u lodestar | grep "setup token"
   unit on such a system, Lodestar refuses to install a companion or an
   update: install this one, then run `sudo systemctl daemon-reload` and
   `sudo systemctl restart lodestar`. systemd before 248 doesn't know the two
-  settings: it logs a warning and ignores them. `test_unit.py` pins the lines.
+  settings: it logs a warning and ignores them. `test_unit.py` pins the lines, and
+  `starts.sh` tries them on the systemd it runs on.
 - **Check the unit:** `systemd-analyze verify lodestar.service` (the binary
   path must exist for the check to pass).

@@ -122,6 +122,10 @@ class ShippedUnit(unittest.TestCase):
     def test_programs_run_only_where_companions_and_updates_are(self):
         unit = UNIT.read_text(encoding="utf-8")
         state = ["/var/lib/" + d for d in values(unit, "StateDirectory")]
+        self.assertFalse(
+            [d for d in values(unit, "StateDirectory") if "/" in d],
+            "a nested name stops the service on systemd 245 and 249 (238/STATE_DIRECTORY)",
+        )
         self.assertEqual(state, ["/var/lib/lodestar", "/var/lib/lodestar-witness"])
         self.assertEqual(values(unit, "NoExecPaths"), state)
         run = ["/var/lib/lodestar/companions", "/var/lib/lodestar/bin"]

@@ -3,7 +3,7 @@
 Newer systemd versions don't let a service run programs from its data folder. The service file now allows that for companions and Lodestar's own updates only. Decided by the runner (2026-12-26). No release has a build of a companion yet.
 
 - **Programs run from two folders of the state directory, and from nowhere else in it:** `companions` and `bin`. The rest of the data folder and the restart record's folder lose that right on every systemd that knows the setting (248 and later).
-- **The two folders are made by a step ahead of the start,** `ExecStartPre=`, because systemd gives the right only to folders that exist by then. The step runs as the service's own user, and a failure in it doesn't stop the service. The runner's first form nested them in `StateDirectory=`. With `DynamicUser=`, systemd 245 and 249 then refuse to start the service, so that form isn't used.
+- **The two folders are made by a step ahead of the start,** `ExecStartPre=`, because systemd gives the right only to folders that exist by then. The step runs as the service's own user, and a failure in it doesn't stop the service: installs are then refused, as below. The runner's first form nested them in `StateDirectory=`. With `DynamicUser=`, systemd 245 and 249 then refuse to start the service, so that form isn't used.
 - **systemd before 248** logs that it doesn't know the two settings and starts the service as before.
 - **Not narrower than `companions`.** An app's own data is in there too, but the paths differ for each app, so the unit would need a line for each. The app's sandbox already lets it run programs only from its install folder.
 - **An install or update of a companion is refused ahead of the download where programs can't run from the folder,** on every Linux install (`start_noexec`), and also when that can't be read (`start_noexec_unknown`). It's the check in-app updates have, now shared.
@@ -17,4 +17,13 @@ Newer systemd versions don't let a service run programs from its data folder. Th
 - `crates/companions/tests/manager.rs`: `nothing_is_downloaded_where_programs_cant_run`.
 - `crates/companions/tests/limits.rs`: `a_launcher_that_cant_launch_fails_the_start` has a case for each reason.
 - `web/src/lib/features/settings/companions/companions.test.ts` and `web/src/lib/features/wizard/companion/install.test.ts`: the words for both codes.
-- Run by hand with systemd 245, 249, 252, 255 and 259, each in a container: a fresh install, one from before with and without the folders, two starts, and going back to the older service file. With 259 also an update's first run and `rollback --update`.
+- `packaging/systemd/starts.sh` starts the unit with a small program in Lodestar's place: a new install, a second start, a data folder without the two folders, and one of them that can't be made. A workflow of its own runs it on `ubuntu-22.04` and `ubuntu-latest` when the unit changes. It builds nothing, so it takes seconds.
+- Run by hand, each version in a container, also going back to the older service file. With 259 also an update's first run and `rollback --update`.
+
+| systemd | Listed in `StateDirectory=` | As shipped: data folder, record folder | As shipped: `companions`, `bin` |
+|---|---|---|---|
+| 245 (Ubuntu 20.04) | doesn't start | as before, with a warning | run |
+| 249 (Ubuntu 22.04) | doesn't start | refused | run |
+| 252 (AlmaLinux 9) | starts | refused | run |
+| 255 (Ubuntu 24.04) | starts | refused | run |
+| 259 (Ubuntu 26.04) | starts | refused | run |
