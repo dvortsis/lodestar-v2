@@ -705,6 +705,7 @@ placement:
   - X-release-level
   - X-vs-bitmagnet-testerbox
   - X-update-notice-guide
+  - X-update-failure-words
   - X-requeue-size-v10
   - X-release-publish-needs
   - X-release-publish-job
@@ -728,6 +729,7 @@ placement:
   - X-flake-insights-table-toggle
   - X-flake-axe-fade
   - X-flake-drawer-slide
+  - X-flake-dht-memory
   - X-bench-open-vocab
   - X-ci-ok-allowlist
   - X-ci-e2e-shards
@@ -1125,6 +1127,7 @@ placement:
   - X-va-wizard-stepper
   - X-va-small-marks
   - X-va-search-bar-open
+  - X-safari-press
   - X-va-settings
   - X-va-settings-b
   - X-about-support
@@ -1189,6 +1192,7 @@ placement:
   - X-upd-notice-owners
   - X-upd-notice-owners-guide
   - X-guide-polish
+  - X-guide-backup-twice
   - X-stream-client-key
   - X-sec-S5-03-10
   - X-sec-S5-02-04
