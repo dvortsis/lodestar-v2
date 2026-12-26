@@ -569,7 +569,8 @@ const eventNamesLimits = {
 	// runner §2.26, X-gluetun-restart-recover: measured 6460 B with the two network-watch events, + 10%.
 	// runner §2.26, X-nightly-off-v1: measured 7.14 kB (size:ci) with the update-channel-moved event.
 	// runner §2.26, X-sec-SD-12: measured 7.28 kB with the rollback's credentials event.
-	system: '7300 B',
+	// X-update-outcomes (runner's under-100 B rule, 2026-12-26): 7,300 → 7,355 B, measured 7,343 B: `update.rollback_failed`.
+	system: '7355 B',
 	// runner §2.26, X-sec-SD-01: measured 1715 B with the old-page sign-in event, rounded up to 64 B.
 	// runner §2.26, X-sec-SD-22: measured 1812 B with the full-list event, rounded up to 64 B.
 	auth: '1856 B',
@@ -2097,7 +2098,9 @@ export default [
 																// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 45,741 → 45,966 B, measured 45,954 B (+225 B): what to do when a part can't load.
 																// X-cmp-first-start-b (runner §2.26, 2026-12-26): 45,966 → 46,035 B, measured 46,023 B: the reason for
 																// programs that can't run names the Linux service file (en, zh).
-																'46035 B'
+																// X-update-outcomes (runner §2.26, 2026-12-26): 46,035 → 46,400 B, measured 46,388 B on the merged tree: what waits for a restart of
+																// Windows has a notice, a rollback that stopped has words, and the newer of two answers wins.
+																'46400 B'
 															: '45 KB'
 		)
 	),

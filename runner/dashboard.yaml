@@ -710,6 +710,7 @@ placement:
   - X-vs-bitmagnet-inputs
   - X-update-notice-guide
   - X-update-failure-words
+  - X-update-outcomes
   - X-pill-focus
   - X-dr-small-b
   - X-requeue-size-v10
