@@ -21,7 +21,7 @@ const START = {
 const ANSWERED = { ...START, interfaces: [], waiting: false };
 const waits = crawlerEvent({
 	paused: true,
-	waiting: true,
+	waiting: 'answer',
 	dht_nodes: 0,
 	fetch_active: 0,
 	fetch_pending: 0,

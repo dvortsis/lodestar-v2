@@ -70,6 +70,7 @@ use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
+use crate::dto::events::CrawlWait;
 use crate::error::{ApiError, ApiResult, internal};
 use limit::Buckets;
 use proxy::Proxy;
@@ -600,6 +601,18 @@ impl Auth {
     /// it starts at the next start ([`Auth::answer_first_crawl`]).
     pub fn crawl_waits_for_restart(&self) -> bool {
         !*self.may_crawl.borrow() && !self.needs_setup() && !self.crawl_question_open()
+    }
+
+    /// What a first crawl that hasn't started waits for, as the event
+    /// stream says it.
+    pub fn crawl_wait(&self) -> Option<CrawlWait> {
+        if self.crawl_question_open() {
+            Some(CrawlWait::Answer)
+        } else if self.crawl_waits_for_restart() {
+            Some(CrawlWait::Restart)
+        } else {
+            None
+        }
     }
 
     /// Saves the answer to the first crawl's question, then lets the
@@ -1646,9 +1659,11 @@ mod tests {
         let may_crawl = auth.watch_may_crawl();
         assert!(!*may_crawl.borrow() && auth.crawl_question_open());
         assert!(!auth.crawl_waits_for_restart());
+        assert_eq!(auth.crawl_wait(), Some(CrawlWait::Answer));
 
         assert!(auth.answer_first_crawl(false, true).unwrap());
         assert!(*may_crawl.borrow() && !auth.crawl_question_open());
+        assert_eq!(auth.crawl_wait(), None);
         assert!(may_crawl.has_changed().unwrap(), "watchers are woken");
         // Asked once: another answer changes nothing.
         assert!(!auth.answer_first_crawl(true, true).unwrap());
@@ -1694,6 +1709,7 @@ mod tests {
         assert!(auth.answer_first_crawl(true, false).unwrap());
         assert!(!*auth.watch_may_crawl().borrow());
         assert!(!auth.crawl_question_open() && auth.crawl_waits_for_restart());
+        assert_eq!(auth.crawl_wait(), Some(CrawlWait::Restart));
         assert_eq!(on_disk(&path)["first_crawl"], "vpn");
         let auth = Auth::load(&path, false).unwrap();
         assert!(*auth.watch_may_crawl().borrow() && !auth.crawl_waits_for_restart());

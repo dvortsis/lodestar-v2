@@ -5203,11 +5203,10 @@ export interface components {
              */
             vpn_down?: null | ("missing" | "down" | "no_address" | "bind_failed" | "unsupported" | "weak_host_send" | "forwarding" | "host_model_unreadable");
             /**
-             * @description The first crawl waits for its question's answer, or for the restart
-             *     that applies it (`GET /crawler/start`), so nothing crawls (`paused`
-             *     is then true too); absent otherwise.
+             * @description What the first crawl waits for (`GET /crawler/start`), so nothing
+             *     crawls (`paused` is then true too); absent otherwise.
              */
-            waiting?: boolean;
+            waiting?: null | ("answer" | "restart");
         };
         /**
          * @description X-vpn-bind: the network interface the crawl is limited to

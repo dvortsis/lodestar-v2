@@ -101,6 +101,16 @@ pub struct TorrentsEvent {
     pub max_id: Option<i64>,
 }
 
+/// What a first crawl that hasn't started waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum CrawlWait {
+    /// The answer to "Do you use a VPN?".
+    Answer,
+    /// The restart that applies the answer.
+    Restart,
+}
+
 /// `event: crawler`: the same counters as the status page and
 /// `/metrics`, sent every 5 s while anyone subscribes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
@@ -146,11 +156,11 @@ pub struct CrawlerEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(inline)]
     pub vpn_down: Option<VpnDown>,
-    /// The first crawl waits for its question's answer, or for the restart
-    /// that applies it (`GET /crawler/start`), so nothing crawls (`paused`
-    /// is then true too); absent otherwise.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub waiting: bool,
+    /// What the first crawl waits for (`GET /crawler/start`), so nothing
+    /// crawls (`paused` is then true too); absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(inline)]
+    pub waiting: Option<CrawlWait>,
 }
 
 /// Why the crawl's VPN interface can't be used, as `GET /crawler`'s

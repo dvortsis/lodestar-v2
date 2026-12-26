@@ -16151,8 +16151,20 @@
             "description": "X-vpn-bind: why the crawl's VPN interface is down, while it holds\nthe crawl (`paused` is then true too, whatever the user chose);\nabsent or null while it's up or no interface is set. The status\npill's \"VPN down\". Never the interface's name."
           },
           "waiting": {
-            "type": "boolean",
-            "description": "The first crawl waits for its question's answer, or for the restart\nthat applies it (`GET /crawler/start`), so nothing crawls (`paused`\nis then true too); absent otherwise."
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "description": "What a first crawl that hasn't started waits for.",
+                "enum": [
+                  "answer",
+                  "restart"
+                ]
+              }
+            ],
+            "description": "What the first crawl waits for (`GET /crawler/start`), so nothing\ncrawls (`paused` is then true too); absent otherwise."
           }
         },
         "example": {

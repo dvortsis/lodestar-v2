@@ -95,13 +95,19 @@ describe('pillState', () => {
 	});
 
 	it('says it waits for the person while the first crawl does, not "paused" or "stalled"', () => {
-		const waits = crawler({ paused: true, waiting: true, stored: 0, dht_nodes: 0 });
-		const at = (over: object) =>
-			pillState({ stream: 'live', crawler: waits, rebuild: null, ...over }).kind;
+		const at = (waiting: 'answer' | 'restart', over: object) =>
+			pillState({
+				stream: 'live',
+				crawler: crawler({ paused: true, waiting, stored: 0, dht_nodes: 0 }),
+				rebuild: null,
+				...over
+			}).kind;
 		for (const kind of ['starting', 'warming', 'settled'] as const)
-			expect(at({ progress: { kind } })).toBe('waiting');
-		// Answered, and the restart that applies it is due.
-		expect(at({ restartNeeded: true })).toBe('restart');
+			for (const restartNeeded of [false, true]) {
+				const over = { progress: { kind }, restartNeeded };
+				expect(at('answer', over)).toBe('waiting');
+				expect(at('restart', over)).toBe('restart');
+			}
 	});
 
 	it('shows the rebuild while it runs, the failure once, and ignores a finished one', () => {

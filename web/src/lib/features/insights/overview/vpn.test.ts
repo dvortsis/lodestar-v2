@@ -73,7 +73,7 @@ describe('crawlerChanged', () => {
 	});
 
 	it('refetches when the first crawl waits or starts, not on every waiting frame', () => {
-		const waits = { paused: true, vpn_down: null, waiting: true };
+		const waits = { paused: true, vpn_down: null, waiting: 'answer' as const };
 		expect(crawlerChanged(status(), waits)).toBe(true);
 		expect(crawlerChanged(status({ state: 'waiting' }), waits)).toBe(false);
 		expect(crawlerChanged(status({ state: 'waiting' }), frame(false))).toBe(true);
