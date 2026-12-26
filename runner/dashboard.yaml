@@ -703,6 +703,7 @@ placement:
   - X-release-verify
   - X-release-sheet
   - X-release-level
+  - X-vs-bitmagnet-testerbox
   - X-update-notice-guide
   - X-requeue-size-v10
   - X-release-publish-needs
