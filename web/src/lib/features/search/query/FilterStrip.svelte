@@ -79,7 +79,9 @@
 	class="flex w-full flex-wrap items-center gap-2"
 >
 	{#each clauses as clause (keyOf(clause))}
+		<!-- A long pattern or name wraps, and leaves the button its size. -->
 		<Chip
+			class="*:data-chip-remove:shrink-0"
 			removeLabel={m.search_filters_remove({ label: clause.label.text })}
 			fallbackFocus={() => el}
 			onremove={() => void run(() => onremove(clause))}

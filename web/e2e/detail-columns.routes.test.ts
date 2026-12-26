@@ -174,6 +174,18 @@ test('the drawer stays one column', async ({ page, go, mock }) => {
 	expect(gap.x).toBe(0);
 	expect(gap.y).toBeGreaterThanOrEqual(24);
 	expect(Math.round(gap.next)).toBe(24);
+	// The raw name starts clear of the buttons, and the checkbox is on its field's line.
+	const at = await drawer.evaluate((d) => {
+		const of = (s: string) => d.querySelector(s)!.getBoundingClientRect();
+		const middle = (r: DOMRect) => r.y + r.height / 2;
+		const row = of('[data-testid="detail-file-tree"] input[type="checkbox"]');
+		return {
+			name: of('[data-testid="detail-view"]').y - of('[data-testid="detail-actions"]').bottom,
+			check: middle(row) - middle(of('[data-testid="detail-file-tree-filter"]'))
+		};
+	});
+	expect(at.name).toBe(16);
+	expect(Math.abs(at.check)).toBeLessThan(1);
 });
 
 test('with text at 200%, no label runs into its value at 320 px', async ({ page, go, mock }) => {

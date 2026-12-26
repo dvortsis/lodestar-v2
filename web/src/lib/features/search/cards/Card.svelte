@@ -143,10 +143,12 @@
 		<span class="cd-fact">
 			<span class="sr-only">{m.discovered()}: </span>
 			<span data-testid="{id}-discovered"><RelativeTime seconds={hit.discovered_at} /></span>
-			{#if hit.flags.includes('backfill')}
-				<span data-testid="{id}-backfill"><History aria-hidden="true" />{m.backfill()}</span>
-			{/if}
 		</span>
+		{#if hit.flags.includes('backfill')}
+			<span class="cd-fact" data-testid="{id}-backfill"
+				><History aria-hidden="true" />{m.backfill()}</span
+			>
+		{/if}
 	</div>
 	{#if actions}<div class="cd-actions rr-actions">{@render actions(hit)}</div>{/if}
 </div>

@@ -1011,8 +1011,9 @@ describe('the Updates screen', () => {
 			const notice = await screen.findByTestId('updates-notice-install_restart');
 			expect(screen.queryByTestId('updates-install')).toBeNull();
 			expect(screen.getByTestId('updates-skip')).toBeTruthy();
+			// A newer version can be on offer by then, so this line doesn't call it "it".
 			expect(screen.getByTestId('updates-when').textContent?.trim()).toBe(
-				'Restart Windows to finish it.'
+				"Restart Windows first, to finish the update that's already installed."
 			);
 			expect(notice.textContent).toBe('Restart Windows to finish it.');
 			expect(screen.queryByTestId('updates-progress')).toBeNull();

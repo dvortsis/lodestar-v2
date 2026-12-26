@@ -58,6 +58,7 @@
 	"search_filters_ago": "{span}前",
 	"search_filters_time": "{key}时间在 UTC {from} 至 {to} 之间",
 	"search_filters_path": "文件路径",
+	"search_filters_pattern": "模式",
 	"search_filters_ext": "扩展名",
 	"search_filters_yes": "是",
 	"search_filters_no": "否",

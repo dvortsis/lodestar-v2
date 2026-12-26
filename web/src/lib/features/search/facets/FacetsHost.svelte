@@ -202,7 +202,7 @@
 		</aside>
 	{:else}
 		<div data-testid="facet-host">
-			<Button onclick={() => void openSheet()} data-testid="facet-open">
+			<Button dense onclick={() => void openSheet()} data-testid="facet-open">
 				<Sliders class="size-(--icon-size-row)" aria-hidden="true" />
 				{count
 					? m.search_facets_button({ count: formatCount(count, locale) })
