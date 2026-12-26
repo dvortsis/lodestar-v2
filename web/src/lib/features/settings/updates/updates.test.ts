@@ -904,8 +904,7 @@ describe('the Updates screen', () => {
 			['snapshot_missing', 'The snapshot of your data', '数据快照'],
 			['io', "couldn't read or write its update files", '无法读写'],
 			['request_stale', "a reason this version of Lodestar doesn't describe", '未说明的原因'],
-			['helper_unanswered', 'never answered', '没有回应'],
-			['a_newer_code', "a reason this version of Lodestar doesn't describe", '未说明的原因']
+			['helper_unanswered', 'never answered', '没有回应']
 		])(
 			'an accepted rollback that ends as %s says it did not happen, and why',
 			async (code, en, zh) => {
@@ -930,17 +929,41 @@ describe('the Updates screen', () => {
 			}
 		);
 
-		it('a failed install names the newer version and stays an install', async () => {
+		const words = () => screen.getByTestId('updates-error').textContent ?? '';
+
+		it('a failed install stays one, also once that version runs', async () => {
 			offer();
 			render(UpdatesScreen);
 			await screen.findByTestId('updates-rollback');
-			failed('helper_unavailable', '0.6.0');
-			await until(() =>
-				expect(screen.getByTestId('updates-error').textContent).toBe(
-					"The install failed. Windows couldn't start the task Lodestar update helper. Restart Windows, then try again. The running version carries on."
-				)
-			);
+			status.notices = ['install_failed'];
+			failed('io', '0.6.0');
+			await until(() => expect(words()).toMatch(/^The install failed\. /));
+			// The refresh the event asked for has landed: the notice below came with it.
+			await until(() => expect(screen.getByTestId('updates-notice-install_failed')).toBeTruthy());
+			// It's tried again and works: the banner still speaks of the first try.
+			status.notices = [];
+			status.running.version = '0.6.0';
+			events.on.mock.calls.findLast((c) => c[0] === 'updates')![1]({
+				state: 'done',
+				version: '0.6.0',
+				bytes_done: null,
+				bytes_total: null,
+				error: null
+			});
+			await until(() => expect(screen.getByTestId('updates-state').textContent).toContain('0.6.0'));
+			expect(words()).toMatch(/^The install failed\. /);
 		});
+
+		it.each(['not_candidate', 'unknown_version', 'version_skipped'])(
+			'an install of the running version refused as %s is no rollback',
+			async (code) => {
+				offer();
+				render(UpdatesScreen);
+				await screen.findByTestId('updates-rollback');
+				failed(code);
+				await until(() => expect(words()).toMatch(/^The install failed\. /));
+			}
+		);
 
 		it('the password dialog says what happens and the call carries the password', async () => {
 			offer();

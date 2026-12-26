@@ -248,20 +248,18 @@
 				})
 			: kind === 'rollback_unavailable'
 				? m.settings_updates_error_rollback_unavailable({ reason: rollbackWhy() })
-				: kind === 'install_failed'
-					? // Only a rollback that didn't happen names the version that's running (the server's
-						// `handed_unanswered`): an install names the newer one.
-						status && store.failedVersion === status.running.version
-						? m.settings_updates_error_rollback_refused({
-								version: status.running.version,
-								reason: rollbackWhy()
-							})
-						: m.settings_updates_error_install_failed({
+				: kind === 'rollback_refused'
+					? m.settings_updates_error_rollback_refused({
+							version: store.failedVersion ?? '',
+							reason: rollbackWhy()
+						})
+					: kind === 'install_failed'
+						? m.settings_updates_error_install_failed({
 								reason:
 									(store.reason && failedWords[store.reason]?.()) ||
 									m.settings_updates_failed_other()
 							})
-					: errors[kind]?.();
+						: errors[kind]?.();
 
 	/** Install now: a release with manual steps asks first; only a confirm sends `confirm_manual`. */
 	async function install(r: { version: string; manual_steps: boolean }) {

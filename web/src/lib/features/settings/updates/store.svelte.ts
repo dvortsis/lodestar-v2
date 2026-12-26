@@ -27,6 +27,7 @@ export type Failure =
 	| 'locked'
 	| 'stale'
 	| 'busy'
+	| 'rollback_refused'
 	| 'install'
 	| 'install_unknown_version'
 	| 'install_version_skipped'
@@ -53,6 +54,19 @@ const SECTION = { path: { section: 'updates' } };
 const passwordRefusal = (e: unknown): e is ApiError =>
 	e instanceof ApiError &&
 	(e.status === 401 || e.code === 'confirm_required' || e.code === 'rate_limited');
+
+/** Why the Windows update helper didn't roll back (`handed_unanswered`). An install of the running
+ * version, which a queue can still hold on Linux, fails with other codes. */
+const ROLLBACK_CODES = [
+	'busy',
+	'no_previous_version',
+	'snapshot_missing',
+	'io',
+	'request_stale',
+	'request_version',
+	'refused',
+	'helper_unanswered'
+];
 
 export class UpdatesStore {
 	status = $state<Status>();
@@ -91,8 +105,13 @@ export class UpdatesStore {
 				this.stepVersion = this.step ? e.version : null;
 				this.progress = { done: e.bytes_done, total: e.bytes_total };
 				if (e.state === 'failed') {
-					// An install that was accepted and then failed: its stable code, never a URL.
-					this.error = 'install_failed';
+					// An install that was accepted and then failed: its stable code, never a URL. Or a
+					// rollback on Windows that didn't happen: it names the version that runs. Decided now,
+					// as that version can change under a banner that stays.
+					this.error =
+						ROLLBACK_CODES.includes(e.error ?? '') && e.version === this.status?.running.version
+							? 'rollback_refused'
+							: 'install_failed';
 					this.reason = e.error ?? '';
 					this.failedVersion = e.version;
 				}
