@@ -9610,6 +9610,70 @@
         ]
       }
     },
+    "/torrents/{hash}/opened": {
+      "post": {
+        "tags": [
+          "torrents"
+        ],
+        "summary": "Says that somebody opened a torrent",
+        "description": "The detail drawer and the torrent's page send it once when they open. If\nit's an import that isn't verified yet, Lodestar asks the network for its\nmetadata next. Loading the details doesn't say so: the app also does that\nfor a result the pointer rests on.",
+        "operationId": "openTorrent",
+        "parameters": [
+          {
+            "name": "hash",
+            "in": "path",
+            "description": "A 40-character hex info hash.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Always, whatever the torrent: one that's unknown, hidden or withheld answers the same and is left alone. It promises nothing."
+          },
+          "400": {
+            "description": "`bad_hash`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`login_required`: a session, never an API key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: not JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/torrents/{hash}/siblings": {
       "get": {
         "tags": [
