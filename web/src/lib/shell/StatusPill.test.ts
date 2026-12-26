@@ -99,4 +99,18 @@ describe('StatusPill', () => {
 		const css = readFileSync(resolve(process.cwd(), 'src/app.css'), 'utf8');
 		expect(css).toMatch(/\.pw\s*\{\s*@variant large\s*\{\s*min-width: 200px;/);
 	});
+
+	it.each([
+		['crawling', 'stalled'],
+		['stalled', 'crawling'],
+		['crawling', 'restart'],
+		['vpn_down', 'idle']
+	] as const)('keeps the keyboard focus from %s to %s', async (from, to) => {
+		const { rerender } = pill({ kind: from, ...none });
+		const link = screen.getByTestId('status-pill');
+		link.focus();
+		await rerender({ state: { kind: to, ...none } });
+		expect(link.dataset.state).toBe(to);
+		expect(document.activeElement).toBe(link);
+	});
 });

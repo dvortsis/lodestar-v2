@@ -707,6 +707,7 @@ placement:
   - X-vs-bitmagnet-inputs
   - X-update-notice-guide
   - X-update-failure-words
+  - X-pill-focus
   - X-requeue-size-v10
   - X-release-publish-needs
   - X-release-publish-job
