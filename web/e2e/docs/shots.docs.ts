@@ -21,8 +21,8 @@ import {
 	SettingsBackend,
 	type MockLike
 } from '../../src/lib/features/settings/form/testing/e2e-backend';
-import { list as workerList, worker } from '../../src/lib/features/workers/fixtures';
-import { detail } from '../detail.fixtures';
+import { joinCommands, list as workerList, worker } from '../../src/lib/features/workers/fixtures';
+import { detail, siblings } from '../detail.fixtures';
 import { body, expect, hits, server } from '../search-results.fixtures';
 import { crawlerEvent, engage, liveEvents } from '../support/events-server';
 import { NOTICE_VERSION } from '../support/notice';
@@ -171,6 +171,12 @@ function serveSearch(mock: Parameters<typeof server>[0]) {
 		})),
 		{ path: `${folder}/Extras/Soundtrack.flac`, size: Math.round(first!.size * 0.04), attrs: [] }
 	];
+	// What Lodestar read from the name, which gives no year.
+	const related = siblings(first!.hash);
+	mock.on('getTorrentSiblings', {
+		...related,
+		identity: { ...related.identity, title_words: ['lantern', 'keeper'], years: [] }
+	});
 	mock.on('getTorrent', {
 		...detail(),
 		...Object.fromEntries(
@@ -214,6 +220,18 @@ async function live(
 /** What Search's own line says is searchable (the fixtures' index state). */
 const GROWING = 84_210;
 
+/** Search with its status. The line above the rows is in before the clock moves: the rows wait for it
+ *  only a second, and then go on without it. */
+const openSearch = (page: Page, go: (path: string) => Promise<void>) =>
+	live(
+		page,
+		async () => {
+			await go('/search?q=lantern+res%3A1080p');
+			await expect(page.getByText(/Index still growing/)).toBeVisible({ timeout: 15_000 });
+		},
+		GROWING
+	);
+
 const ready = async (page: Page) => {
 	await page.evaluate(() => document.fonts.ready);
 };
@@ -230,8 +248,7 @@ for (const mode of ['light', 'dark'] as const) {
 			// The filter rail is as tall as the window: tall enough here to show it whole.
 			await page.setViewportSize({ width: 1366, height: 1200 });
 			serveSearch(mock);
-			await live(page, () => go('/search?q=lantern+res%3A1080p'), GROWING);
-			await expect(page.getByText(/Index still growing/)).toBeVisible({ timeout: 15_000 });
+			await openSearch(page, go);
 			await expect(page.getByTestId('facet-rail')).toBeVisible();
 			await expect(page.getByTestId('facet-size-histogram')).toBeVisible();
 			await ready(page);
@@ -241,8 +258,7 @@ for (const mode of ['light', 'dark'] as const) {
 		test(`detail-${mode}`, async ({ page, go, mock }) => {
 			await page.setViewportSize({ width: 1366, height: 1200 });
 			serveSearch(mock);
-			await live(page, () => go('/search?q=lantern+res%3A1080p'), GROWING);
-			await expect(page.getByText(/Index still growing/)).toBeVisible({ timeout: 15_000 });
+			await openSearch(page, go);
 			await page.getByTestId('result-' + 'a'.repeat(39) + '1').click();
 			await expect(page.getByTestId('drawer')).toBeVisible();
 			await ready(page);
@@ -482,6 +498,7 @@ test.describe('workers', () => {
 				body: workerList([
 					worker(1, {
 						...done(25, at),
+						rss_mb: 140,
 						name: 'garage',
 						last_seen_at: NOW - 3,
 						external_ips: ['198.51.100.24'],
@@ -516,7 +533,6 @@ test.describe('workers', () => {
 				stored_per_hour: 4200
 			}
 		});
-		// The commands copy the strings in crates/api/src/workers.rs (`join_commands`); keep them in step.
 		on('createWorkerToken', () => ({
 			status: 201,
 			body: {
@@ -524,18 +540,11 @@ test.describe('workers', () => {
 				name: 'cabin-2',
 				expires_at: NOW + 900,
 				token: 'lsj1-EXAMPLE-not-a-real-token',
-				commands: {
-					cli: "printf '%s\\n' 'lsj1-EXAMPLE-not-a-real-token' | lodestar worker --join 'https://192.168.1.10:8091' --token-file -",
-					cli_read:
-						"( read -rs -p 'Join token: ' LODESTAR_JOIN_TOKEN && echo && printf '%s\\n' \"$LODESTAR_JOIN_TOKEN\" | lodestar worker --join 'https://192.168.1.10:8091' --token-file - )",
-					compose: 'services:\n  lodestar-cabin-2:\n    command: worker',
-					docker_run:
-						"docker run -d --name lodestar-cabin-2 --restart unless-stopped -p 6882:6881/udp -e LODESTAR_JOIN='https://192.168.1.10:8091' -e LODESTAR_TOKEN='lsj1-EXAMPLE-not-a-real-token' -v lodestar-cabin-2:/data ghcr.io/dvortsis/lodestar-v2:latest worker",
-					unraid:
-						'In the Lodestar Worker template, set Join address to https://192.168.1.10:8091 and Join token to the token above. After it joins, clear the Join token field.',
-					windows:
-						'In the Lodestar installer, choose "Join an existing Lodestar", then enter https://192.168.1.10:8091 and paste the token above.'
-				}
+				commands: joinCommands(
+					'https://192.168.1.10:8091',
+					'lsj1-EXAMPLE-not-a-real-token',
+					'cabin-2'
+				)
 			}
 		}));
 	});

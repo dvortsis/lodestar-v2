@@ -32,11 +32,6 @@ import { RIVERSTONE, rotationSeed, sampleThemes } from './e2e/support/themes';
 // @playwright/test pins (cloud sessions ship a different one). Unset = unchanged behaviour.
 const chromiumPath = process.env.PW_CHROMIUM_PATH;
 
-// Port for the preview server; set PW_PORT so parallel worktrees don't share one.
-const port = Number(process.env.PW_PORT || 4173);
-if (!Number.isInteger(port) || port < 1 || port > 65535)
-	throw new Error('PW_PORT must be a port number');
-
 const allThemes = !!process.env.E2E_ALL_THEMES || process.argv.join(' ').includes('all-themes');
 const fixture =
 	!!process.env.E2E_FIXTURE ||
@@ -45,6 +40,14 @@ const fixture =
 		.split(/[ =]/)
 		.some((a) => a === 'fixture' || a === 'fixture-writes');
 const docs = !!process.env.E2E_DOCS || process.argv.join(' ').split(/[ =]/).includes('docs');
+// Workers load this file with their own argv; the environment is inherited, so say it there.
+if (docs) process.env.E2E_DOCS = '1';
+// Port for the preview server; set PW_PORT so parallel worktrees don't share one.
+// The docs captures use Lodestar's own port: Settings → Outputs shows the address it was opened at,
+// and a reader copies what a picture shows.
+const port = Number(process.env.PW_PORT || (docs ? 8090 : 4173));
+if (!Number.isInteger(port) || port < 1 || port > 65535)
+	throw new Error('PW_PORT must be a port number');
 // The pseudo-locale project serves its own build (a scratch copy of web/ built from pseudo
 // messages) on its own port, and only when asked for, so a normal run never builds it.
 // Only `--project=pseudo` / `--project pseudo` selects it (not any argument that says "pseudo").

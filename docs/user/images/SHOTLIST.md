@@ -25,7 +25,7 @@ The setup illustration uses labels from `web/src/lib/features/auth/messages/en.j
 | 5.2 | Torrent detail drawer for the first result | Mock fixtures | Present (`detail-light.png`, `detail-dark.png`, from `npm run docs:shots`). The torrents are made up |
 | 5.3 | Discover and Insights | Mock fixtures | Present (`discover-{light,dark}.png`, `insights-{light,dark}.png`, from `npm run docs:shots`) |
 | 5.3 | Status pill in the stalled state | Release UI | Pending release capture; the normal state is in Figures 5.1 to 5.3 |
-| 7.2 | Settings → Outputs with the Torznab address and a key named Prowlarr | Mock fixtures | Present (`outputs-light.png`, `outputs-dark.png`, from `npm run docs:shots`); newer than v0.5.1. The address shows the test server's origin |
+| 7.2 | Settings → Outputs with the Torznab address and a key named Prowlarr | Mock fixtures | Present (`outputs-light.png`, `outputs-dark.png`, from `npm run docs:shots`); newer than v0.5.1. The address shows the capture server's origin, on Lodestar's own port |
 | 7.3 | Prowlarr's Generic Torznab form with URL, API Path `/api` and API Key | Owner | Pending capture from Prowlarr, with the key hidden and the version in the caption |
 | 7.8 | bitmagnet export section of Settings → Outputs | Mock fixtures | Present (`outputs-export-light.png`, `outputs-export-dark.png`); newer than v0.5.1 |
 | 7.8 | bitmagnet export showing Done | Fixture capture | Pending; needs an export-job fixture in `web/e2e/docs/shots.docs.ts` (newer than v0.5.1) |
