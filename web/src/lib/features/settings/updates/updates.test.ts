@@ -77,7 +77,9 @@ vi.mock('../security/confirm', async (original) => {
 });
 const PW = 'correct horse battery';
 const events = vi.hoisted(() => ({
-	on: vi.fn<(t: string, h: (e: unknown) => void) => () => void>(() => () => {})
+	on: vi.fn<(t: string, h: (e: unknown) => void, on?: { onResync: () => void }) => () => void>(
+		() => () => {}
+	)
 }));
 vi.mock('$lib/state/events.svelte', () => ({ events }));
 vi.setConfig({ testTimeout: 30_000 });
@@ -960,7 +962,7 @@ describe('the Updates screen', () => {
 			await until(() => expect(words()).toMatch(/^The rollback didn't happen/));
 			// The stream was lost over the restart: only the status says so.
 			status.running.version = '0.5.0';
-			events.on.mock.calls.findLast((c) => c[0] === 'updates')![2].onResync();
+			events.on.mock.calls.findLast((c) => c[0] === 'updates')![2]!.onResync();
 			await until(() => expect(screen.queryByTestId('updates-error')).toBeNull());
 		});
 
