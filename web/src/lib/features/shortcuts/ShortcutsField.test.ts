@@ -92,6 +92,48 @@ describe('ShortcutsField', () => {
 		expect(onchange).not.toHaveBeenCalled();
 	});
 
+	it('a finger that scrolls does not cancel; a finished tap does', async () => {
+		setup();
+		const button = change('Next result');
+		await fireEvent.click(button);
+		const touch = (type: string) =>
+			fireEvent(document.body, new PointerEvent(type, { bubbles: true, pointerType: 'touch' }));
+		await touch('pointerdown');
+		expect(button.getAttribute('aria-pressed')).toBe('true');
+		await touch('pointercancel'); // the browser took the finger over, to scroll
+		expect(button.getAttribute('aria-pressed')).toBe('true');
+		await touch('pointerdown');
+		await touch('pointerup');
+		expect(button.getAttribute('aria-pressed')).toBe('false');
+	});
+
+	it('a refusal goes with the click that follows, or at once with the right button', async () => {
+		setup();
+		const message = 'Use a key without Ctrl, Alt or Win';
+		const refuse = async () => {
+			await fireEvent.click(change('Next result'));
+			await press('k', { ctrlKey: true });
+			expect(screen.getByText(message)).toBeTruthy();
+		};
+		await refuse();
+		await fireEvent.pointerDown(document.body, { button: 0 });
+		expect(screen.getByText(message)).toBeTruthy();
+		await fireEvent.click(document.body);
+		expect(screen.queryByText(message)).toBeNull();
+		await refuse();
+		await fireEvent.pointerDown(document.body, { button: 2 });
+		expect(screen.queryByText(message)).toBeNull();
+	});
+
+	it('Reset ends a capture, also when it is pressed by a click alone (a screen reader)', async () => {
+		setup({ 'results.next': 'n' });
+		const button = change('Next result');
+		await fireEvent.click(button);
+		expect(button.getAttribute('aria-pressed')).toBe('true');
+		await fireEvent.click(screen.getByRole('button', { name: /^Reset .*Next result/ }));
+		expect(button.getAttribute('aria-pressed')).toBe('false');
+	});
+
 	it('does not let the key reach the registry', async () => {
 		const run = vi.fn();
 		const off = keys.register({ id: 'test.n', title: 'N', keys: ['n'], run });
