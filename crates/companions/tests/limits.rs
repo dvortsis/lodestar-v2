@@ -755,6 +755,37 @@ mod linux {
         sup.shutdown().await;
     }
 
+    /// The same in its sandbox: its end isn't taken for the launcher's.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_program_that_ends_at_once_was_started_in_its_sandbox() {
+        let s = setup("qbittorrent");
+        let sb = sandbox(Limits::default());
+        let copied = std::process::Command::new("cp")
+            .arg("-L")
+            .arg("/bin/false")
+            .arg(&s.exe)
+            .status();
+        assert!(copied.unwrap().success());
+        for round in 0..100 {
+            let raw = spec(&s.data, "qbittorrent", s.exe.clone(), &[]);
+            let confinement = Confinement {
+                install: s.install.clone(),
+                downloads: None,
+            };
+            let (wrapped, _) = sb.prepare(raw, &confinement).unwrap();
+            let hook = sb.hook();
+            let started = tokio::task::spawn_blocking(move || {
+                lodestar_companions::supervise::process::spawn(&wrapped, hook.as_ref())
+            });
+            let mut started = started
+                .await
+                .unwrap()
+                .unwrap_or_else(|e| panic!("round {round}: {e}"));
+            let exit = started.child.wait().await.unwrap();
+            assert_eq!(exit.code(), Some(1), "round {round}");
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_launcher_that_cant_launch_fails_the_start() {
         // A damaged plan, and a target that became a link out of

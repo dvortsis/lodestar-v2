@@ -403,8 +403,7 @@ impl Outcome {
     pub(crate) fn log(self, companion: &'static str) {
         let (reason, exit) = match self {
             Outcome::NotStarted(code) => (code, 0),
-            // As Windows writes it: a crash there is 0xC….
-            Outcome::Ended(exit) => (self.code(), exit.cast_unsigned().into()),
+            Outcome::Ended(exit) => (self.code(), exit_bits(exit)),
             Outcome::Silent => (self.code(), 0),
         };
         lodestar_log::log_event!(
@@ -420,11 +419,18 @@ impl Outcome {
     /// again. One its health checks stopped didn't answer.
     pub fn of(s: &Status) -> Outcome {
         match (s.not_started, s.ended) {
+            // It ended, and then something else took its port.
+            (Some(PORT_IN_USE), Some(exit)) => Outcome::Ended(exit),
             (Some(code), _) => Outcome::NotStarted(code),
             (None, Some(exit)) => Outcome::Ended(exit),
             (None, None) => Outcome::Silent,
         }
     }
+}
+
+/// An exit code as Windows writes it: a crash there is 0xC….
+fn exit_bits(exit: i32) -> u64 {
+    exit.cast_unsigned().into()
 }
 
 /// Configuring an installed companion through its API (CMP-8b); [`Api`]
@@ -4401,6 +4407,14 @@ mod tests {
     /// CMP-02 (review B1): the configuration carries the downloads folder
     /// as qBittorrent's save path, and its route; a companion with none
     /// keeps its own setting.
+    /// Windows' crash codes are above `i32::MAX`.
+    #[test]
+    fn an_exit_code_keeps_its_bits() {
+        let crash = 0xC000_0005_u32;
+        assert_eq!(exit_bits(crash.cast_signed()), u64::from(crash));
+        assert_eq!((exit_bits(0), exit_bits(134)), (0, 134));
+    }
+
     #[test]
     fn the_configuration_sets_the_downloads_folder_as_the_save_path() {
         let qbt = CompanionId::parse("qbittorrent").unwrap();

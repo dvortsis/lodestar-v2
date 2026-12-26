@@ -626,12 +626,12 @@ async fn supervise(
         }
         let port_busy = match loopback_port(&c) {
             Some(p) if cleared => still_taken(p).await,
-            _ => false,
+            _ => None,
         };
         let spawned = if !cleared {
             Err(SpawnError::Lingering)
-        } else if port_busy {
-            Err(SpawnError::Start(std::io::ErrorKind::AddrInUse))
+        } else if let Some(kind) = port_busy {
+            Err(SpawnError::Start(kind))
         } else {
             let (spec, h, prepare) = (c.spawn.clone(), hook.clone(), c.prepare.clone());
             tokio::task::spawn_blocking(move || {
@@ -680,7 +680,7 @@ async fn supervise(
                 }
                 in_a_row = in_a_row.saturating_add(1);
                 let now = Instant::now();
-                crashes.push_back((now, port_busy));
+                crashes.push_back((now, port_busy.is_some()));
                 while crashes
                     .front()
                     .is_some_and(|(at, _)| now.duration_since(*at) >= t.crash_window)
@@ -726,34 +726,29 @@ fn loopback_port(c: &Companion) -> Option<u16> {
     }
 }
 
-/// Whether another program already holds `127.0.0.1:port`: a listener
-/// bound there and dropped at once. Only "in use" (or, on Windows, an
-/// exclusive hold's "access denied") counts; any other failure leaves the
-/// start to the companion.
-fn port_taken(port: u16) -> bool {
-    match std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)) {
-        Ok(_) => false,
-        Err(e) => {
-            e.kind() == std::io::ErrorKind::AddrInUse
-                || (cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied)
-        }
-    }
+/// Why `127.0.0.1:port` can't be listened on, if another program holds it:
+/// a listener bound there and dropped at once. Only "in use" (or, on
+/// Windows, "access denied": an exclusive hold, or a port Windows keeps for
+/// itself) counts; any other failure leaves the start to the companion.
+fn port_taken(port: u16) -> Option<std::io::ErrorKind> {
+    use std::io::ErrorKind::{AddrInUse, PermissionDenied};
+    let bound = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port));
+    let kind = bound.err()?.kind();
+    (kind == AddrInUse || (cfg!(windows) && kind == PermissionDenied)).then_some(kind)
 }
 
 /// How long a port found in use may take to come free before the start
 /// counts it: what an earlier run started may still be exiting.
 const PORT_GRACE: Duration = Duration::from_secs(2);
 
-/// Whether `127.0.0.1:port` is still in use after [`PORT_GRACE`], looked
-/// at every 100 ms.
-async fn still_taken(port: u16) -> bool {
+/// [`port_taken`], if it still is after [`PORT_GRACE`], looked at every
+/// 100 ms.
+async fn still_taken(port: u16) -> Option<std::io::ErrorKind> {
     let until = Instant::now() + PORT_GRACE;
     loop {
-        if !port_taken(port) {
-            return false;
-        }
+        let kind = port_taken(port)?;
         if Instant::now() >= until {
-            return true;
+            return Some(kind);
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }

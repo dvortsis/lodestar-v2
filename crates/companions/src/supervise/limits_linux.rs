@@ -659,7 +659,7 @@ impl LaunchError {
     }
 
     /// The code for a launcher's exit code, so a failed start says why.
-    fn from_exit(code: i32) -> &'static str {
+    fn from_exit(code: i32) -> Option<&'static str> {
         [
             LaunchError::Plan,
             LaunchError::Rlimit,
@@ -670,7 +670,7 @@ impl LaunchError {
         ]
         .into_iter()
         .find(|e| *e as i32 == code)
-        .map_or("launcher_failed", LaunchError::code)
+        .map(LaunchError::code)
     }
 }
 
@@ -749,7 +749,10 @@ fn launch() -> Result<std::convert::Infallible, LaunchError> {
 
 /// Waits until a just-spawned launcher has `exec`d the companion, so
 /// CMP-4a's record names the companion's executable. A child that isn't
-/// a launcher passes at once.
+/// a launcher passes at once, and so does one that has ended with anything
+/// but a launcher's own code: that's the companion, which ran and ended, so
+/// its output and exit code are kept. Nothing runs outside its sandbox that
+/// way: the process is dead, and a live one still has to be seen `exec`d.
 #[derive(Debug, Clone)]
 pub struct ExecHook {
     /// The launcher's executable, canonical.
@@ -802,9 +805,10 @@ fn wait_for_exec(pid: u32, launcher: &Path, wait: Duration) -> Result<(), &'stat
         // exited stays as it is until its parent collects it.
         let was = std::mem::replace(&mut gone, exited(&stat));
         if gone && was {
-            return Err(exit_reason(&stat));
+            return exit_reason(&stat).map_or(Ok(()), Err);
         }
-        if Instant::now() >= until {
+        // One seen gone gets its second look, whatever the time.
+        if !gone && Instant::now() >= until {
             return Err("launcher_timeout");
         }
         // Blocking is fine: CMP-4a runs spawns on the blocking pool.
@@ -836,8 +840,9 @@ fn exited(stat: &str) -> bool {
 }
 
 /// Why an exited launcher stopped: `exit_code` (field 52 of
-/// `/proc/<pid>/stat`, a wait status) mapped to its code.
-fn exit_reason(stat: &str) -> &'static str {
+/// `/proc/<pid>/stat`, a wait status) mapped to its code. `None`: it isn't
+/// one of a launcher's, so it's the companion's.
+fn exit_reason(stat: &str) -> Option<&'static str> {
     let status = stat
         .rsplit_once(") ")
         .and_then(|(_, rest)| rest.split_whitespace().nth(52 - 3))
@@ -845,7 +850,9 @@ fn exit_reason(stat: &str) -> &'static str {
     match status {
         // Exited normally: the code is the second byte.
         Some(w) if w & 0x7f == 0 => LaunchError::from_exit((w >> 8) & 0xff),
-        _ => "launcher_failed",
+        // A signal ended it.
+        Some(_) => None,
+        None => Some("launcher_failed"),
     }
 }
 
@@ -1066,11 +1073,12 @@ mod tests {
             let w = w.to_string();
             format!("7 (a) b) {} {w}", f.join(" "))
         };
-        assert_eq!(exit_reason(&stat(124 << 8)), "launcher_below_level");
-        assert_eq!(exit_reason(&stat(126 << 8)), "launcher_bad_target");
-        assert_eq!(exit_reason(&stat(3 << 8)), "launcher_failed");
-        assert_eq!(exit_reason(&stat(9)), "launcher_failed"); // killed
-        assert_eq!(exit_reason("garbage"), "launcher_failed");
+        assert_eq!(exit_reason(&stat(124 << 8)), Some("launcher_below_level"));
+        assert_eq!(exit_reason(&stat(126 << 8)), Some("launcher_bad_target"));
+        // The companion's own.
+        assert_eq!(exit_reason(&stat(3 << 8)), None);
+        assert_eq!(exit_reason(&stat(9)), None); // killed
+        assert_eq!(exit_reason("garbage"), Some("launcher_failed"));
     }
 
     #[test]
@@ -1340,6 +1348,22 @@ mod tests {
             wait_for_exec(u32::MAX - 1, other, Duration::from_secs(10)),
             Err("launcher_failed")
         );
+        // Ended already: its own reason, also with no time left to wait.
+        for (code, want) in [(123, Err("launcher_landlock")), (0, Ok(())), (3, Ok(()))] {
+            let mut child = std::process::Command::new("/bin/sh")
+                .args(["-c", &format!("exit {code}")])
+                .spawn()
+                .unwrap();
+            let until = Instant::now() + Duration::from_secs(20);
+            let stat = format!("/proc/{}/stat", child.id());
+            while !exited(&std::fs::read_to_string(&stat).unwrap()) {
+                assert!(Instant::now() < until, "it never ended");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let got = wait_for_exec(child.id(), other, Duration::ZERO);
+            assert_eq!(got, want, "{code}");
+            child.wait().unwrap();
+        }
         // Still the launcher: waits, then gives up.
         let mine = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
         assert_eq!(

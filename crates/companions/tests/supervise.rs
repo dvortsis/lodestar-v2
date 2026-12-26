@@ -373,6 +373,31 @@ async fn crashes_back_off_then_need_attention_until_restarted() {
     sup.shutdown().await;
 }
 
+/// A program that ends the moment it starts was started: whenever its end is
+/// seen, its exit code is kept.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_ends_at_once_was_started() {
+    // Side by side, so its end is met at every moment of a start.
+    let mut all = tokio::task::JoinSet::new();
+    for _ in 0..16 {
+        let data = data_dir();
+        let spec = companion(data.path(), "prowlarr", "crash", &[]).spawn;
+        all.spawn_blocking(move || {
+            let _data = data;
+            for round in 0..300 {
+                let started = process::spawn(&spec, &NoHook);
+                let mut started = started.unwrap_or_else(|e| panic!("round {round}: {e}"));
+                let exit = tokio::runtime::Handle::current().block_on(started.child.wait());
+                assert_eq!(exit.unwrap().code(), Some(3), "round {round}");
+            }
+        });
+    }
+    while let Some(done) = all.join_next().await {
+        done.unwrap();
+    }
+}
+
 /// What has to be done before a start is done before each one, a restart
 /// after a crash included, and the program runs only if it worked.
 #[tokio::test(flavor = "multi_thread")]
@@ -1365,6 +1390,13 @@ async fn a_port_already_in_use_is_never_started_on() {
     .await;
     assert_eq!(s.state, State::NeedsAttention(Attention::PortInUse));
     assert_eq!(Attention::PortInUse.code(), "port_in_use");
+    assert_eq!(Outcome::of(&s).code(), "start_port_taken");
+    // One that ended by itself first is told as that.
+    let ended = Status {
+        ended: Some(3),
+        ..s
+    };
+    assert_eq!(Outcome::of(&ended), Outcome::Ended(3));
     assert_eq!((s.run, s.pid), (0, None), "it was started");
     assert!(
         ring.lines().is_empty(),
