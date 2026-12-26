@@ -93,8 +93,9 @@ for (const width of [320, 360])
 		expect(count.y).toBeGreaterThanOrEqual(filters.bottom);
 		expect(Math.abs(more.y + more.height / 2 - (count.y + count.height / 2))).toBeLessThan(10);
 		expect(more.right).toBeGreaterThanOrEqual(width - 16 - 1);
-		// The first result starts higher than the 365 px of three lines.
-		expect((await box(row(page, 1))).y).toBeLessThanOrEqual(349);
+		// The first result starts higher than the 387 px of three lines (365 px until Builder and Natural
+		// phrasing got their row, 14 px, and the banner its gap, 8 px: X-va-search-bar-open).
+		expect((await box(row(page, 1))).y).toBeLessThanOrEqual(371);
 	});
 
 test('browse with nothing set has no Clear all; a filter brings it back', async ({

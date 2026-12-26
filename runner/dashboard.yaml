@@ -1122,6 +1122,7 @@ placement:
   - X-va-switch-on
   - X-va-wizard-stepper
   - X-va-small-marks
+  - X-va-search-bar-open
   - X-va-settings
   - X-va-settings-b
   - X-about-support

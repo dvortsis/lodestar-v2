@@ -13,6 +13,8 @@ PW_CHROMIUM_PATH=/opt/pw-browsers/chromium npx playwright test e2e/boot-shell.ro
 
 CI never sets it, so CI's browser and screenshots are unchanged. Local screenshots are not authoritative: they can differ from the baselines on this build; CI's are.
 
+**CI's Chromium is older (141) than a cloud session's (159 on 2026-12-25), and a failed part differs between them:** after an `import()` that failed, 141 never asks for that file again until a reload, and 159 fetches it on the next try. Test what holds in both: the page says so, and a reload brings it back.
+
 ## Projects
 
 Filter with `--project=<name>` (globs work). Every project starts the web server from `playwright.config.ts` (`npm run build && npm run preview`, cold ~73 s on CI, so its timeout is 180 s; an already-running server on the port is reused locally).
