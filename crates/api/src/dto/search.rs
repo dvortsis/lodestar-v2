@@ -947,6 +947,11 @@ pub enum AstNode {
     Sig {
         sig: String,
     },
+    /// `/…/` or `name:/…/`: names the pattern matches anywhere, ignoring
+    /// case unless it holds `(?-i)`.
+    Regex {
+        pattern: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -1065,6 +1070,7 @@ mod tests {
         "seeders:>=5 leechers:<10 trackers:3.. dht:>0 seen:<7d time:22:00..02:00",
         "verified:yes,no,imported source:nyaa,dht network:bt,bt-i2p,ed2k,ipfs,usenet",
         "sig:7a9f3c12dd0e44b1 sig:38a68a3bbc7cdb158e44c404c52c7d1ea6aa2cff",
+        "/lantern.*(2160p|1080p)/ -name:/cam/",
     ];
 
     #[test]
@@ -1098,6 +1104,7 @@ mod tests {
             "phrase",
             "prefix",
             "range",
+            "regex",
             "share",
             "sig",
             "source",

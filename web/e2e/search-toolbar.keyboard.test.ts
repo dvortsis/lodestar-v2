@@ -107,9 +107,6 @@ const focused = (page: Page) =>
 	page.evaluate(() => document.activeElement?.outerHTML.slice(0, 120) ?? '');
 
 test.describe('keys pressed before the key listener attaches', () => {
-	// The held route's handlers may still be fetching when the page closes.
-	test.afterEach(({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }));
-
 	async function skipToRows(
 		page: Page,
 		kbd: Pick<KeyboardOnly, 'tabTo' | 'press'>,

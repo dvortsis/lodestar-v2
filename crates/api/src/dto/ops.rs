@@ -123,6 +123,7 @@ pub struct CrawlerPatch {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[schema(example = json!({
     "data_bytes": 9126805504u64,
+    "dht_enabled": true,
     "disk_free_bytes": null,
     "fetched_per_hour": 1260.0,
     "harvested_per_hour": 184320.0,
@@ -139,6 +140,9 @@ pub struct StatsResponse {
     /// Bytes the data directory holds (database, index, state).
     #[schema(required = true)]
     pub data_bytes: Option<u64>,
+    /// The DHT is on in the settings this process started with. Still true
+    /// while the crawler is paused, waits for the VPN or finds no nodes.
+    pub dht_enabled: bool,
     /// Bytes free on the data directory's volume; null where it can't be
     /// read.
     #[schema(required = true)]

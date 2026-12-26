@@ -160,6 +160,7 @@ impl Ops {
         let (harvested, fetched) = self.control.rates();
         StatsResponse {
             data_bytes: None,
+            dht_enabled: self.dht.is_some(),
             disk_free_bytes: None,
             fetched_per_hour: fetched,
             harvested_per_hour: harvested,

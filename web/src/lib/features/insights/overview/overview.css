@@ -130,7 +130,8 @@
 	   jump to that funnel past it. */
 	overflow-anchor: none;
 }
-@media (min-width: 64rem) {
+/* Print too: the report is shrunk to 65 %, so a sheet has the width, though it's narrower than this. */
+@media print, (min-width: 64rem) {
 	.ins-story {
 		display: grid;
 		grid-template-columns: repeat(12, minmax(0, 1fr));

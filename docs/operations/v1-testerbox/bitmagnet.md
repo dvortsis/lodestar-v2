@@ -12,7 +12,7 @@
 
 - **Reports hold only what the script prints and `$C/results`:** counts, times, sizes, versions, and hashes of files. Never a torrent name, an info hash, a query, a path, a raw log, a database or a binary. `$C/private`, `$C/secret`, `$C/original.*` and `$C/errors.log` stay on testerbox.
 - **No network.** Every container of the comparison runs without one. Nothing crawls. Only the images are fetched, before.
-- **The original stays as it is.** bitmagnet's data folder is only read, for the copy. The script lists every file's size, owner and last change before, and compares it three times: after the copy, after the last search, and before the clean-up (`ok original_same`). `bitmagnet-restore` and its volumes aren't touched.
+- **The original stays as it is.** The zip with bitmagnet's data is only read, for the copy. The script notes its size, owner and last change before, and compares it three times: after the copy, after the last search, and before the clean-up (`ok original_same`). `bitmagnet-restore` and `bitmagnet-restore-a` are stopped and nothing else: their data and volumes aren't touched.
 - **One system at a time, and nothing else beside them.** While one is measured, the other is stopped, its PostgreSQL included.
 - **A gap is a stop.** A turn is never repeated alone.
 - **Times are UTC.**
@@ -27,7 +27,7 @@
 | Step 5: the four turns | the same day | 1 to 10 h: every set has a time limit, and 10 h is all of them used up |
 | Step 5: search quality | the same day | 10 min |
 
-**Disk,** with 159 GiB free at the start (2026-12-25):
+**Disk,** with 159 GiB free at the start (testerbox, 2026-12-26, with the crawl's two copies of about 93 GiB each still there):
 
 | Step | Holds at its peak | Free then |
 |---|---|---|
@@ -35,17 +35,17 @@
 | Compaction | a second copy of its largest table, at most 36 GiB more; gone afterwards | at least 87 GiB |
 | Lodestar's import | its library, about 11 GiB, and what the import writes beside it | at least 98 GiB |
 
-**The script keeps at least 25 GiB free** and checks before each large step. So the kept 93 GiB copy (`data50m`) can stay.
+**The largest moment is the compaction:** about 72 GiB. **`copy` asks for about 125 GiB free** before it starts: that, 25 GiB for Lodestar's library, and 25 GiB that always stay free. So the comparison fits whether the crawl's copies are still there or not.
 
 ## Step 1: names, checks and the pause
 
-Everything runs in a root shell (`sudo -i`). The run entry gives the first four values.
+Everything runs in a root shell (`sudo -i`). The run entry gives `TOOLS` and `COMMIT`. **You find `ORIGINAL` yourself,** and it stays in this shell and in `$C/config`: its path never goes into a report or a message.
 
 ```sh
 TOOLS=<the commit of main whose scripts to use, 40 hex digits>
-ORIGINAL=<the stopped data folder of bitmagnet's PostgreSQL: the original of input B>
+ORIGINAL=<the zip of input B's PostgreSQL data, 11.9 GB>
 COMMIT=<the commit of main for the rehearsal, 40 hex digits>
-BI=ghcr.io/bitmagnet-io/bitmagnet@sha256:<the digest of v0.10.1 the crawl comparators pinned>
+BI=ghcr.io/bitmagnet-io/bitmagnet@sha256:b6373349a30193b436ce6b05e21f91aa4934074268105dded1f3b065b8c86f19   # v0.10.1
 C=/opt/lodestar-cmp                 # everything the comparison makes
 SRC=/opt/lodestar-cmp-src           # the scripts
 ```
@@ -55,9 +55,15 @@ test ! -e "$C" && test ! -e "$SRC" && echo fresh                                
 docker ps -a --format '{{.Names}}' | grep '^cmp-' || echo "names free"            # names free
 stat -fc %T /sys/fs/cgroup                                                        # cgroup2fs
 nproc; grep -m1 'model name' /proc/cpuinfo; grep MemTotal /proc/meminfo            # report these three
-docker ps --format '{{.Names}}'                                                   # nothing that crawls, imports or benchmarks
+docker inspect -f '{{.Name}} {{.HostConfig.RestartPolicy.Name}}' bitmagnet-restore bitmagnet-restore-a   # no, or unless-stopped
+docker stop -t 120 bitmagnet-restore bitmagnet-restore-a                          # both names
+docker ps --format '{{.Names}}'                                                   # nothing, or only the VPN's container
 install -d -m 0700 -o root -g root "$C"
 declare -p C SRC TOOLS | sed 's/^declare -- //' > "$C/names"
+```
+
+```sh
+BESIDE=<the VPN container's name, if the last line listed it; else nothing>
 git clone --quiet https://github.com/dvortsis/lodestar-v2.git "$SRC" && git -C "$SRC" checkout --quiet --detach "$TOOLS"
 test "$(git -C "$SRC" rev-parse HEAD)" = "$TOOLS" && echo "at the commit"          # at the commit
 find "$SRC" \( ! -user root -o -perm /022 \) ! -type l | wc -l                     # 0
@@ -70,8 +76,12 @@ docker pull --quiet "$BI"; docker pull --quiet postgres:16-alpine
 git -C "$SRC" archive "$COMMIT" | docker build --quiet -f packaging/docker/Dockerfile --build-arg REVISION="$COMMIT" -t lodestar-cmp:rehearsal -
 LI=$(docker image inspect -f '{{.Id}}' lodestar-cmp:rehearsal)
 docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$LI" | grep -x "$COMMIT"   # the commit
-printf '%s=%q\n' ORIGINAL "$ORIGINAL" LI "$LI" BI "$BI" COMMIT "$COMMIT" > "$C/config"
+printf '%s=%q\n' ORIGINAL "$ORIGINAL" LI "$LI" BI "$BI" COMMIT "$COMMIT" BESIDE "$BESIDE" EXPECT "12403806 28617823" > "$C/config"
 ```
+
+- **The two restore containers stay stopped, also after the comparison,** with their folders kept: this sheet never starts them again. The runs that follow need the memory. The 50M import, which can still come in 1.0.x, reads both; its own steps start them. They go only on the runner's word.
+- **The steps that measure refuse to start** beside any other running container (`fail others_run`). The VPN's may stay: it's idle.
+- **bitmagnet v0.10.1 fits the data,** which v0.10.0 wrote. It adds one step of its own to the database at its first start (`schema_before 19`, `schema_after 20`).
 
 **Write the commands that pause testerbox and bring it back.** The pause stops the automatic updates (one could restart Docker) and sets two watches: a time limit, and one that looks every 30 seconds and stops the comparison below 25 GiB free. The bench loop is paused already and stays so.
 
@@ -130,10 +140,12 @@ sh "$C/step.sh" copy serve bitmagnet compact
 
 | Step | What it does | What to look at |
 |---|---|---|
-| `copy` | copies the original and compares every file's name and size. Refuses an original that overlaps `$C` or holds links, and a `$C` with anything of an earlier try | `count original_gib`, about 36; `ok original_same` |
-| `serve` | starts PostgreSQL on the copy and makes two logins: one that only reads the three tables Lodestar imports, one that owns the tables, for bitmagnet. Counts and hashes the three tables | `count torrents 12403806`, `count files 28617823` |
+| `copy` | unpacks the zip into a new folder and checks every file's length and checksum. Refuses a zip that holds anything but one plain PostgreSQL 16 data folder, and a `$C` with anything of an earlier try | `count original_gib`, about 36; `ok original_same`; `count shut_down_cleanly 1` |
+| `serve` | starts PostgreSQL on the copy and makes two logins: one that only reads the three tables Lodestar imports, one that owns the tables, for bitmagnet. Counts and hashes the three tables | `count torrents 12403806`, `count files 28617823`; any other number is a stop (`fail counts`) |
 | `bitmagnet` | first start, its own migrations if it has any (up to 4 h), one search | its version, `v0.10.1`; `schema_before` and `schema_after` |
-| `compact` | `VACUUM (FULL, ANALYZE)`, then hashes the three tables again | `ok unchanged` |
+| `compact` | `VACUUM (FULL)`, then a plain `VACUUM (ANALYZE)`, without which bitmagnet's index reads would be slower than they need be; then hashes the three tables again | `ok unchanged` |
+
+**`fail shut_down`** means that the zip was made while its server ran, or after a crash. PostgreSQL can often repair that by itself. Tell the runner; with the runner's word, `clean-all`, add the line `UNCLEAN_OK=1` to `$C/config` and start again. The two counts in `serve` then show whether the data is whole.
 
 `fail unchanged` means that bitmagnet changed what Lodestar will import. Stop: the two systems wouldn't hold the same torrents.
 
@@ -215,7 +227,13 @@ docker ps --format '{{.Names}}' | grep '^cmp-' || echo "nothing runs"           
 sh "$C/step.sh" clean-all          # then: ok clean-all
 ```
 
-It first checks the original once more, and removes nothing if that has changed (`fail original_same`): tell the runner, because the copy may be needed. Then it removes both systems, the copy, the query lists and the passwords. If it was cut short, run it again. `$C/results*`, the logs, `$SRC` and the images stay until a later entry drops them. The original and `bitmagnet-restore` are as they were.
+It first checks the original once more, and removes nothing if that has changed (`fail original_same`): tell the runner, because the copy may be needed. Then it removes both systems, the copy, the query lists and the passwords. If it was cut short, run it again. `$C/results*`, the logs, `$SRC` and the images stay until a later entry drops them. The original is as it was.
+
+**`bitmagnet-restore` and `bitmagnet-restore-a` stay stopped,** with their containers and folders kept, also when the comparison was given up. They go only on the runner's word. When the 50M import needs them:
+
+```sh
+docker start bitmagnet-restore bitmagnet-restore-a
+```
 
 ## How the runner reads it
 

@@ -8,6 +8,7 @@
 	import Field from '$lib/ui/fields/Field.svelte';
 	import Input from '$lib/ui/fields/Input.svelte';
 	import Dialog from '$lib/ui/overlays/Dialog.svelte';
+	import { missing } from '$lib/ui/part/part';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { ApiError } from '$lib/api/client';
 	import {
@@ -154,6 +155,14 @@
 			/>
 		{/if}
 		{#if askDownloads}
+			{#if offer.disk_read_only && !offer.replaces}
+				<!-- It informs and locks nothing: a folder the system opened to Lodestar is still taken. -->
+				{#await import('./service') then { serviceWords }}
+					<Banner kind="info">{serviceWords()}</Banner>
+				{:catch}
+					{#await missing() then Line}<Line />{/await}
+				{/await}
+			{/if}
 			<Field
 				label={m.settings_companions_downloads_label()}
 				help={offer.replaces

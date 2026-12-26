@@ -8,10 +8,15 @@ import {
 import { crawlerEvent, engage, liveEvents } from './support/events-server';
 import type { OpenApiMock } from './mock/openapi-mock';
 import { HASH, detail, hit, mockTorrent } from './detail.fixtures';
+import { chunk, chunkFile } from './support/chunk';
 import { expect as base, test } from './support/test';
 import { enlargeText } from './support/text-size';
 
 const expect = base.configure({ timeout: 10_000 });
+/** Modules the build keeps in a chunk of their own. */
+const SCREEN = 'src/lib/shell/StateScreen.svelte';
+const SCENE = 'src/lib/shell/StateScene.svelte';
+const CONNECTION = 'src/lib/shell/ConnectionView.svelte';
 const screenOf = (page: Page) => page.getByTestId('state-screen');
 
 const MISSING: {
@@ -358,17 +363,11 @@ test('a missing alert or torrent is said, as it comes after the navigation', asy
 	}
 });
 
-/** Fails the chunks whose code has `text`, and says whether one was asked for. */
-async function without(page: Page, text: RegExp) {
-	const cut: string[] = [];
-	await page.route('**/_app/immutable/chunks/*.js', async (route) => {
-		const response = await route.fetch();
-		const body = await response.text();
-		if (!text.test(body)) return route.fulfill({ response, body });
-		cut.push(route.request().url());
-		return route.abort();
-	});
-	return cut;
+/** Fails the chunk `module` is in, and counts how often it was asked for. */
+async function without(page: Page, module: string) {
+	const gate = await chunk(page, module);
+	gate.mode = 'fail';
+	return gate;
 }
 
 test('a deleted alert says so and leads back, even if its screen can’t load', async ({
@@ -377,12 +376,12 @@ test('a deleted alert says so and leads back, even if its screen can’t load', 
 	mock
 }) => {
 	MISSING.find((m) => m.path === '/alerts/77')!.mock!(mock);
-	const cut = await without(page, /state-screen/);
+	const cut = await without(page, SCREEN);
 	await go('/alerts/77');
 	await expect(
 		page.getByRole('heading', { level: 1, name: "This alert doesn't exist any more" })
 	).toBeVisible();
-	expect(cut.length).toBeGreaterThan(0);
+	expect(cut.asked).toBeGreaterThan(0);
 	await expect(
 		page.getByRole('main').getByRole('link', { name: 'Back to Alerts' })
 	).toHaveAttribute('href', /^\/alerts(\?|$)/);
@@ -390,10 +389,10 @@ test('a deleted alert says so and leads back, even if its screen can’t load', 
 
 test('without the part that draws the picture, the text is in the middle', async ({ page, go }) => {
 	await page.setViewportSize({ width: 1366, height: 800 });
-	const cut = await without(page, /data-scene/);
+	const cut = await without(page, SCENE);
 	await go('/zzword');
 	await expect(screenOf(page).getByRole('heading', { level: 1 })).toHaveText('Page not found');
-	await expect.poll(() => cut.length).toBeGreaterThan(0);
+	await expect.poll(() => cut.asked).toBeGreaterThan(0);
 	await expect.poll(() => offCentre(page)).toBeLessThanOrEqual(2);
 });
 
@@ -422,18 +421,12 @@ test('with illustrations off, the text never moves', async ({ page, go }) => {
 		requestAnimationFrame(look);
 	});
 	// The part that draws the picture comes late, if it's asked for: the text must not have waited for it.
-	let release = () => {};
-	const held = new Promise<void>((done) => (release = done));
-	await page.route('**/_app/immutable/chunks/*.js', async (route) => {
-		const response = await route.fetch();
-		const body = await response.text();
-		if (/data-scene/.test(body)) await held;
-		await route.fulfill({ response, body });
-	});
+	const scene = await chunk(page, SCENE);
+	scene.mode = 'hold';
 	await go('/zzword');
 	const seen = () => page.evaluate(() => (window as unknown as { seen: number[] }).seen);
 	await expect.poll(async () => (await seen()).length).toBeGreaterThan(5);
-	release();
+	await scene.release();
 	const early = (await seen()).length;
 	await expect.poll(async () => (await seen()).length).toBeGreaterThan(early + 30);
 	expect(new Set(await seen()).size).toBe(1);
@@ -475,32 +468,26 @@ test('with a server that hangs, the page still says so, and only once', async ({
 	await go('/alerts');
 	await expect(page.getByRole('heading', { level: 1, name: 'Alerts' })).toBeVisible();
 	// The screen's own part never answers; the rest is refused, so the page asked for can't load.
-	let release = () => {};
-	const held = new Promise<void>((done) => (release = done));
-	let asked = '';
+	const part = await chunk(page, CONNECTION);
+	part.mode = 'hold';
 	await page.route('**/_app/version.json', (route) => route.abort('connectionrefused'));
 	await page.route('**/_app/immutable/nodes/*.js', (route) => route.abort('connectionrefused'));
-	await page.route('**/_app/immutable/chunks/*.js', async (route) => {
-		const response = await route.fetch();
-		const body = await response.text();
-		if (!body.includes('reconnecting-banner')) return route.fulfill({ response, body });
-		asked = route.request().url();
-		await held;
-		return route.fulfill({ response, body });
-	});
 	await visit(page, '/compare');
 	const alert = page.getByRole('main').getByRole('alert');
 	await expect(page.getByRole('heading', { level: 1, name: 'Can’t reach Lodestar' })).toBeVisible();
 	await expect(page.getByTestId('offline-status')).toHaveText(/^Trying again in/);
-	expect(asked).not.toBe('');
+	expect(part.asked).toBeGreaterThan(0);
 	// It comes after all: what has been said stays, and isn't said again.
 	await alert.evaluate((el) => Object.assign(window, { first: el }));
-	release();
+	await part.release();
 	// The page's own import of that part has now settled, and what waited for it has run.
-	await page.evaluate(async (url) => {
-		await import(url);
-		await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-	}, asked);
+	await page.evaluate(
+		async (url) => {
+			await import(url);
+			await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+		},
+		`/${chunkFile(CONNECTION)}`
+	);
 	expect(await alert.evaluate((el) => (window as unknown as { first: Element }).first === el)).toBe(
 		true
 	);

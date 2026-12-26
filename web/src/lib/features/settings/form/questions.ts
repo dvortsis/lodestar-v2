@@ -3,7 +3,7 @@
 import { m } from '$lib/paraglide/messages.js';
 import { formatCount } from '$lib/format';
 import { currentLocale } from '$lib/i18n/locale.svelte';
-import { ask } from './dialogs';
+import { ask, askOrFail } from './dialogs';
 import { hardNavigate } from './leave';
 import type { SettingsForm } from './form.svelte';
 import { fieldLabel } from './messages';
@@ -34,7 +34,14 @@ export async function askToLeave(
 	signal: AbortSignal,
 	navigate: (href: string) => Promise<void>
 ): Promise<void> {
-	const answer = await askLeave(formatCount(form.dirtyCount, currentLocale()), signal);
+	let answer: string | null;
+	try {
+		answer = await askLeave(formatCount(form.dirtyCount, currentLocale()), signal);
+	} catch {
+		// The question can't load: a full page load, so the browser's own prompt asks instead.
+		hardNavigate(to.href);
+		return;
+	}
 	if (answer === 'save') {
 		// A save already in flight (the bar's, ⌘S) answers `busy`: wait for it, then save what's
 		// left, so this button never closes the question having saved nothing.
@@ -55,7 +62,7 @@ export async function askToLeave(
 }
 
 const askLeave = (count: string, signal: AbortSignal) =>
-	ask(
+	askOrFail(
 		{
 			title: m.settings_form_leave_title(),
 			body: [m.settings_form_leave_body({ count })],

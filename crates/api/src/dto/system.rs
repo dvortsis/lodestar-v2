@@ -134,6 +134,7 @@ pub struct DataInfo {
 #[serde(rename_all = "snake_case")]
 pub enum ConnectionKind {
     Dht,
+    Trackers,
     Sources,
     BlocklistSubscriptions,
     Integrations,
@@ -147,13 +148,21 @@ pub enum ConnectionKind {
 pub enum ConnectionState {
     On,
     Paused,
+    /// The network interface it's limited to is down: nothing goes out.
+    Waiting,
     Off,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Connection {
-    /// How many are enabled (sources, lists, integrations); null for the
-    /// DHT, and for what this build doesn't have yet.
+    /// The companions you added yourself, beside the `count` Lodestar
+    /// installed. Null for every other kind.
+    #[schema(required = true)]
+    pub added: Option<u64>,
+    /// How many: trackers asked, sources running that connect out, lists
+    /// enabled, integrations and channels set up, companions installed,
+    /// workers joined. Null for the DHT and updates, and where it couldn't
+    /// be read.
     #[schema(required = true)]
     pub count: Option<u64>,
     #[schema(inline)]
@@ -164,8 +173,8 @@ pub struct Connection {
     pub last_checked_at: Option<u64>,
     /// The Settings screen that changes it (`/settings/<screen>`).
     pub settings: String,
-    /// Null for what this build doesn't have yet (updates until the
-    /// update engine, companions and workers until v0.6).
+    /// Null where it couldn't be read, and for updates where Lodestar
+    /// can't check for them.
     #[schema(required = true, inline)]
     pub state: Option<ConnectionState>,
 }
@@ -281,7 +290,7 @@ pub struct Diagnostics {
     },
     "channel": "stable",
     "connections": [
-        { "count": null, "kind": "dht", "last_checked_at": null, "settings": "network", "state": "on" }
+        { "added": null, "count": null, "kind": "dht", "last_checked_at": null, "settings": "network", "state": "on" }
     ],
     "data": {
         "cold_bytes": null,

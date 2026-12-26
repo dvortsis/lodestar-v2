@@ -1122,6 +1122,13 @@ jobs:
         if: matrix.smoke
         run: packaging/linux/smoke.sh dist/lodestar-$VERSION-${{ matrix.arch }}-linux-musl.tar.gz
 
+      # The runner's own systemd runs it, as the guide installs it (X-upgrade-smoke-forms).
+      - name: Update the Linux service from the newest release, and back
+        if: matrix.smoke
+        env:
+          TAG: ${{ needs.package-gate.outputs.tag }}
+        run: packaging/smoke/upgrade-service.sh dist/lodestar-$VERSION-${{ matrix.arch }}-linux-musl.tar.gz "$TAG"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-linux-${{ matrix.arch }}
@@ -1367,6 +1374,12 @@ jobs:
             $msi = "$env:RUNNER_TEMP/update/lodestar-$next-x86_64.msi"
           }
           packaging/smoke/upgrade.ps1 -Msi $msi -Program target/x86_64-pc-windows-msvc/release/lodestar.exe -Tag $env:TAG
+
+      - name: Update the portable zip from the newest release, and back
+        shell: pwsh
+        env:
+          TAG: ${{ needs.package-gate.outputs.tag }}
+        run: packaging/smoke/upgrade-portable.ps1 -Zip "$PWD/dist/lodestar-$($env:VERSION)-x86_64-windows-portable.zip" -Tag $env:TAG
 
       - name: MSI logs
         if: failure()

@@ -108,6 +108,10 @@
 	color: var(--color-primary);
 	text-underline-offset: calc(var(--spacing) * 0.5);
 }
+/* A short word in a 44 px target starts where the text around it does. */
+.ins-link.target {
+	justify-content: flex-start;
+}
 .ins-link:focus-visible,
 .ins-stage:focus-visible,
 .ins-heading:focus-visible {
@@ -170,7 +174,8 @@
 }
 .ins-kpis {
 	display: grid;
-	grid-template-columns: repeat(2, minmax(0, 1fr));
+	/* Two columns, or one when the text is so large that a figure wouldn't fit in half. */
+	grid-template-columns: repeat(auto-fit, minmax(max(calc(50% - var(--spacing) * 1.5), 8em), 1fr));
 	gap: calc(var(--spacing) * 3);
 }
 .ins-kpis > .ins-card:last-child:nth-child(odd) {
@@ -337,7 +342,8 @@
 	}
 }
 
-@media (min-width: 64rem) {
+/* Print too: overview.css says why. */
+@media print, (min-width: 64rem) {
 	.ins-kpis {
 		grid-template-columns: repeat(5, minmax(0, 1fr));
 	}

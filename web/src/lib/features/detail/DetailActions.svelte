@@ -17,13 +17,19 @@
 	const magnet = $derived(detail && isMagnet(detail.magnet) ? detail.magnet : null);
 	let gone = false;
 	onDestroy(() => (gone = true));
+	/** Says that what was pressed didn't load. */
+	const failed = (flows?: true) =>
+		void import('./commands').then(
+			(c) => c.failed(flows),
+			() => {}
+		);
 	async function copy() {
 		const value = magnet;
 		const generation = detailGeneration();
 		if (!value) return;
-		const { copyMagnet } = await import('./magnet');
-		if (!gone && generation === detailGeneration() && value === magnet)
-			await copyMagnet({ magnet: value });
+		const mod = await import('./magnet').catch(() => failed());
+		if (mod && !gone && generation === detailGeneration() && value === magnet)
+			await mod.copyMagnet({ magnet: value });
 	}
 	let label = $state<string | null>(null);
 	let go: (hash: string) => unknown = () => {};
@@ -54,7 +60,7 @@
 			() => {
 				menuAsked = false;
 				menuOpen = false;
-				void import('./commands').then((c) => c.failed(true));
+				failed(true);
 			}
 		);
 	}
@@ -81,7 +87,7 @@
 		const generation = detailGeneration();
 		const mod = await import('$lib/features/filters/flows-door')
 			.then((door) => door.load())
-			.catch(() => (void import('./commands').then((c) => c.failed(true)), null));
+			.catch(() => failed(true));
 		if (!mod) return; // offline or a stale build: the button stays, a press tries again
 		if (gone || generation !== detailGeneration() || hash !== detail?.hash) return;
 		Block = mod.BlockThisDialog;

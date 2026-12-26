@@ -62,7 +62,7 @@
 }
 /* "N hidden by filters · Show" where the toolbar has room; "N filtered · Show" where the longer
    words would wrap the count or the controls when it arrives (measured: up to 56rem of toolbar).
-   The full words stay the button's description. Below 14.5rem even the short form wraps the count
+   The full words stay the button's description. Below 15.5rem even the short form wraps the count
    line, so no note shows there ("Show hidden" stays in Filters). Nothing moves when it arrives. */
 .tb-short {
 	display: none;
@@ -79,7 +79,7 @@
 		display: inline;
 	}
 }
-@container tb (width < 14.5rem) or ((width >= 30rem) and (width < 42rem)) {
+@container tb (width < 15.5rem) or ((width >= 30rem) and (width < 42rem)) {
 	.tb-hid {
 		display: none;
 	}
@@ -227,6 +227,14 @@
 	}
 	.tb-controls {
 		display: contents;
+	}
+	/* In line with the Filters button. A choice too long for its place ends before the arrow. */
+	.tb-lbl {
+		align-self: start;
+	}
+	.tb-lbl .select {
+		overflow: clip;
+		overflow-clip-margin: content-box;
 	}
 	.tb-count {
 		grid-area: 2 / 1 / 3 / 2;

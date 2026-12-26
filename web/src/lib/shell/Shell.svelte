@@ -17,6 +17,7 @@
 
 	const bare = $derived(isBareRoute(page.url.pathname));
 	let Chrome = $state<typeof import('./Chrome.svelte').default>();
+	let later: Promise<typeof import('./later.svelte')> | undefined;
 	const connection = $derived(bare ? 'ok' : (statusRef.current?.connection ?? 'ok'));
 	const unreachable = $derived(connection === 'unreachable');
 
@@ -101,9 +102,9 @@
 		// hook owns W5's single `onLoginRequired` slot.
 		let gone = false;
 		let uninstall: (() => void) | undefined;
-		void import('$lib/features/auth/session.svelte').then(
-			(auth) => {
-				if (!gone) uninstall = auth.installAuthHandlers();
+		void (later = import('./later.svelte')).then(
+			(mod) => {
+				if (!gone) uninstall = mod.installAuthHandlers();
 			},
 			() => {}
 		);
@@ -141,8 +142,13 @@
 					const button = document.getElementById('menu-button');
 					if (menu && button?.getAttribute('aria-expanded') === 'false') button.click();
 				},
-				() => {}
-			); // the static bar stays, with its links
+				// The static bar stays, with its links; later.svelte.ts does the rest.
+				() =>
+					void later?.then(
+						(mod) => mod.headerFailed(menu),
+						() => {}
+					)
+			);
 		};
 		const timer = setTimeout(go, CHROME_AFTER_MS);
 		for (const e of ENGAGED) addEventListener(e, go, { capture: true, passive: true });

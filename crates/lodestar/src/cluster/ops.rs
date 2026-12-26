@@ -1746,6 +1746,15 @@ mod tests {
         })
         .await;
         c.wait_status(w, StatusDto::Paused).await;
+        // About's row counts it.
+        let about = crate::system::workers_row(Some(&c.workers.list().await.unwrap()));
+        assert_eq!(
+            (about.state, about.count),
+            (
+                Some(lodestar_api::dto::system::ConnectionState::On),
+                Some(1)
+            )
+        );
         let h = c.cluster.handle();
         let leases = |server: &ClusterServer| {
             server

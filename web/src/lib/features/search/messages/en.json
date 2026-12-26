@@ -58,6 +58,7 @@
 	"search_filters_ago": "{span} ago",
 	"search_filters_time": "{key} between {from} and {to} UTC",
 	"search_filters_path": "File paths",
+	"search_filters_pattern": "Pattern",
 	"search_filters_ext": "Extension",
 	"search_filters_yes": "yes",
 	"search_filters_no": "no",

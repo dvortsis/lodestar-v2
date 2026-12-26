@@ -56,7 +56,7 @@
 	"shortcuts_conflict_used": "Already used by {action}",
 	"shortcuts_conflict_swap": "Swap",
 	"shortcuts_conflict_cancel": "Cancel",
-	"shortcuts_conflict_command": "{key} is also used by {command}; on a screen with both, neither works.",
+	"shortcuts_conflict_command": "{key} is also used by {command}. On a screen with both, only one of them works.",
 	"shortcuts_saved": "Saved.",
 	"shortcuts_stale": "Changed in another tab or device too; both changes were kept.",
 	"shortcuts_save_failed": "Couldn't save that change. Your last saved setting is back.",

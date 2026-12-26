@@ -4,12 +4,17 @@
 	// list stays short.
 	import { onMount, type Component } from 'svelte';
 
+	/** The page says so, as when this shell can't load. */
+	let { onfail }: { onfail?: () => void } = $props();
 	let Body = $state.raw<Component>();
 	onMount(() => {
 		let gone = false;
-		void import('./DetailHostBody.svelte').then((mod) => {
-			if (!gone) Body = mod.default;
-		});
+		void import('./DetailHostBody.svelte').then(
+			(mod) => {
+				if (!gone) Body = mod.default;
+			},
+			() => gone || onfail?.()
+		);
 		return () => (gone = true);
 	});
 </script>

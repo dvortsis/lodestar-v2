@@ -9,6 +9,7 @@
 	import Field from '$lib/ui/fields/Field.svelte';
 	import Input from '$lib/ui/fields/Input.svelte';
 	import Select from '$lib/ui/fields/Select.svelte';
+	import { missed } from '$lib/ui/part/part';
 	import {
 		addAllow,
 		addRule,
@@ -57,7 +58,9 @@
 	let OverrideDialog = $state.raw<typeof import('../flows/OverrideDialog.svelte').default>();
 	let overrideOpen = $state(false);
 	async function openOverride() {
-		OverrideDialog ??= (await (await import('../flows-door')).load()).OverrideDialog;
+		const flows = await import('../flows-door').then((door) => door.load()).catch(missed);
+		if (!flows) return;
+		OverrideDialog = flows.OverrideDialog;
 		overrideOpen = true;
 	}
 </script>

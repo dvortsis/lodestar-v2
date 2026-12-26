@@ -48,7 +48,7 @@
 	"search_facets_presets": "{facet} presets",
 	"search_facets_at_least": "≥ {count}",
 	"search_facets_backfill_marker": "Backfill: found by the first crawl, so these dates are when Lodestar found them, not when they were published.",
-	"search_facets_unavailable": "Not available yet",
+	"search_facets_unavailable": "No counts now",
 	"search_facets_unavailable_index": "This index is being rebuilt; the counts return when it's done.",
 	"search_facets_error": "Couldn't load the filters",
 	"search_facets_retry": "Retry",

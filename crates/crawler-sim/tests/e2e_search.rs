@@ -154,6 +154,7 @@ async fn every_harvested_torrent_is_searchable_within_five_seconds() {
                     .pool()
                     .snapshot()
                     .await
+                    .unwrap()
                     .iter()
                     .map(|k| {
                         format!(
@@ -281,7 +282,7 @@ async fn every_harvested_torrent_is_searchable_within_five_seconds() {
         "the orphan's lookup to come back empty",
         SEARCH_DEADLINE,
         async || {
-            let snap = monitor.pool().snapshot().await;
+            let snap = monitor.pool().snapshot().await.unwrap();
             match snap.iter().find(|k| k.info_hash == orphan_hash) {
                 Some(k) if k.attempts >= 1 => Ok(()),
                 Some(k) => Err(format!("queued, {} attempts", k.attempts)),

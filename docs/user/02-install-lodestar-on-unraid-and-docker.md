@@ -8,7 +8,7 @@ This chapter installs Lodestar from the Unraid template or with Docker Compose, 
 > [!WARNING]
 > **Update to v0.6.1:** it fixes security problems in v0.6.0 and v0.5.1. [Back up first](03-keep-lodestar-safe.md#37-back-up-and-restore): an older version can't open your library after the update. The [release notes](../releases/v0.6.1.md) have the steps.
 >
-> Keep Lodestar's web page (port 8090 by default) on your home network, also after the update: don't forward that port on your router or open it to the internet. To reach Lodestar away from home, use a [VPN](glossary.md#vpn) to your home network, such as WireGuard or Tailscale ([how](03-keep-lodestar-safe.md#31-keep-the-web-ui-off-the-internet)).
+> Keep Lodestar's web page (port 8090 by default) on your home network, also after the update. Don't forward that port on your router or open it to the internet. To reach Lodestar away from home, use a [VPN](glossary.md#vpn) to your home network, such as WireGuard or Tailscale ([how](03-keep-lodestar-safe.md#31-keep-the-web-ui-off-the-internet)).
 
 > [!NOTE]
 > **What you will learn**
@@ -26,7 +26,7 @@ Lodestar's template is `packaging/unraid/lodestar.xml`. Community Applications d
 To install from the template:
 
 1. Open the Unraid terminal (the **>_** icon at the top right of the web UI).
-2. Paste this command to download the template:
+2. Paste this command in the terminal to download the template:
 
     ```bash
     wget -O /boot/config/plugins/dockerMan/templates-user/lodestar.xml https://github.com/dvortsis/lodestar-v2/raw/v0.6.1/packaging/unraid/lodestar.xml
@@ -273,7 +273,7 @@ If that doesn't fit, find your case:
     ```
 
    **Result:** Nothing is printed. If a folder is listed, unmount it, or leave out step 5 and map an empty folder to `/data` instead.
-4. Look for files that also have a name somewhere else. A new owner would apply there too.
+4. In the same terminal, look for files that also have a name somewhere else. A new owner would apply there too.
 
     ```bash
     sudo find "<your-data-folder>" -type f -links +1
@@ -282,13 +282,13 @@ If that doesn't fit, find your case:
    **Result:** Nothing is printed. If a file is listed, don't go on. Map an empty folder to `/data` and [restore a backup](03-keep-lodestar-safe.md#37-back-up-and-restore) there.
 5. In the same terminal, run the command for your setup. Replace `99:100` or `65532:65532` with the user the log says Lodestar runs as.
 
-   Unraid, with your own **Data** path if you changed it:
+   In the terminal on Unraid, with your own **Data** path if you changed it:
 
     ```bash
     chown -R 99:100 /mnt/cache/appdata/lodestar
     ```
 
-   Docker, where `<your-data-folder>` is the folder you mapped to `/data`:
+   In the terminal on a Docker host, where `<your-data-folder>` is the folder you mapped to `/data`:
 
     ```bash
     sudo chown -R 65532:65532 "<your-data-folder>"
@@ -321,7 +321,7 @@ To install with the named volume:
     mkdir lodestar && cd lodestar
     ```
 
-2. Download the compose file:
+2. In that folder, download the compose file:
 
     ```bash
     curl -fsSLO https://raw.githubusercontent.com/dvortsis/lodestar-v2/v0.6.1/docker-compose.yml
@@ -357,14 +357,14 @@ To install with the named volume:
     ```
 
    **Result:** Docker pulls the image and starts the container `lodestar`. The pinned image stays on v0.6.1.
-8. Check which address the web UI uses:
+8. In the same terminal, check which address the web UI uses:
 
     ```bash
     docker compose port lodestar 8090
     ```
 
    **Result:** The command prints `127.0.0.1:8090` by default, or your server's address, such as `192.168.1.20:8090`. If it prints `0.0.0.0:8090`, the web UI is open on every network the host has. Set that line under `ports:` in `docker-compose.yml` back to `"${LODESTAR_WEB_IP:-127.0.0.1}:8090:8090/tcp"`, and check that `.env` doesn't say `0.0.0.0`. Then run `docker compose up -d` again.
-9. Check that it is healthy:
+9. In the same terminal, check that it is healthy:
 
     ```bash
     docker inspect --format '{{.State.Health.Status}}' lodestar
@@ -379,7 +379,7 @@ Lodestar runs as user and group `65532` unless you set `PUID` and `PGID`. Keep t
 
 To keep the data in a folder you own instead:
 
-1. Find your user and group IDs:
+1. In a terminal on your Docker host, find your user and group IDs:
 
     ```bash
     id
@@ -395,7 +395,7 @@ To keep the data in a folder you own instead:
     ```
 
 4. Replace `- lodestar-data:/data` with `- ./data:/data`.
-5. Make the folder and start Lodestar:
+5. In the folder with `docker-compose.yml`, make the data folder and start Lodestar:
 
     ```bash
     mkdir data && docker compose up -d
@@ -430,7 +430,7 @@ The path in the variable is the path *inside* the container. Docker only shows L
 
 To add one with Docker Compose:
 
-1. Make the folder next to `docker-compose.yml`:
+1. In a terminal in the folder with `docker-compose.yml`, make the watch folder:
 
     ```bash
     mkdir watch
@@ -450,13 +450,13 @@ To add one with Docker Compose:
 
 3. Let Lodestar move files out of the folder. Lodestar sets the owner of **Data** only, so the watch folder is up to you:
    - **If you set `PUID` and `PGID` to your own user's numbers (recommended, simpler):** skip this step. The folder you made is already yours, and Lodestar runs as you.
-   - **Otherwise:** run the command below. Lodestar's user owns the folder, your group can still add files, and new files keep that group.
+   - **Otherwise:** run the command below in the same terminal. Lodestar's user then owns the folder, your group can still add files, and new files keep that group.
 
     ```bash
     sudo chown 65532:$(id -g) watch && sudo chmod 2775 watch
     ```
 
-4. Apply the change:
+4. Apply the change in the same terminal:
 
     ```bash
     docker compose up -d

@@ -85,7 +85,8 @@ for (const width of [320, 360])
 		);
 		// Line 1: Filters, Sort and View share it.
 		for (const b of [sort, view])
-			expect(Math.abs(b.y + b.height / 2 - (filters.y + filters.height / 2))).toBeLessThan(10);
+			expect(Math.abs(b.y + b.height / 2 - (filters.y + filters.height / 2))).toBeLessThan(2);
+		expect(filters.height).toBe(sort.height);
 		expect(view.right).toBeGreaterThanOrEqual(width - 16 - 1);
 		expect(view.right).toBeLessThanOrEqual(width - 16 + 1);
 		// Line 2: the count from the left edge, More at the end of the same line, below the button.
@@ -97,6 +98,62 @@ for (const width of [320, 360])
 		// phrasing got their row, 14 px, and the banner its gap, 8 px: X-va-search-bar-open).
 		expect((await box(row(page, 1))).y).toBeLessThanOrEqual(371);
 	});
+
+test('at 320 px "Relevance" fits before its arrow beside the longest view', async ({
+	page,
+	go,
+	mock
+}) => {
+	await page.setViewportSize({ width: 320, height: 900 });
+	server(mock, () => body(hits(3), { total: 3 }));
+	await open(page, go, '/search?q=lantern');
+	await page.getByTestId('view-select').selectOption('compact');
+	for (const select of [
+		page.getByRole('combobox', { name: 'Sort' }),
+		page.getByTestId('view-select')
+	])
+		await expect
+			.poll(() =>
+				select.evaluate((el: HTMLSelectElement) => {
+					const css = getComputedStyle(el);
+					const probe = document.createElement('span');
+					probe.style.cssText = `position:absolute;white-space:nowrap;font:${css.font}`;
+					probe.textContent = el.selectedOptions[0]!.text;
+					document.body.append(probe);
+					const need = probe.getBoundingClientRect().width;
+					probe.remove();
+					const room = el.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
+					return room - need;
+				})
+			)
+			.toBeGreaterThanOrEqual(-0.5);
+});
+
+test('at 320 px a long filter chip wraps inside the page', async ({ page, go, mock }) => {
+	await page.setViewportSize({ width: 320, height: 900 });
+	server(mock, () => body(hits(3), { total: 3 }));
+	await go(`/search?q=lantern+res%3A${'w'.repeat(60)}`);
+	const strip = page.getByTestId('filter-strip');
+	const remove = strip.getByRole('button', { name: /^Remove filter: / });
+	await expect(remove).toBeVisible();
+	const at = await box(remove);
+	expect(at.right).toBeLessThanOrEqual(320 - 16);
+	expect(at.width, 'the long words leave the button whole').toBe(24);
+});
+
+test('at 768 px the Filters button is as tall as the controls beside it', async ({
+	page,
+	go,
+	mock
+}) => {
+	await page.setViewportSize({ width: 768, height: 900 });
+	server(mock, () => body(hits(3), { total: 3 }));
+	await open(page, go, '/search?q=lantern');
+	const filters = await box(page.locator('#search-rail').getByRole('button', { name: 'Filters' }));
+	const sort = await box(page.getByRole('combobox', { name: 'Sort' }));
+	expect(filters.height).toBe(sort.height);
+	expect(filters.y).toBe(sort.y);
+});
 
 test('browse with nothing set has no Clear all; a filter brings it back', async ({
 	page,

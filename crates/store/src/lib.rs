@@ -540,6 +540,15 @@ impl Preparer {
         }
     }
 
+    /// A new preparer with this one's dictionaries and level, and nothing of
+    /// what it was doing.
+    pub fn renewed(&self) -> Preparer {
+        Preparer {
+            codec: self.codec.fork(),
+            archive_raw: self.archive_raw,
+        }
+    }
+
     /// The dictionary new blobs name, if any.
     pub fn dict_id(&self) -> Option<i64> {
         self.codec.active()

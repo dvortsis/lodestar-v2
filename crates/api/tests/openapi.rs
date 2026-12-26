@@ -46,6 +46,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("GET", "/torrents/{hash}/files"),
     ("GET", "/torrents/{hash}/siblings"),
     ("POST", "/torrents/upload"),
+    ("POST", "/torrents/{hash}/opened"),
     ("POST", "/compare"),
     ("GET", "/discover"),
     ("GET", "/insights/overview"),

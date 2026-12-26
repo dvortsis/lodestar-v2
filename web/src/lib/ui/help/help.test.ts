@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { m } from '$lib/paraglide/messages.js';
 import { setLocale } from '$lib/paraglide/runtime.js';
@@ -61,6 +62,22 @@ describe('help topics', () => {
 			expect(c.items.length, slug).toBeGreaterThan(0);
 			for (const item of c.items) expect(item(), slug).not.toMatch(/^help_/);
 			expect(c.guide, slug).toMatch(/^\d\d-[a-z-]+\.md(#[a-z0-9-]+)?$/);
+		}
+	});
+
+	it('links each topic to a part of the guide that exists', () => {
+		for (const slug of CHAPTER_ORDER) {
+			const [file, section] = CHAPTERS[slug].guide.split('#');
+			// As GitHub makes a heading's address: lower case, no punctuation, spaces as hyphens.
+			const sections = [
+				...readFileSync(`../docs/user/${file}`, 'utf8').matchAll(/^#+ (.+)$/gm)
+			].map((h) =>
+				h[1]!
+					.toLowerCase()
+					.replace(/[^\p{L}\p{N} -]/gu, '')
+					.replaceAll(' ', '-')
+			);
+			if (section) expect(sections, slug).toContain(section);
 		}
 	});
 

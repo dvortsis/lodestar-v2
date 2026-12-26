@@ -12,7 +12,7 @@
 	"discover_rising": "Rising",
 	"discover_rising_how": "Ranked by seeders gained per day over the last week.",
 	"discover_resolved": "Recently resolved",
-	"discover_resolved_how": "Torrents whose name did not say what they were, and that Lodestar has just identified.",
+	"discover_resolved_how": "Torrents whose name didn't say what they were, and that Lodestar has just identified.",
 	"discover_truncated": "More matched than are listed here.",
 	"discover_unavailable_search_disabled": "Search is turned off, so this can't be listed.",
 	"discover_unavailable_search_disabled_action": "Turn on search",

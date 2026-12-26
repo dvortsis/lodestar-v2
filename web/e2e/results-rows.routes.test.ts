@@ -253,8 +253,15 @@ for (const width of [320, 390, 1366]) {
 					expect(await title.evaluate((t) => t.scrollHeight - t.clientHeight)).toBeLessThanOrEqual(
 						0
 					);
-			// The parent's, in the parent's order.
-			await expect.poll(() => factsOf(page, 1)).toEqual(await factsOf(page, 0));
+			// The parent's, in the parent's order. In Compact at 320 px the parent also keeps room for its
+			// actions, which a version doesn't have, so it can show one fact fewer.
+			const parent = await factsOf(page, 0);
+			expect(parent.length).toBeGreaterThanOrEqual(2);
+			if (width === 320 && density === 'compact')
+				await expect
+					.poll(async () => (await factsOf(page, 1)).slice(0, parent.length))
+					.toEqual(parent);
+			else await expect.poll(() => factsOf(page, 1)).toEqual(parent);
 			expect(await cut(page)).toEqual([]);
 		});
 	}
@@ -431,42 +438,66 @@ for (const [width, scale] of [
 	});
 }
 
-for (const width of [390, 700]) {
-	test(`at 200% text, hovering covers the whole end of a title and none of its facts, ${width} px`, async ({
-		page,
-		mock
-	}) => {
-		await enlarge(page, 2);
-		await page.setViewportSize({ width, height: 900 });
-		const name = `${ALIKE}.1080p.BluRay.x264-GRP`;
-		server(mock, () =>
-			body(
-				[
-					hit({ id: 1, hash: hashOf(1), title: null, name }),
-					hit({ id: 2, hash: hashOf(2), title: ALIKE, name }),
-					hit({ id: 3, hash: hashOf(3), title: ALIKE, name, others: 3 })
-				],
-				{ collapsed: true, groups: 3 }
-			)
-		);
-		await page.goto('/search?q=lantern&density=comfortable');
-		await expect(page.locator('[data-keys-ready]')).toBeVisible();
-		await page.evaluate(() => document.fonts.ready.then(() => undefined));
-		for (const i of [0, 1, 2]) {
-			const row = page.locator(`main [data-index="${i}"]`);
-			await row.hover({ position: { x: 20, y: 20 } });
-			await expect(row.locator('.rr-actions')).toHaveCSS('opacity', '1');
-			const gaps = await row.evaluate((el) => {
-				const at = (s: string) => el.querySelector(s)!.getBoundingClientRect();
-				const actions = at('.rr-actions').bottom;
-				return { title: actions - at('.rr-title').bottom, facts: at('.rr-facts').top - actions };
-			});
-			// The last of the title's line is the space under its letters.
-			expect(gaps.title, `row ${i}`).toBeGreaterThanOrEqual(-3);
-			expect(gaps.facts, `row ${i}`).toBeGreaterThanOrEqual(-3);
-		}
-	});
-}
+for (const density of ['comfortable', 'compact'] as const)
+	for (const [width, scale] of [
+		[320, 1],
+		[390, 1],
+		[600, 1],
+		[760, 1],
+		[1366, 1],
+		[390, 2],
+		[700, 2]
+	] as const) {
+		test(`hovering a ${density} row covers no text and moves none, ${width} px at ${scale * 100}% text`, async ({
+			page,
+			mock
+		}) => {
+			if (scale > 1) await enlarge(page, scale);
+			await page.setViewportSize({ width, height: 900 });
+			const name = `${ALIKE}.1080p.BluRay.x264-GRP`;
+			server(mock, () =>
+				body(
+					[
+						hit({ id: 1, hash: hashOf(1), title: null, name }),
+						hit({ id: 2, hash: hashOf(2), title: ALIKE, name }),
+						hit({ id: 3, hash: hashOf(3), title: ALIKE, name, others: 3 })
+					],
+					{ collapsed: true, groups: 3 }
+				)
+			);
+			await page.goto(`/search?q=lantern&density=${density}`);
+			await expect(page.locator('[data-keys-ready]')).toBeVisible();
+			await page.evaluate(() => document.fonts.ready.then(() => undefined));
+			for (const i of [0, 1, 2]) {
+				const row = page.locator(`main [data-index="${i}"]`);
+				// Every text line's box, as far as its own line shows it.
+				const lines = () =>
+					row.evaluate((el) =>
+						[...el.querySelectorAll('.rr-title, .rr-raw, .rr-facts > *, .cl-others')]
+							.map((e) => {
+								const r = e.getBoundingClientRect();
+								const line = e.parentElement!.getBoundingClientRect();
+								const shown = r.width > 1 && r.height > 1 && r.top < line.bottom - 1;
+								return shown ? [r.left, r.top, r.right, r.bottom].map(Math.round) : null;
+							})
+							.filter((r) => r !== null)
+					);
+				await page.mouse.move(0, 0);
+				const before = await lines();
+				expect(before.length).toBeGreaterThan(2);
+				await row.hover({ position: { x: 20, y: 20 } });
+				await expect(row.locator('.rr-actions')).toHaveCSS('opacity', '1');
+				expect(await lines(), `row ${i} moves nothing`).toEqual(before);
+				const a = (await row.locator('.rr-actions').boundingBox())!;
+				// 3 px: the last of a line is the space under its letters.
+				const covered = before.filter(
+					([l, t, r, b]) =>
+						l! < a.x + a.width - 1 && r! > a.x + 1 && t! < a.y + a.height - 3 && b! > a.y + 3
+				);
+				expect(covered, `row ${i} covers nothing`).toEqual([]);
+			}
+		});
+	}
 
 test('forced colours keep a rule between rows, and cut nothing for it', async ({ page, mock }) => {
 	await page.emulateMedia({ forcedColors: 'active' });

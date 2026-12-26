@@ -15,6 +15,8 @@ use lodestar_companions::adapter::{Limits as ProbeLimits, RequestPath};
 use lodestar_companions::configure::{InterfaceName, Socks5Proxy};
 use lodestar_companions::detect::CompanionHttp;
 use lodestar_companions::inputs::{CompanionId, PortNumber};
+#[cfg(target_os = "linux")]
+use lodestar_companions::manager::LOG_WENT_BACK;
 use lodestar_companions::manager::{
     Launch, Outcome, Prelaunch, Routes, Run, Supervised, launch_env,
 };
@@ -86,9 +88,19 @@ impl World {
     }
 
     async fn supervised_at(&self, bindings: Option<Arc<Bindings>>, t: Timings) -> Supervised {
+        self.supervised_by(bindings, t, Vec::new()).await
+    }
+
+    /// The same, its launcher started with `args`.
+    async fn supervised_by(
+        &self,
+        bindings: Option<Arc<Bindings>>,
+        t: Timings,
+        args: Vec<std::ffi::OsString>,
+    ) -> Supervised {
         let launcher = Launcher {
             exe: std::env::current_exe().unwrap(),
-            args: Vec::new(),
+            args,
         };
         let sandbox = Sandbox::new(Limits::default(), launcher).unwrap();
         let data = self.data.path().to_path_buf();
@@ -269,6 +281,65 @@ async fn a_start_that_is_never_made_is_told_early() {
     assert_eq!(s.outcome(&id), None);
     s.stop(&id).await;
     assert_eq!(s.outcome(&id), None);
+}
+
+/// The launcher's process ([`Sandbox`]), when a test starts it as one.
+#[cfg(target_os = "linux")]
+#[test]
+fn fake_launcher() {
+    use lodestar_companions::supervise::limits_linux::{PLAN_ENV, run_launcher};
+    if std::env::var_os(PLAN_ENV).is_some() {
+        std::process::exit(run_launcher());
+    }
+}
+
+/// What an undone update printed stays in the log, ahead of the version
+/// that runs again, until the start after that. No other start keeps any.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_log_of_an_undone_update_is_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::geteuid().is_root() {
+        println!("skipped: no companion is started as root");
+        return;
+    }
+    let w = World::new(Some(RouteKind::Direct));
+    w.state.send_replace(RouteState::Up);
+    let args = ["--exact", "fake_launcher", "--nocapture"].map(Into::into);
+    let s = w.supervised_by(None, Timings::default(), args.into()).await;
+    let run = async |says: &str| {
+        let l = w.launch("prowlarr", 9696);
+        std::fs::write(&l.executable, format!("#!/bin/sh\necho {says}\nsleep 60\n")).unwrap();
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(&l.executable, mode).unwrap();
+        let id = l.id.clone();
+        s.start(l).await.unwrap();
+        let until = tokio::time::Instant::now() + WAIT;
+        loop {
+            let mut lines = s.logs(&id).unwrap();
+            // The test harness that stands in for the launcher speaks too.
+            lines.retain(|l| !l.is_empty() && l != "running 1 test");
+            if lines.last().is_some_and(|l| l == says) {
+                return lines;
+            }
+            let now = *s.status(&id).unwrap().borrow();
+            assert!(
+                tokio::time::Instant::now() < until,
+                "{says}: {lines:?} {now:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    let id = CompanionId::parse("prowlarr").unwrap();
+    assert_eq!(run("one").await, ["one"]);
+    s.stop(&id).await;
+    assert_eq!(run("two").await, ["two"]);
+    s.stop(&id).await;
+    s.keep_log(&id);
+    assert_eq!(run("three").await, ["two", LOG_WENT_BACK, "three"]);
+    s.stop(&id).await;
+    assert_eq!(run("four").await, ["four"]);
+    s.stop(&id).await;
 }
 
 /// Serve's shutdown stops what runs, and nothing starts after it.

@@ -55,12 +55,18 @@ struct Fixture {
 #[derive(Debug, Default)]
 struct Recorder {
     interest: Mutex<Vec<i64>>,
+    opened: Mutex<Vec<i64>>,
     searches: Mutex<Vec<Option<usize>>>,
 }
 
 impl ApiEvents for Recorder {
     fn interest(&self, id: i64) {
         self.interest.lock().unwrap().push(id);
+    }
+
+    fn opened(&self, id: i64) {
+        self.opened.lock().unwrap().push(id);
+        self.interest(id);
     }
 
     fn searched(&self, _took: std::time::Duration, total: Option<usize>) {
@@ -517,6 +523,19 @@ async fn swarm_health_in_search_and_detail() {
     assert!(hits[1]["last_seen_at"].is_i64());
     assert_eq!(*f.events.searches.lock().unwrap(), [Some(2)]);
     assert_eq!(f.events.interest.lock().unwrap().len(), 2, "top hits");
+    // One asked for a single hit is a count or a lookup, not a page
+    // somebody looks at (X-open-means-open).
+    for q in ["", "&hidden=true&exact=true"] {
+        let uri = format!("/api/v1/search?limit=1{q}");
+        let (status, _, body) = call(&f.app, get(&uri, c)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            (&body["total"], body["hits"].as_array().unwrap().len()),
+            (&json!(2), 1)
+        );
+    }
+    assert_eq!(f.events.interest.lock().unwrap().len(), 2, "counted");
+    f.events.searches.lock().unwrap().truncate(1);
 
     let (status, _, body) = call(&f.app, get("/api/v1/search?q=seeders:%3E%3D10", c)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -581,11 +600,13 @@ async fn swarm_health_in_search_and_detail() {
     let week = &body["swarm_history"]["weekly"][0];
     assert_eq!(week["at"].as_i64().unwrap() % (7 * 86_400), 0);
     assert_eq!(body["swarm_suspect"], false);
-    assert_eq!(
-        f.events.interest.lock().unwrap().len(),
-        1,
-        "a detail view is interest"
-    );
+    let interest = &f.events.interest;
+    assert!(interest.lock().unwrap().is_empty(), "loaded, not opened");
+    let uri = format!("/api/v1/torrents/{}/opened", f.hashes[0]);
+    let (status, _, _) = call(&f.app, post(&uri, c, json!({}))).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(interest.lock().unwrap().len(), 1, "opening is interest");
+    assert_eq!(f.events.opened.lock().unwrap().len(), 1);
 
     let (_, _, body) = call(&f.app, get(&format!("/api/v1/torrents/{}", f.hashes[1]), c)).await;
     assert_eq!(body["seeders"], Value::Null, "never scraped");

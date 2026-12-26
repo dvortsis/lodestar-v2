@@ -5,6 +5,7 @@
 	// only when something does (the drawer's first view is size-limited, §10.1).
 	import { sourceLabel } from '$lib/format/label-source';
 	import { m } from '$lib/paraglide/messages.js';
+	import { part } from '$lib/ui/part/part';
 	import type { Provenance } from './types';
 
 	let { provenance, level = 3 }: { provenance: Provenance; level?: number } = $props();
@@ -21,7 +22,7 @@
 	$effect(() => {
 		if (differing.length && !asked) {
 			asked = true;
-			void import('./Differences.svelte').then((mod) => (Differences = mod.default));
+			void part(import('./Differences.svelte')).then((c) => (Differences = c));
 		}
 	});
 </script>

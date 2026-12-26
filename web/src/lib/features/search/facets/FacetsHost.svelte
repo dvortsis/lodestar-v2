@@ -14,6 +14,7 @@
 	import { m } from '$lib/paraglide/messages.js';
 	import { search, type Ast } from '$lib/state/search.svelte';
 	import Button from '$lib/ui/controls/Button.svelte';
+	import { loaded, missed, part } from '$lib/ui/part/part';
 	import { chipClauses } from '../query/clauses';
 	import { ensureSearchPath } from '../query/path';
 	import { results } from '../results/results.svelte';
@@ -62,7 +63,7 @@
 	let Rail = $state<typeof import('./FacetRail.svelte').default>();
 	let Sheet = $state<typeof import('$lib/ui/overlays/Sheet.svelte').default>();
 	$effect(() => {
-		if (wanted && !Rail) void import('./FacetRail.svelte').then((mod) => (Rail = mod.default));
+		if (wanted && !loaded(Rail)) void part(import('./FacetRail.svelte')).then((c) => (Rail = c));
 	});
 
 	// "Show more" per facet (up to 100 values), kept across queries.
@@ -145,7 +146,11 @@
 	async function openSheet() {
 		staged = base;
 		void preview.load({ ast: null, sort: '', hidden: false, lease: null }); // forget the last session's
-		Sheet ??= (await import('$lib/ui/overlays/Sheet.svelte')).default;
+		try {
+			Sheet ??= (await import('$lib/ui/overlays/Sheet.svelte')).default;
+		} catch {
+			return missed();
+		}
 		open = true;
 	}
 	function show() {
@@ -197,7 +202,7 @@
 		</aside>
 	{:else}
 		<div data-testid="facet-host">
-			<Button onclick={() => void openSheet()} data-testid="facet-open">
+			<Button dense onclick={() => void openSheet()} data-testid="facet-open">
 				<Sliders class="size-(--icon-size-row)" aria-hidden="true" />
 				{count
 					? m.search_facets_button({ count: formatCount(count, locale) })

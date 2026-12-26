@@ -8,7 +8,7 @@ Only the owner approves, on the run's page: **Review deployments**, tick `releas
 
 | | Job that waits | Starts after | What your approval makes public | Runs for |
 |---|---|---|---|---|
-| 1 | `MSI and portable zip (windows x86_64)` | the version check and the web UI build | **No release.** It builds and tests the Windows packages, the update from every released version's MSI included. The attestation job then runs by itself and records every package's checksum in GitHub's public attestation log. | 18 min |
+| 1 | `MSI and portable zip (windows x86_64)` | the version check and the web UI build | **No release.** It builds and tests the Windows packages, the update from every released version's MSI and from the newest one's portable ZIP included. The attestation job then runs by itself and records every package's checksum in GitHub's public attestation log. | 18 min |
 | 2 | `draft GitHub release` | every package, the attestation, the Docker smoke test (the update from every released version's image included) and the arm64 build, all green | **Nothing.** It signs `SHA256SUMS` and makes a draft that only people with write access to the repository see. | Under 1 min |
 | 3 | `publish (amd64 + arm64)` | the draft | **The Docker images:** `:X.Y.Z`, and `:X.Y` and `:latest` when this is the newest version of its line and of all. Docker users can update from here on. | 21 min |
 | 4 | `publish release and update manifest` | the images | **The GitHub release, then the signed update list.** Installed copies see the update from here on. | Under 1 min |
@@ -60,7 +60,7 @@ python3 .github/scripts/release_verify.py vX.Y.Z
 
 It downloads every file and compares it with the signed checksums, and checks the build records, the image tags and both update lists. The last line is **ALL FINE**, **WRONG** with the part that is, or **NOT ALL KNOWN** when something didn't answer. **In the first minutes after publishing,** GitHub may not show everything yet. The script tries again for only about 17 seconds. So wait a few minutes and run it again before you believe a WRONG. If it still says so, tell the owner at once: people may be installing it.
 
-**Then** add the released version to the update test, so the next release is tested against it (`packaging/smoke/released.json`). It's one line in `crates/lodestar/tests/fixtures/make-library.sh`, one run of that script, a README beside the library, and one row. An agent session does this. If it's forgotten, the next release stops in its first job and names the missing version.
+**Then** add the released version to the update test, so the next release is tested against it (`packaging/smoke/released.json`). It's one line in `crates/lodestar/tests/fixtures/make-library.sh`, one run of that script, a README beside the library, and one row with the checksums of the image, the MSI, the tarball and the ZIP. The image and the MSI are updated from every row; **the Linux service and the portable ZIP only from the newest row,** so that test moves on with each release. An agent session does this. If it's forgotten, the next release stops in its first job and names the missing version.
 
 A version that was tagged but never released gets an entry with the reason instead of a row: `{"version": "X.Y.Z", "never_released": "…"}`.
 

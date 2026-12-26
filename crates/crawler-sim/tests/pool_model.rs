@@ -277,7 +277,7 @@ async fn run(seed: u64) {
         }
         // The recount runs in the snapshot (in a debug build); a pool that
         // died answers nothing and has finished.
-        let queue = handle.snapshot().await;
+        let queue = handle.snapshot().await.unwrap();
         assert!(
             !task.is_finished(),
             "seed {seed} step {step}: the pool stopped"

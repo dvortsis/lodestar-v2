@@ -88,6 +88,8 @@ export const NOTICE_ORDER = [
 	'check_not_saved',
 	'pending_unwritable',
 	'bad_overlay',
+	'install_restart',
+	'rollback_pending',
 	'install_failed',
 	'install_blocked',
 	'install_blocked_off',

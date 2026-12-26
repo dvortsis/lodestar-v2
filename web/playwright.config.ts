@@ -23,7 +23,7 @@ import { RIVERSTONE, rotationSeed, sampleThemes } from './e2e/support/themes';
 //                                 --project=docs or E2E_DOCS=1; `npm run docs:shots`)
 //   pseudo                        every route built from the pseudo-locale catalogue (longer, accented
 //                                 messages): overflow, clipping and hard-coded English, desktop and
-//                                 phone. Its own build and server (nightly; opt-in: --project=pseudo
+//                                 phone. Its own build and server (pull requests, nightly; opt-in: --project=pseudo
 //                                 or E2E_PSEUDO=1); see scripts/pseudo-locale.mjs
 //   all-themes                    axe on every route in all 48 themes + the 46-theme key-route
 //                                 baselines (nightly; opt-in: --project=all-themes or E2E_ALL_THEMES=1)

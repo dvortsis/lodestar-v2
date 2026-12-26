@@ -107,7 +107,7 @@ it('shows a safe error and allows explicit retry', async () => {
 	render(SettingsExport);
 	const button = screen.getByRole('button', { name: 'Download saved settings' });
 	await fireEvent.click(button);
-	await until(() => expect(screen.getByRole('status').textContent).toContain('Could not download'));
+	await until(() => expect(screen.getByRole('status').textContent).toContain("Couldn't download"));
 	expect(document.body.textContent).not.toContain('private-path-or-response');
 	expect(create).not.toHaveBeenCalled();
 	await fireEvent.click(button);

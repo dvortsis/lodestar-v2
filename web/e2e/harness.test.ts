@@ -3,6 +3,7 @@ import { animationsEnded, expectNoA11yViolations } from './a11y';
 import { loadOperations, OpenApiMock, type OperationId, type Spec } from './mock/openapi-mock';
 import { fullPageAt, snapshotName } from './support/policy';
 import { rotationSeed, sampleThemes, OTHER_THEMES, ALL_THEMES } from './support/themes';
+import { settle } from './support/settle';
 import { expect, test } from './support/test';
 
 const fetchJson = (page: import('@playwright/test').Page, url: string, init?: RequestInit) =>
@@ -312,5 +313,41 @@ test.describe('axe waits until the page stands still', () => {
 	test("an animation that doesn't end in time is named", async ({ page }) => {
 		await show(page, '#000', 'fade 600s linear');
 		await expect(animationsEnded(page, 3_000)).rejects.toThrow(/fade on <main/);
+	});
+});
+
+test.describe('a settled page', () => {
+	test('is never the screen for a page that isn’t there', async ({ page }) => {
+		await page.goto('/insights/zzword');
+		await expect(settle(page, {})).rejects.toThrow(/\/insights\/zzword is a page that isn’t there/);
+		await page.goto('/insights/discover');
+		await settle(page, { heading: 'Discover' });
+	});
+});
+
+test.describe('route handlers', () => {
+	test('one still at work when the test ends doesn’t fail it', async ({ page }) => {
+		let fetched = () => {};
+		const atWork = new Promise<void>((done) => (fetched = done));
+		await page.route('**/_app/version.json', async (route) => {
+			const response = await route.fetch();
+			const closed = page.waitForEvent('close', { timeout: 0 });
+			fetched();
+			await closed;
+			await response.text();
+		});
+		await page.goto('/search');
+		await page.evaluate(() => void fetch('/_app/version.json').catch(() => {}));
+		await atWork;
+	});
+
+	test('one that throws while the test runs fails it', async ({ page }) => {
+		test.fail();
+		await page.route('**/_app/version.json', () => {
+			throw new Error('thrown by the handler');
+		});
+		await page.goto('/search');
+		// The request is never answered: only the handler's error can end this test before its time.
+		await page.evaluate(() => fetch('/_app/version.json').then(() => {}));
 	});
 });

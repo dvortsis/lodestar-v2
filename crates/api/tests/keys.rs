@@ -34,6 +34,7 @@ struct Fixture {
     app: Router,
     auth: Arc<Auth>,
     store: Arc<Mutex<Store>>,
+    opened: Arc<Opened>,
     dir: tempfile::TempDir,
 }
 
@@ -74,6 +75,7 @@ fn fixture_with(frozen: bool) -> Fixture {
     }
     let auth = Arc::new(auth);
     let store = Arc::new(Mutex::new(store));
+    let opened = Arc::new(Opened::default());
     let state = ApiState {
         auth: auth.clone(),
         index: None,
@@ -85,7 +87,7 @@ fn fixture_with(frozen: bool) -> Fixture {
         adult: Default::default(),
         insights: None,
         hot: None,
-        events: None,
+        events: Some(opened.clone()),
     };
     let guarded = Router::new()
         .merge(auth::key_or_session(
@@ -110,8 +112,92 @@ fn fixture_with(frozen: bool) -> Fixture {
         app,
         auth,
         store,
+        opened,
         dir,
     }
+}
+
+/// The torrents the API reports as opened.
+#[derive(Debug, Default)]
+struct Opened(Mutex<Vec<i64>>);
+
+impl lodestar_api::ApiEvents for Opened {
+    // An opening is interest too, so this counts both.
+    fn interest(&self, id: i64) {
+        self.0.lock().unwrap().push(id);
+    }
+
+    fn searched(&self, _: std::time::Duration, _: Option<usize>) {}
+}
+
+/// X-verify-opened-first: only a signed-in person opens a torrent. An app
+/// reads many with its key, and nobody looks at them.
+#[tokio::test]
+async fn only_a_signed_in_person_opens_a_torrent() {
+    let f = fixture();
+    let cookie = signed_in(&f).await;
+    let (_, key) = make_key(&f, &cookie, "api_key", json!(["search", "torznab"])).await;
+    let raw = b"d6:lengthi5e4:name7:Open Me12:piece lengthi65536e6:pieces20:AAAAAAAAAAAAAAAAAAAAe";
+    let info = lodestar_metainfo::Info::parse(raw).unwrap();
+    let id = {
+        let mut store = f.store.lock().unwrap();
+        let source = store.register_source("dht", "1", 0).unwrap();
+        store
+            .insert(&[lodestar_store::NewTorrent {
+                info: &info,
+                raw_info: Some(raw),
+                discovered_at: 0,
+                metadata_at: 0,
+                extra_flags: 0,
+                source,
+            }])
+            .unwrap()[0]
+            .id()
+    };
+    let hash: String = (info.primary_hash().0.iter())
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let detail = format!("/api/v1/torrents/{hash}");
+    let r = send(
+        &f.app,
+        get_with(&detail, &[("x-api-key", &key)]),
+        fresh_ip(),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let uri = format!("{detail}/opened");
+    let open = |headers: &[(&str, &str)]| {
+        let mut b = Request::post(&uri).header(header::CONTENT_TYPE, "application/json");
+        for (k, v) in headers {
+            b = b.header(*k, *v);
+        }
+        b.body(Body::empty()).unwrap()
+    };
+    for headers in [&[][..], &[("x-api-key", key.as_str())]] {
+        let r = send(&f.app, open(headers), fresh_ip()).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text);
+    }
+    assert_eq!(*f.opened.0.lock().unwrap(), [0; 0]);
+    let r = send(&f.app, open(&[("cookie", &cookie)]), fresh_ip()).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text);
+    assert_eq!(*f.opened.0.lock().unwrap(), [id]);
+    // One nobody has stored answers the same, and is nobody's to ask for.
+    let unknown = format!("/api/v1/torrents/{}/opened", "0".repeat(40));
+    let r = send(
+        &f.app,
+        req(Method::POST, &unknown, Some(&cookie), Some(json!({}))),
+        fresh_ip(),
+    )
+    .await;
+    assert_eq!((r.status, &*r.text), (StatusCode::NO_CONTENT, ""));
+    assert_eq!(f.opened.0.lock().unwrap().len(), 1);
+    // From another site, never.
+    let mut foreign = open(&[("cookie", &cookie), ("host", "lodestar.example")]);
+    let origin = "https://elsewhere.example".parse().unwrap();
+    foreign.headers_mut().insert(header::ORIGIN, origin);
+    let r = send(&f.app, foreign, fresh_ip()).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text);
+    assert_eq!(f.opened.0.lock().unwrap().len(), 1);
 }
 
 struct Reply {

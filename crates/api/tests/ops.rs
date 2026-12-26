@@ -285,6 +285,7 @@ impl OpsApi for FakeOps {
         Box::pin(async move {
             StatsResponse {
                 data_bytes: Some(1 << 30),
+                dht_enabled: true,
                 disk_free_bytes: None,
                 fetched_per_hour: Some(1260.0),
                 harvested_per_hour: None,

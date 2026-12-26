@@ -36,7 +36,9 @@ export const KNOWN_CODES = [
 	'start_no_answer',
 	'start_ended',
 	'start_not_made',
-	'start_port_taken'
+	'start_port_taken',
+	'start_noexec',
+	'start_noexec_unknown'
 ] as const;
 export type KnownCode = (typeof KNOWN_CODES)[number];
 export type Failure = KnownCode | 'other';

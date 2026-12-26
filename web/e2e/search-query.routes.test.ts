@@ -93,7 +93,7 @@ test('the bar is a combobox in a search landmark, with its message line', async 
 	await expect(editor(page)).toHaveAttribute('aria-describedby', 'search-query-message');
 	await expect(editor(page)).toHaveAttribute('aria-expanded', 'false');
 	const box = await editor(page).boundingBox();
-	expect(box!.height).toBe(48); // --query-bar-height
+	expect(box!.height).toBe(48); // a line of 24 px and its padding
 });
 
 test('typed tokens get their classes', async ({ page, go }) => {

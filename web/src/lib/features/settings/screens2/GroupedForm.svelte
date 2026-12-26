@@ -60,7 +60,7 @@
 		if (!spec) return;
 		if (spec.advanced) {
 			expanded[spec.group] = true;
-			await import('./Advanced.svelte');
+			await import('./Advanced.svelte').catch(() => {}); // its own place says so
 		}
 		await loadControls([widgetFor(spec)]);
 		await tick();

@@ -8,6 +8,7 @@ import { pressLikeSafari } from './support/safari-press';
 import { test } from './support/test';
 import { enlarge } from './support/text-size';
 
+const FIELD = '[data-testid="query-editor"]';
 const bar = (page: Page) => page.locator('[data-search-bar]');
 const field = (page: Page) => page.getByRole('combobox', { name: 'Search torrents' });
 const button = (page: Page, name: string) => bar(page).getByRole('button', { name, exact: true });
@@ -347,3 +348,51 @@ test('the toolbar has two text sizes, and room before the banner', async ({ page
 	};
 	await expect.poll(gap).toBe(8);
 });
+
+for (const text of [1, 2])
+	for (const width of [320, 1366])
+		test(`the field holds its text and nothing jumps, ${width} px, ${text * 100}% text`, async ({
+			page,
+			mock
+		}) => {
+			server(mock, () => body(hits(3)));
+			mock.on('suggest', {
+				items: [
+					{
+						kind: 'title',
+						text: 'Lantern',
+						insert: 'Lantern',
+						replace: { start: 0, end: 4 },
+						count: 3
+					}
+				]
+			});
+			await page.setViewportSize({ width, height: 800 });
+			if (text > 1) await enlarge(page, text);
+			let start = () => {};
+			const started = new Promise<void>((done) => (start = done));
+			await page.route('**/_app/**/*.js', async (route) => {
+				await started;
+				await route.continue();
+			});
+			await page.goto('/search', { waitUntil: 'commit' });
+			const box = async (root: string) => (await page.locator(`${root} ${FIELD}`).boundingBox())!;
+			await expect(page.locator(`#boot-h1 ${FIELD}`)).toBeVisible();
+			await page.evaluate(() => document.fonts.ready);
+			// The bar painted before the app starts, then the real one in its place.
+			const painted = await box('#boot-h1');
+			expect(painted.height).toBe(24 * text + 24);
+			start();
+			await expect(field(page)).toBeVisible();
+			expect(await box('main#main')).toEqual(painted);
+			const whole = (el: Element) => el.scrollHeight <= el.clientHeight;
+			expect(await page.locator(`${FIELD} + span`).evaluate(whole)).toBe(true);
+			await field(page).click();
+			await page.keyboard.type('lant');
+			// The suggestions hang under the field, not over it.
+			const list = page.getByRole('listbox');
+			await expect(list).toBeVisible();
+			expect(await field(page).evaluate(whole)).toBe(true);
+			const { y, height } = await box('main#main');
+			expect((await list.boundingBox())!.y).toBe(y + height + 9);
+		});

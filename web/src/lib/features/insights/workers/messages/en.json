@@ -9,7 +9,7 @@
 	"insights_workers_worker": "Worker {id}",
 	"insights_workers_title": "By worker",
 	"insights_workers_note": "Counts for the chosen range. Workers are listed by id; this server's own crawler is first.",
-	"insights_workers_note_fetch": "The loss reason filter does not narrow this table.",
+	"insights_workers_note_fetch": "The loss reason filter doesn't narrow this table.",
 	"insights_workers_col_worker": "Worker",
 	"insights_workers_col_granted": "Granted",
 	"insights_workers_col_rediscovered": "Rediscovered",

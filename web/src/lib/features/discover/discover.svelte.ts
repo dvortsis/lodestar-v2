@@ -65,23 +65,27 @@ export class Discover {
 	#answeredOnce = false;
 	/** The next first page is a list starting over. */
 	#over = false;
+	/** The list has started over by itself: once, until a new list or a Retry. */
+	#again = false;
 	#seq = 0;
 
 	/** Shows `type`: restarts paging, keeps the previous rows up until the answer arrives. */
 	show(type: string | null): void {
 		const changed = type !== this.type || this.loads === 0;
+		this.#again = false;
 		if (changed) this.#over = false;
 		this.type = type;
 		void this.#first(changed);
 	}
 
 	retry(): void {
+		this.#again = false;
 		void this.#first(false);
 	}
 
 	/** Retry after a failed page. */
 	retryMore(): void {
-		this.moreFailed = false;
+		this.moreFailed = this.#again = false;
 		this.more();
 	}
 
@@ -103,8 +107,8 @@ export class Discover {
 			})
 			.catch((e: unknown) => {
 				if (isAbort(e) || mine !== this.#seq) return;
-				if (mustRestartPaging(e)) {
-					this.#over = true;
+				if (mustRestartPaging(e) && !this.#again) {
+					this.#over = this.#again = true;
 					void this.#first(false);
 					return;
 				}

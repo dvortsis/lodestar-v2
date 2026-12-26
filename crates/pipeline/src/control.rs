@@ -3,10 +3,11 @@
 //! Insights annotates, live source priorities and stored states, and the
 //! sampled counters behind `/stats` rates and the reachability check.
 //!
-//! - **Pause** stops harvesting and metadata fetching: the DHT node stops
-//!   sampling, lookups, scrapes and harvests but keeps answering other
-//!   nodes (`NodeHandle::set_paused`), and the fetch pool starts no
-//!   fetches or lookups (`PoolHandle::set_paused`). What's in flight
+//! - **Pause** stops harvesting, metadata fetching and swarm scrapes: the
+//!   DHT node stops sampling, lookups, scrapes and harvests but keeps
+//!   answering other nodes (`NodeHandle::set_paused`), the fetch pool
+//!   starts no fetches or lookups (`PoolHandle::set_paused`), and no
+//!   tracker is asked (`HealthHandle::set_paused`). What's in flight
 //!   finishes or times out; the writer and indexer go on. The paused
 //!   state itself is the settings registry's (`crawler.paused`): after
 //!   each change the binary calls [`Control::sync`], which applies the
@@ -1075,6 +1076,10 @@ impl Control {
                 dht.set_paused(true);
             }
         }
+        // The scrape scheduler, which started as the pool did.
+        if let Some(health) = monitor.health() {
+            health.set_paused(paused || held || vpn.is_some());
+        }
         // What a pinning plugin was built with: the start's credentials.
         // This relies on nothing writing a credential between the plugin's
         // build and here. That holds by construction: credentials are
@@ -1224,12 +1229,17 @@ impl Control {
         if self.state().paused == paused {
             return false;
         }
-        // Pausing stops the pool first, so it asks the DHT nothing more.
+        // Pausing stops the pool and the scrapes first, so they ask the DHT
+        // nothing more.
         // Resuming starts the DHT first: the node forwards the change ahead
         // of any later peer request on the same command channel, so the
         // pool's requeued lookups never reach a still-paused actor and wait
-        // out a refusal back-off.
+        // out a refusal back-off. The scrapes come last, for the same
+        // reason.
         if paused {
+            if let Some(health) = self.inner.monitor.health() {
+                health.set_paused(true);
+            }
             self.inner.monitor.pool().set_paused(true).await;
         }
         if let Some(dht) = &self.inner.dht {
@@ -1237,6 +1247,9 @@ impl Control {
         }
         if !paused {
             self.inner.monitor.pool().set_paused(false).await;
+            if let Some(health) = self.inner.monitor.health() {
+                health.set_paused(false);
+            }
         }
         {
             let mut st = self.state();

@@ -74,7 +74,6 @@ const LEFT_OUT: Readonly<Record<string, string>> = {
 	'logging-danger': 'only with files that hold torrent details; Log files is found',
 	'logging-never': 'a list with nothing to set, under Data in log lines',
 	'logging-preview': 'under Events',
-	'outputs-adult': 'under bitmagnet export',
 	'outputs-key-new': 'under Torznab',
 	'overview-attention': 'the Overview itself',
 	'overview-changed': 'the Overview itself',

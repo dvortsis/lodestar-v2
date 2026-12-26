@@ -157,7 +157,7 @@
 
 <div class="mx-auto flex max-w-xl flex-col gap-6 px-4 py-8" data-testid="wizard">
 	<header class="flex flex-col gap-1">
-		<h1 class="w-fit max-w-full text-display font-semibold text-base-content">
+		<h1 class="w-fit max-w-full text-display font-semibold text-base-content outline-none">
 			{m.wizard_title()}
 		</h1>
 		<p class="text-body text-muted-text">{m.wizard_lead()}</p>

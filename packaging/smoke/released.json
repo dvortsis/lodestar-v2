@@ -3,18 +3,24 @@
     "version": "0.5.1",
     "library": "v051",
     "image": "sha256:2ffce5cb9988b3173a46aeafb2a62e24cf66962da39d3286da0adbbd5d864c17",
-    "msi": "a942f6344c0ad8a4189bcbf514ebfd905d4bdf8c51b03750a0ba9bfd8c8c4072"
+    "msi": "a942f6344c0ad8a4189bcbf514ebfd905d4bdf8c51b03750a0ba9bfd8c8c4072",
+    "tarball": "f0271d1e3c5beaae52a5204b55ab3f5121f60da42f651fde91ae8b9d688284ba",
+    "zip": "e00d14f5e75a71421bc54d3b0434d9be6cf8e07ff1da834d5f795ed9ad58376b"
   },
   {
     "version": "0.6.0",
     "library": "v060",
     "image": "sha256:b2b9bc72c6c15516fc6b3e42a804d42dd803a53eaa9cb32855ea5288ed22b4f0",
-    "msi": "de6767bc747b31c77ffc26c85946cd258435a12b8da5f10f311f4264069d419e"
+    "msi": "de6767bc747b31c77ffc26c85946cd258435a12b8da5f10f311f4264069d419e",
+    "tarball": "d044991cbbaa4c1c4ad4e87059c2d04a7265513fe4515e2be2e7ae7967d76a76",
+    "zip": "6bc8605b8200930527c666f023a33a5c8ff81962b3a39c182436862be4035921"
   },
   {
     "version": "0.6.1",
     "library": "v061",
     "image": "sha256:8f1f901a9421db10942fa1f5ac5d90e70e32c396ec04c0f7671382e76e8d5a9d",
-    "msi": "6be02d5ef4ad32206122ce4b400239a9c7a26a46a76ac22264dd004210907784"
+    "msi": "6be02d5ef4ad32206122ce4b400239a9c7a26a46a76ac22264dd004210907784",
+    "tarball": "ffe054617889161577e38944a2c6d3bce53ecf896b66137886d253bb6ee2694a",
+    "zip": "bae968f2b23e965d74fbce2fab18eb776b4cb40501ededc1a93f10fbba6e3849"
   }
 ]

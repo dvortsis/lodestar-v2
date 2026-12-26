@@ -183,6 +183,7 @@ impl OpsApi for Ops {
         Box::pin(async {
             StatsResponse {
                 data_bytes: None,
+                dht_enabled: true,
                 disk_free_bytes: None,
                 fetched_per_hour: None,
                 harvested_per_hour: None,

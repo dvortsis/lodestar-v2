@@ -283,6 +283,55 @@ async fn a_sighting_queues_an_import_the_walk_has_passed() {
     assert_upgraded(&store, id, "Seen Again");
 }
 
+/// X-verify-opened-first: a torrent somebody opens is asked for, though
+/// the walk has passed it and the crawl doesn't see it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_opened_import_is_queued() {
+    let dir = tempfile::tempdir().unwrap();
+    let raw = info_dict("Just Opened");
+    let peer = FakePeer::spawn(
+        vec![Seed::v1(raw.clone())],
+        Accept::Both,
+        Behavior::Honest,
+        vec![],
+    )
+    .await;
+    let mut store = Store::open(dir.path().join("lodestar.db"), StoreConfig::default()).unwrap();
+    let (key, id) = import_whole(&mut store, &raw);
+    store
+        .set_verify_walk(Walk {
+            cursor: id,
+            pass_started: 1,
+            rest_until: i64::MAX,
+        })
+        .unwrap();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let pipeline = Pipeline::start(
+        config(),
+        store,
+        vec![finder(HashMap::from([(key, vec![peer.addr()])]), &asked)],
+    )
+    .await
+    .unwrap();
+    let m = pipeline.monitor();
+    until("the walk at rest", || {
+        m.verify_stats().max_id.load(Ordering::Relaxed) == id as u64
+    })
+    .await;
+    m.verify_opened().expect("the feeder runs").ask(id);
+    until("the opened import upgraded", || {
+        m.verify_stats().upgraded.load(Ordering::Relaxed) == 1
+    })
+    .await;
+    let v = m.verify_stats();
+    assert_eq!(v.queued_opened.load(Ordering::Relaxed), 1);
+    assert_eq!(v.queued_sighting.load(Ordering::Relaxed), 0);
+    assert_eq!(v.queued_sweep.load(Ordering::Relaxed), 0);
+    let store = pipeline.shutdown().await.unwrap();
+    assert_upgraded(&store, id, "Just Opened");
+    assert_eq!(asked.lock().unwrap().as_slice(), [key]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_verified_row_is_never_queued() {
     let dir = tempfile::tempdir().unwrap();
@@ -361,6 +410,57 @@ async fn a_key_on_the_floor_is_never_queued() {
     assert_eq!(m.verify_stats().in_flight.load(Ordering::Relaxed), 0);
     pipeline.shutdown().await.unwrap();
     assert!(asked.lock().unwrap().is_empty(), "never looked up");
+}
+
+/// X-verify-opened-first: opening a torrent on the floor asks for nothing.
+/// One opened after it is asked for, so the feeder had read both. Opened
+/// again once its lookup found nobody, it isn't asked for a second time:
+/// the running feeder remembers it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_opened_torrent_on_the_floor_is_never_queued() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("lodestar.db"), StoreConfig::default()).unwrap();
+    let (floored, first) = import_whole(&mut store, &info_dict("Floored And Opened"));
+    let (key, second) = import_whole(&mut store, &info_dict("Only Opened"));
+    let (after, last) = import_whole(&mut store, &info_dict("Opened After"));
+    store
+        .set_verify_walk(Walk {
+            cursor: last,
+            pass_started: 1,
+            rest_until: i64::MAX,
+        })
+        .unwrap();
+    let config = config();
+    config.filter.update(|c| {
+        c.cs.add_hash(floored.0, lodestar_filter::Origin::Confirmed);
+    });
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let pipeline = Pipeline::start(config, store, vec![finder(HashMap::new(), &asked)])
+        .await
+        .unwrap();
+    let m = pipeline.monitor();
+    let opened = m.verify_opened().expect("the feeder runs");
+    opened.ask(first);
+    opened.ask(second);
+    let v = m.verify_stats();
+    until("the other one's lookup over", || {
+        v.lost_no_metadata.load(Ordering::Relaxed) == 1
+    })
+    .await;
+    assert_eq!(v.queued_opened.load(Ordering::Relaxed), 1);
+    opened.ask(second);
+    opened.ask(last);
+    until("the last one asked for", || {
+        asked.lock().unwrap().contains(&after)
+    })
+    .await;
+    assert_eq!(v.queued_opened.load(Ordering::Relaxed), 2);
+    pipeline.shutdown().await.unwrap();
+    assert_eq!(
+        asked.lock().unwrap().as_slice(),
+        [key, after],
+        "never the first, and each other one once"
+    );
 }
 
 /// Your correction of an import holds when the running node verifies it

@@ -188,12 +188,6 @@ test.describe('the story', () => {
 });
 
 test.describe('states', () => {
-	// A route callback still awaiting route.fetch() when the page closes would throw ("Target page,
-	// context or browser has been closed") and fail a test that already passed.
-	test.afterEach(async ({ page }) => {
-		await page.unrouteAll({ behavior: 'ignoreErrors' });
-	});
-
 	test('loading shows placeholders, then the page', async ({ page, mock, go }) => {
 		let release!: () => void;
 		const gate = new Promise<void>((r) => (release = r));
@@ -215,7 +209,7 @@ test.describe('states', () => {
 		mock.error('getInsightsOverview', 500, 'internal', 'boom');
 		mock.on('getCrawler', crawlerFixture());
 		await go('/insights');
-		await expect(page.getByRole('alert')).toContainText('Insights could not be loaded');
+		await expect(page.getByRole('alert')).toContainText("Insights couldn't load");
 		await expect(page.getByTestId('insights-pause')).toBeEnabled();
 		mock.on('getInsightsOverview', overviewFixture());
 		await page.getByTestId('insights-retry').click();
@@ -497,7 +491,7 @@ test.describe('crawler controls', () => {
 		await go('/insights');
 		await page.getByTestId('insights-pause').click();
 		await expect(page.getByTestId('insights-crawler-error')).toContainText(
-			'Could not pause the crawler'
+			"Couldn't pause the crawler"
 		);
 		await expect(page.getByTestId('insights-pause')).toBeVisible();
 	});

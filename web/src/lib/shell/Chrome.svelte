@@ -38,7 +38,7 @@
 		if (!Toaster)
 			void import('$lib/ui/feedback/Toaster.svelte').then(
 				(mod) => (Toaster = mod.default),
-				missing
+				() => import('./later.svelte').then((mod) => mod.noToaster(), missing)
 			);
 	}
 

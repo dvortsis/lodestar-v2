@@ -5,8 +5,8 @@
 	"insights_digest_preview_button": "预览摘要",
 	"insights_digest_preview_refresh": "刷新预览",
 	"insights_digest_preview_loading": "正在加载预览…",
-	"insights_digest_preview_error": "无法加载预览:{message}",
+	"insights_digest_preview_error": "无法加载预览：{message}",
 	"insights_digest_preview_off": "摘要已关闭。请在上方选择每日或每周并保存以开启。",
-	"insights_digest_preview_subject": "主题:{subject}",
+	"insights_digest_preview_subject": "主题：{subject}",
 	"insights_digest_preview_label": "摘要文本"
 }

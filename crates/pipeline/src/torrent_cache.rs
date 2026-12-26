@@ -538,7 +538,7 @@ impl std::fmt::Debug for Interest {
     }
 }
 
-/// What interest in item or torrent `id` (a search hit, a detail view)
+/// What interest in item or torrent `id` (a search hit, an opened torrent)
 /// may look up, from the store alone. `None` when there's nothing a cache
 /// could add, or the store doesn't know the id:
 /// - **an unverified item** gives its key;

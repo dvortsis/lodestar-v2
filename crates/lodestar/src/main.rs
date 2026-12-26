@@ -146,7 +146,7 @@ fn run() -> ExitCode {
     let dropped = match scope.map(|s| privdrop::run(s, env)) {
         Some(Ok(report)) => report,
         Some(Err(e)) => {
-            eprintln!("PUID/PGID: {e}");
+            cli::util::say(format_args!("PUID/PGID: {e}"));
             return ExitCode::FAILURE;
         }
         None => privdrop::Report::default(),

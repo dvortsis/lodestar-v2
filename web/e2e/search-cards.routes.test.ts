@@ -33,6 +33,13 @@ for (const [width, cols] of [
 				.evaluate((el) => el.scrollHeight > el.clientHeight);
 			expect(clipped, `${sel} is clipped`).toBe(false);
 		}
+		// Every tile fills its row, whatever it holds: 12 px between them both ways.
+		const tiles = await page
+			.locator('.cd-tile')
+			.evaluateAll((all) => all.map((t) => t.getBoundingClientRect().toJSON() as DOMRect));
+		expect(new Set(tiles.map((t) => Math.round(t.height))).size).toBe(1);
+		if (cols > 1) expect(Math.round(tiles[1]!.x - tiles[0]!.right)).toBe(12);
+		expect(Math.round(tiles[cols]!.y - tiles[0]!.bottom)).toBe(12);
 		await expect
 			.poll(() =>
 				page
@@ -44,6 +51,17 @@ for (const [width, cols] of [
 		await expectNoA11yViolations(page);
 	});
 }
+
+test('a tile keeps the backfill mark and its words on one line', async ({ page, mock }) => {
+	await page.setViewportSize({ width: 390, height: 900 });
+	server(mock, () => body(hits(1).map((h) => ({ ...h, flags: ['backfill'] }))));
+	await page.goto('/search?q=lantern&density=cards');
+	const mark = row(page, 1).getByText('First seen during backfill');
+	await expect(mark).toBeVisible();
+	const [icon, whole] = [(await mark.locator('svg').boundingBox())!, (await mark.boundingBox())!];
+	expect(Math.abs(icon.y + icon.height / 2 - (whole.y + whole.height / 2))).toBeLessThan(2);
+	expect(whole.height).toBeLessThan(24);
+});
 
 test('a tile opens the drawer with Enter and the density control switches views', async ({
 	page,

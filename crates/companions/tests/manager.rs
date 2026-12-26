@@ -23,7 +23,7 @@ use lodestar_companions::inputs::PortNumber;
 use lodestar_companions::layout::Install;
 use lodestar_companions::manager::{
     ApiConfigure, DOWNLOADS_HOME, Downloader, Fault, Health, Host, InstallToken, Launch, Manager,
-    ManagerError, Outcome, Parts, Refusal, RowError, Rows, Run, SandboxStatus,
+    ManagerError, Outcome, Parts, Refusal, RowError, Rows, Run, SandboxStatus, Undone,
 };
 use lodestar_companions::sandbox_record;
 use lodestar_companions::state::{self, Step};
@@ -222,6 +222,8 @@ struct FakeRun {
     opened: tokio::sync::Notify,
     /// What a start that fails its health is said to have come to.
     outcome: Mutex<Option<Outcome>>,
+    /// Times the log of an undone update was kept.
+    kept: AtomicUsize,
 }
 
 impl FakeRun {
@@ -346,6 +348,9 @@ impl Run for FakeRun {
     }
     fn outcome(&self, _: &CompanionId) -> Option<Outcome> {
         *self.outcome.lock().unwrap()
+    }
+    fn keep_log(&self, _: &CompanionId) {
+        self.kept.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -762,6 +767,65 @@ async fn an_unsandboxed_install_needs_its_acknowledgement() {
     // Acknowledged, it installs.
     assert_eq!(m.install(&token("5.0.3")).await.unwrap().as_str(), "5.0.3");
     assert_eq!(*w.run.started.lock().unwrap(), ["5.0.3"]);
+}
+
+/// Where programs can't run from the companions folder, or that can't be
+/// read, nothing is downloaded or changed, for an install and an update.
+#[tokio::test]
+async fn nothing_is_downloaded_where_programs_cant_run() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    let m = w.manager(catalogue("5.0.3"), LINUX);
+    let folder = w.data.path().join("companions");
+    for (found, refusal, code) in [
+        (Some(true), Refusal::Noexec, "start_noexec"),
+        (None, Refusal::NoexecUnknown, "start_noexec_unknown"),
+    ] {
+        m.set_noexec(if found.is_some() {
+            |_| Some(true)
+        } else {
+            |_| None
+        });
+        assert_eq!(refusal.code(), code);
+        assert_eq!(m.install(&token("5.0.3")).await, refused(refusal));
+        assert!(!folder.join(".downloads").exists());
+        assert!(!folder.join("qbittorrent").exists());
+        assert!(w.run.started.lock().unwrap().is_empty());
+        assert_eq!(w.api.calls.load(Ordering::SeqCst), 0);
+        assert!(!m.busy(&qbt()));
+    }
+    // It's the companions folder that is asked about.
+    m.set_noexec(|p| Some(!p.ends_with("companions")));
+    m.install(&token("5.0.3")).await.unwrap();
+    drop(m);
+    let m = w.manager(catalogue("5.0.4"), LINUX);
+    m.set_noexec(|_| Some(true));
+    assert_eq!(
+        m.install(&token("5.0.4")).await,
+        refused(Refusal::Noexec),
+        "an update"
+    );
+    assert_eq!(*w.run.started.lock().unwrap(), ["5.0.3"]);
+}
+
+/// The real check is the one in use: it can't read a folder that a broken
+/// link stands for, and it lets an install go on where the folder was
+/// deleted meanwhile, which is made again.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_folders_own_mount_is_what_is_read() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    let m = w.manager(catalogue("5.0.3"), LINUX);
+    let folder = w.data.path().join("companions");
+    std::fs::remove_dir_all(&folder).unwrap();
+    std::os::unix::fs::symlink(w.data.path().join("gone"), &folder).unwrap();
+    assert_eq!(
+        m.install(&token("5.0.3")).await,
+        refused(Refusal::NoexecUnknown)
+    );
+    std::fs::remove_file(&folder).unwrap();
+    assert_eq!(m.install(&token("5.0.3")).await.unwrap().as_str(), "5.0.3");
 }
 
 /// A full or partial sandbox needs no acknowledgement.
@@ -1321,6 +1385,59 @@ async fn a_downloads_folder_refused_at_the_start_is_the_installs_answer() {
     m.start(&qbt()).await.unwrap();
     assert_eq!(m.not_configured(&qbt()), None);
     assert_eq!(*w.run.started.lock().unwrap(), ["5.0.2", "5.0.2"]);
+}
+
+/// What a caller changed for an update is put back before the earlier
+/// version starts again, wherever the update failed. A failure that never
+/// stopped that version, and a first install's, leave it to the caller.
+#[tokio::test]
+async fn an_undone_update_starts_the_earlier_version_with_what_it_had() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    let ran = w.run.clone();
+    let undone: Undone = Arc::new(move || ran.started.lock().unwrap().push("put back".into()));
+    let fresh = w.manager(catalogue("5.0.2"), LINUX);
+    w.run.sick.store(true, Ordering::SeqCst);
+    let first = fresh
+        .install_or(&token("5.0.2"), Some(undone.clone()))
+        .await;
+    first.unwrap_err();
+    w.run.sick.store(false, Ordering::SeqCst);
+    fresh.install(&token("5.0.2")).await.unwrap();
+    drop(fresh);
+    assert_eq!(*w.run.started.lock().unwrap(), ["5.0.2", "5.0.2"]);
+
+    let m = w.manager(catalogue("5.0.3"), LINUX);
+    let refused = || *w.run.refuse.lock().unwrap() = Some("start_refused");
+    let sick = || w.run.sick.store(true, Ordering::SeqCst);
+    let unset = || w.api.fail.store(true, Ordering::SeqCst);
+    let fails: [(&str, &dyn Fn()); 3] = [
+        ("start", &refused),
+        ("health", &sick),
+        ("configure", &unset),
+    ];
+    for (step, fail) in fails {
+        w.run.started.lock().unwrap().clear();
+        let kept = w.run.kept.load(Ordering::SeqCst);
+        fail();
+        let e = m.install_or(&token("5.0.3"), Some(undone.clone())).await;
+        assert!(
+            matches!(e, Err(ManagerError::Step { step: s, .. }) if s == step),
+            "{e:?}"
+        );
+        *w.run.refuse.lock().unwrap() = None;
+        w.run.sick.store(false, Ordering::SeqCst);
+        w.api.fail.store(false, Ordering::SeqCst);
+        let started = w.run.started.lock().unwrap().clone();
+        let want: &[&str] = match step {
+            // The fake refuses the earlier version too.
+            "start" => &["put back"],
+            _ => &["5.0.3", "put back", "5.0.2"],
+        };
+        assert_eq!(started, want, "{step}");
+        assert_eq!(w.run.kept.load(Ordering::SeqCst), kept + 1, "{step}");
+        assert_eq!(w.on_disk(), Some(("5.0.2".into(), None)));
+    }
 }
 
 #[tokio::test]
@@ -1888,6 +2005,7 @@ impl Run for NotWired {
     fn outcome(&self, _: &CompanionId) -> Option<Outcome> {
         None
     }
+    fn keep_log(&self, _: &CompanionId) {}
 }
 
 /// [`Net`], counting what's asked for.

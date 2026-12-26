@@ -96,6 +96,17 @@
 		align-items: center;
 		justify-content: center;
 	}
+	/* A short text link ("Help") starts where the text around it does. */
+	.target:is(.link, .underline) {
+		justify-content: flex-start;
+	}
+}
+
+/* Selected text (runner, 2026-12-26): the browser's own colours don't follow the theme, and on some
+   dark themes it reads under 4.5:1. The pair is the filled button's, gated in every theme. */
+::selection {
+	color: var(--color-primary-content);
+	background: var(--color-primary);
 }
 
 /* A state illustration built before the appearance answer (no cache on a first visit) is hidden once
@@ -109,5 +120,21 @@
 .pw {
 	@variant large {
 		min-width: 200px;
+	}
+}
+
+/* With larger text the top bar keeps its menu button past `x-large`, until its links and the status
+   fit beside each other: measured in the bar's own text size, so nothing changes at the usual one. */
+.top-bar {
+	container-type: inline-size;
+}
+@variant x-large {
+	@container (width < 48em) {
+		.top-bar .x-large\:hidden {
+			display: flex;
+		}
+		.top-bar .x-large\:flex {
+			display: none;
+		}
 	}
 }

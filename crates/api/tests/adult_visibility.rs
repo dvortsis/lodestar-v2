@@ -65,7 +65,20 @@ struct Fixture {
     /// "Show adult content", as the settings registry publishes it.
     show: watch::Sender<bool>,
     hashes: Vec<String>,
+    /// What was reported as opened or seen.
+    events: Arc<Interest>,
     _dir: tempfile::TempDir,
+}
+
+#[derive(Debug, Default)]
+struct Interest(Mutex<Vec<i64>>);
+
+impl lodestar_api::ApiEvents for Interest {
+    fn interest(&self, id: i64) {
+        self.0.lock().unwrap().push(id);
+    }
+
+    fn searched(&self, _: Duration, _: Option<usize>) {}
 }
 
 impl Fixture {
@@ -164,6 +177,7 @@ fn build(seeders: Option<[Option<u32>; 5]>, hidden: &[usize]) -> Fixture {
     let (show, rx) = watch::channel(false);
     let reader = Store::open_reader(&db, StoreConfig::default()).unwrap();
     let auth = Arc::new(Auth::load(&dir.path().join("auth.json"), false).unwrap());
+    let events = Arc::new(Interest::default());
     let app = Router::new().nest(
         "/api/v1",
         router(ApiState {
@@ -177,7 +191,7 @@ fn build(seeders: Option<[Option<u32>; 5]>, hidden: &[usize]) -> Fixture {
             insights: None,
             user_data: None,
             hot,
-            events: None,
+            events: Some(events.clone()),
         })
         // Exact counts in these tests mustn't depend on a loaded runner
         // meeting the route's 20 ms; past-the-budget has a unit test.
@@ -190,6 +204,7 @@ fn build(seeders: Option<[Option<u32>; 5]>, hidden: &[usize]) -> Fixture {
         index,
         show,
         hashes,
+        events,
         _dir: dir,
     };
     // Classified, as the pipeline would have.
@@ -565,6 +580,23 @@ async fn detail_by_hash_refuses_adult_while_hidden() {
     assert_eq!(body["name"], NAMES[0]);
     let (status, _) = json_call(&f.app, get(&format!("{adult}/files"), &c)).await;
     assert_eq!(status, StatusCode::OK);
+}
+
+/// One hidden as Adult answers an opening like any other, and nobody is
+/// asked about it while it's hidden (X-open-means-open).
+#[tokio::test]
+async fn opening_a_hidden_adult_torrent_asks_nobody() {
+    let f = fixture();
+    let c = session(&f).await;
+    for (show, seen) in [(false, vec![3]), (true, vec![3, 1, 3])] {
+        f.show.send(show).unwrap();
+        for i in [0, 2] {
+            let uri = format!("/api/v1/torrents/{}/opened", f.hashes[i]);
+            let (status, _, body) = call(&f.app, post(&uri, Some(&c), json!({}))).await;
+            assert_eq!((status, &*body), (StatusCode::NO_CONTENT, ""), "{i}");
+        }
+        assert_eq!(*f.events.0.lock().unwrap(), seen, "shown: {show}");
+    }
 }
 
 #[tokio::test]

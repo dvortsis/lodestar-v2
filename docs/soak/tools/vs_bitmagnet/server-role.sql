@@ -42,6 +42,15 @@ BEGIN
 END $$;
 GRANT USAGE, CREATE ON SCHEMA public TO bitmagnet_owner;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO bitmagnet_owner;
+-- v0.10.1 keeps a filter as a large object, and its migration 20 makes one. reader-role.sql took
+-- these functions from everyone.
+GRANT EXECUTE ON FUNCTION
+  pg_catalog.lo_create(oid), pg_catalog.lo_creat(integer),
+  pg_catalog.lo_from_bytea(oid, bytea), pg_catalog.lo_open(oid, integer),
+  pg_catalog.lowrite(integer, bytea), pg_catalog.lo_put(oid, bigint, bytea),
+  pg_catalog.lo_truncate(integer, integer), pg_catalog.lo_truncate64(integer, bigint),
+  pg_catalog.lo_unlink(oid)
+  TO bitmagnet_owner;
 COMMIT;
 SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'bitmagnet_server') AS role_new \gset
 \if :role_new

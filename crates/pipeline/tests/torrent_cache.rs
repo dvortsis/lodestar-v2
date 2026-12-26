@@ -945,8 +945,8 @@ mod wired {
 
 /// X-import-verify-refetch: an import whose metadata isn't verified wants
 /// a cache's verified file even with a whole file list; an import already
-/// verified, or a network fetch, is complete. `interest` (a search hit, a
-/// detail view) looks up the same rows the check passes.
+/// verified, or a network fetch, is complete. `interest` (a search hit, an
+/// opened torrent) looks up the same rows the check passes.
 #[test]
 fn an_unverified_import_wants_a_cache_file_and_a_verified_one_does_not() {
     let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();

@@ -1102,8 +1102,11 @@ async fn run_search(
             ev.searched(started.elapsed(), Some(total.value));
         }
         // The first screenful is what people look at: scrape it soon. A
-        // key's search isn't interest, as Torznab's isn't.
-        if let (Some(ev), 0, false) = (&events, served, visibility.public) {
+        // key's search isn't interest, as Torznab's isn't. Nor is one for a
+        // single hit: the app asks that way for a count, for a query's own
+        // text and for a torrent it already knows (X-open-means-open).
+        let looked_at = served == 0 && limit > 1 && !visibility.public;
+        if let (Some(ev), true) = (&events, looked_at) {
             for h in page.hits.iter().take(INTEREST_TOP) {
                 ev.interest(h.id as i64);
             }

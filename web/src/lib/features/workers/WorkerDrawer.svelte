@@ -21,6 +21,7 @@
 	import BudgetForm from './BudgetForm.svelte';
 	import StatusLabel from './StatusLabel.svelte';
 	import RelativeTime from '$lib/ui/labels/RelativeTime.svelte';
+	import { opened } from '$lib/ui/part/opened';
 	import { actions as actionsOf, type Rates, type Worker } from './logic';
 	import type { WorkersStore } from './store.svelte';
 	import { failureWords } from './words';
@@ -301,15 +302,15 @@
 </Sheet>
 
 {#if dialog === 'release'}
-	{#await import('./ReleaseDialog.svelte') then { default: ReleaseDialog }}
+	{#await opened(import('./ReleaseDialog.svelte'), () => (dialog = null)) then ReleaseDialog}
 		<ReleaseDialog bind:open={dialogOpen} {store} worker={w} {name} />
 	{/await}
 {:else if dialog === 'revoke'}
-	{#await import('./RevokeDialog.svelte') then { default: RevokeDialog }}
+	{#await opened(import('./RevokeDialog.svelte'), () => (dialog = null)) then RevokeDialog}
 		<RevokeDialog bind:open={dialogOpen} {store} worker={w} {name} {count} />
 	{/await}
 {:else if dialog === 'purge'}
-	{#await import('./PurgeDialog.svelte') then { default: PurgeDialog }}
+	{#await opened(import('./PurgeDialog.svelte'), () => (dialog = null)) then PurgeDialog}
 		<PurgeDialog bind:open={dialogOpen} {store} worker={w} {name} {count} />
 	{/await}
 {/if}

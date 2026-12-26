@@ -10,6 +10,7 @@
 	import Mono from '$lib/ui/labels/Mono.svelte';
 	import { formatCount } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
+	import { part } from '$lib/ui/part/part';
 	import { nameOf, textOf } from './names.svelte';
 	import { coreSwitch, floorRemoval } from './ops';
 	import RuleLabel from './RuleLabel.svelte';
@@ -22,7 +23,7 @@
 <section class="flex flex-col gap-3" aria-labelledby="filters-core-h">
 	<h2 id="filters-core-h" class="text-body-lg font-semibold">{m.filters_core_heading()}</h2>
 	<p class="text-muted-text">{m.filters_core_help()}</p>
-	<ul class="flex flex-col gap-2" data-testid="filters-core">
+	<ul class="flex flex-col gap-4" data-testid="filters-core">
 		{#each o.core as r (r.id)}
 			{@const name = nameOf(r.id)}
 			<li class="flex flex-wrap items-center gap-3" data-testid="core-{r.id}">
@@ -92,6 +93,6 @@
 {/if}
 
 <!-- The packs load on demand, with what each hides behind its own door (runner, #469). -->
-{#await import('./Packs.svelte') then { default: Packs }}
+{#await part(import('./Packs.svelte')) then Packs}
 	<Packs {o} {ask} />
 {/await}

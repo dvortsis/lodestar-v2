@@ -3,12 +3,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const dialogs = vi.hoisted(() => ({ answer: 'save' as string | null, asked: [] as unknown[] }));
-vi.mock('./dialogs', () => ({
-	ask: async (q: unknown) => {
+vi.mock('./dialogs', () => {
+	const ask = async (q: unknown) => {
 		dialogs.asked.push(q);
 		return dialogs.answer;
-	}
-}));
+	};
+	return { ask, askOrFail: ask };
+});
 
 import { DRAFT_PREFIX, KEPT_KEY, REARM_EVENT, SIGN_IN_KEY } from './draft-scope';
 import type { SettingsForm } from './form.svelte';

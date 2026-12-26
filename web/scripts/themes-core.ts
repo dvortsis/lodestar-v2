@@ -494,6 +494,7 @@ export function evaluate(theme: Theme, t: Tokens): Report {
 		add(`data-${slot} on surface`, t[`--data-${slot}` as keyof Tokens], surface, 3);
 	}
 
+	// The first pair is also selected text's (`::selection` in app.css).
 	for (const [name, fill, label] of [
 		['primary-content', '--color-primary', '--color-primary-content'],
 		['info-content', '--color-info', '--color-info-content'],

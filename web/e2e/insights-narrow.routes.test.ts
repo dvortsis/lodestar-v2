@@ -503,7 +503,9 @@ test.describe('the page moves only for a control the keyboard put behind the row
 			return y(page);
 		};
 		const without = await cross(false);
-		expect(await cross(true)).toBe(without);
+		// The browser keeps what's on screen in place as the controls are drawn anew, and may land a few
+		// pixels apart with a control focused. The page's own move would be 26 px.
+		expect(Math.abs((await cross(true)) - without)).toBeLessThanOrEqual(8);
 	});
 });
 

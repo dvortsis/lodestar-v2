@@ -25,6 +25,7 @@ vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));
 
 const row = (state: 'on' | 'off', count: number | null): Connection => ({
 	count,
+	added: 0,
 	kind: 'companions',
 	last_checked_at: null,
 	settings: 'companions',

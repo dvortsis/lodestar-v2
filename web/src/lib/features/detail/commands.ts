@@ -19,32 +19,38 @@ let registered: Promise<void> | undefined;
 
 /** Idempotent: a second call returns the first registration. */
 export function registerDetailCommands(): Promise<void> {
-	registered ??= import('$lib/keys').then(({ keys }) => {
-		const when = () => target() !== null;
-		keys.register({
-			id: 'detail.copy_magnet',
-			title: () => m.detail_copy_magnet(),
-			section: () => m.torrent(),
-			keys: ['c'],
-			when,
-			run: () => {
-				const hash = target();
-				if (hash) void import('./magnet').then((mod) => mod.copyMagnet({ hash }), failed);
-			}
-		});
-		keys.register({
-			id: 'detail.open_magnet',
-			title: () => m.detail_open_magnet(),
-			section: () => m.torrent(),
-			keys: ['o'],
-			when,
-			run: () => {
-				const hash = target();
-				if (hash) void import('./magnet').then((mod) => mod.openMagnet({ hash }), failed);
-			}
-		});
-		// `s` registers itself from send.ts once a download client is known.
-		void import('./send').then((mod) => mod.clientName(), failed);
-	});
+	registered ??= import('$lib/keys').then(
+		({ keys }) => {
+			const when = () => target() !== null;
+			keys.register({
+				id: 'detail.copy_magnet',
+				title: () => m.detail_copy_magnet(),
+				section: () => m.torrent(),
+				keys: ['c'],
+				when,
+				run: () => {
+					const hash = target();
+					if (hash) void import('./magnet').then((mod) => mod.copyMagnet({ hash }), failed);
+				}
+			});
+			keys.register({
+				id: 'detail.open_magnet',
+				title: () => m.detail_open_magnet(),
+				section: () => m.torrent(),
+				keys: ['o'],
+				when,
+				run: () => {
+					const hash = target();
+					if (hash) void import('./magnet').then((mod) => mod.openMagnet({ hash }), failed);
+				}
+			});
+			// `s` registers itself from send.ts once a download client is known.
+			void import('./send').then(
+				(mod) => mod.clientName(),
+				() => {} // nobody pressed anything
+			);
+		},
+		() => (registered = undefined)
+	); // the buttons do the same
 	return registered;
 }

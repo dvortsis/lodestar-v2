@@ -196,7 +196,7 @@
 	let going = $state(false);
 	$effect.pre(() => {
 		void d.loads;
-		if (!d.restarted && !(d.failure && d.hits.length)) return;
+		if (!d.restarted && !d.failure) return;
 		const el = document.activeElement;
 		const held = listBox?.contains(el) || foot?.contains(el) || (!!el && el === heading);
 		going = true;

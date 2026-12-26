@@ -5,13 +5,14 @@ import { copyText } from '$lib/util/clipboard';
 import { isMagnet } from '$lib/util/magnet';
 import { toast } from '$lib/ui/feedback/toasts.svelte';
 import { m } from '$lib/paraglide/messages.js';
+import { missed } from '$lib/ui/part/part';
 import { cacheDetail, detailGeneration, forgetDetail, onDetailInvalidated } from './cache';
 import { manual } from './manual.svelte';
 
 /** Show the manual field, mounting it once on demand (the `c` key can run with no drawer open). */
 async function showManual(magnet: string, generation: number) {
-	const mod = await import('./manual-mount');
-	if (generation !== detailGeneration()) return;
+	const mod = await import('./manual-mount').catch(missed);
+	if (!mod || generation !== detailGeneration()) return;
 	manual.magnet = magnet;
 	mod.mountManual();
 }

@@ -13,6 +13,7 @@
 	import Skeleton from '$lib/ui/feedback/Skeleton.svelte';
 	import { DASH, formatBytes, formatCompact, formatCount } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
+	import { opened } from '$lib/ui/part/opened';
 	import { retryIn, startReason, type StartReason } from './start';
 	import StatusLabel from './StatusLabel.svelte';
 	import { sorted, type Worker } from './logic';
@@ -140,7 +141,12 @@
 
 		{#if workers.length === 0}
 			{#if allowed}
-				<EmptyState title={m.workers_empty_title()} text={m.workers_empty()} headingLevel={2}>
+				<EmptyState
+					class="x-large:px-0"
+					title={m.workers_empty_title()}
+					text={m.workers_empty()}
+					headingLevel={2}
+				>
 					{#snippet action()}
 						<Button onclick={() => (adding = true)}>{m.workers_add()}</Button>
 					{/snippet}
@@ -173,7 +179,9 @@
 									>
 								</th>
 								<td class="py-2 pe-3 font-mono text-caption break-all">
-									{w.external_ips.length > 0 ? w.external_ips.join(', ') : DASH}
+									{#if w.external_ips.length > 0}{w.external_ips.join(', ')}{:else}<span
+											class="font-sans text-small">{DASH}</span
+										>{/if}
 								</td>
 								<td class="py-2 pe-3 text-end tabular-nums" data-testid="worker-rate">{rate(w)}</td>
 								<td class="py-2 pe-3 text-end tabular-nums" data-testid="worker-spool"
@@ -211,7 +219,7 @@
 </section>
 
 {#if selected}
-	{#await import('./WorkerDrawer.svelte') then { default: WorkerDrawer }}
+	{#await opened(import('./WorkerDrawer.svelte'), () => (openId = null)) then WorkerDrawer}
 		<WorkerDrawer
 			bind:open={drawerOpen}
 			{store}
@@ -223,7 +231,7 @@
 	{/await}
 {/if}
 {#if adding}
-	{#await import('./AddWorkerDialog.svelte') then { default: AddWorkerDialog }}
+	{#await opened(import('./AddWorkerDialog.svelte'), () => (adding = false)) then AddWorkerDialog}
 		<AddWorkerDialog bind:open={adding} {store} />
 	{/await}
 {/if}

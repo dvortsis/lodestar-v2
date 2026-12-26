@@ -187,6 +187,10 @@ describe('DataTableAlternative', () => {
 		render(DataTableAlternative, { ...props, visible: true });
 		expect(screen.getByTestId('data-table').className).not.toContain('sr-only');
 	});
+	it('says its caption only to a screen reader under a heading that has the words', () => {
+		render(DataTableAlternative, { ...props, visible: true, untitled: true });
+		expect(screen.getByRole('table').querySelector('caption')!.className).toBe('sr-only');
+	});
 });
 
 describe('Histogram', () => {

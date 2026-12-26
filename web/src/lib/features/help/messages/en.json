@@ -51,7 +51,6 @@
 	"help_ch_alerts_1": "Select Create alert on Search, or on Alerts, to make an alert.",
 	"help_ch_alerts_2": "An alert can show new matches in the app, in an RSS feed or on a notification channel.",
 	"help_ch_alerts_3": "A feed reader that can't sign in needs a feed token from Settings → Security, added to the feed address. The token reads every feed, so keep that address private and make one token per app.",
-	"help_ch_alerts_note": "The guide has no Alerts chapter yet. The Search chapter is the closest.",
 	"help_ch_compare_title": "Compare",
 	"help_ch_compare_lead": "Compare puts torrents side by side so you can pick the version you want.",
 	"help_ch_compare_1": "A version group is the same release in different versions, such as another resolution or codec.",

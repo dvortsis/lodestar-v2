@@ -1,0 +1,10 @@
+# X-dr-small-a decisions
+
+Nine small findings of the 1.0 design review, in Search, the Builder and the torrent's details (runner: all of them go into 1.0).
+
+- **A hovered row's buttons cover no text** (runner). Beside the drawer and in a narrow window they are icons, and the title and the raw name keep their room free, so nothing is covered and nothing moves on hover. This replaces DR-a-10's "the hidden actions hold no space": the title gives up the width of two icons (64 px, 76 px beside the drawer), and between 480 and 720 px Copy magnet is an icon in Comfortable too, where §10.4 has icon and label for it. The facts' line keeps its whole width beside the drawer (VA-108). In a window of 480 px or less the facts' line gives up the same 64 px, as it did on touch already. At 320 px a grouped row in Compact then shows no age, and an unverified one neither seeders nor age; the details have them.
+- **Every card fills its row** (part of VA-008, planned for 1.1), so the gaps are even, and the buttons stand at the card's end. Its height doesn't change, and "First seen during backfill" is a fact of its own, so its icon and words stay together.
+- **A pattern is named in its filter chip:** "Pattern: /…/". The API's schema had left out the clause the server sends for one (`regex`), so the interface fell back to "Filter". The schema has it now; what the server sends is unchanged.
+- **The Filters button is as tall as the controls beside it.** At 360 px the toolbar is 14 px wider for it, so the width under which the hidden count stays out moves with it (14.5 → 15.5rem), and nothing else changes there.
+- **Forced colours draw the bars as outlines** (`forced-colors:border`), in the system's colour: they are backgrounds, which forced colours remove. Insights' bar lists and histograms get it too.
+- **Two leftovers of X-update-outcomes** (runner). While an installed update waits for Windows to restart, the line under the version on offer says "Restart Windows first, to finish the update that's already installed.", because a newer version can be on offer by then. A test covers a `told.json` that names another answer.

@@ -9,6 +9,7 @@ You own your slice's PR until it merges. The runner launches slices, runs the fi
 
 ## 1. Before you open the PR
 1. Run every check in your brief's "Done when" line and CLAUDE.md's pre-push checks. Don't push red.
+   - **A size limit in `web/.size-limit.mjs` your change goes over:** set it at least 100 B above what CI measures on `main` plus what your change adds, and name the raise in the PR. `npm run size:ci` gives CI's numbers. The two totals (Search route JS, Total first load) keep their limits unless the runner raises them.
 2. **Review yourself with a fresh reviewer.** Spawn one `Agent` subagent with `model: "opus"`, in the foreground. Give it only:
    - the diff against `origin/main`;
    - your brief;

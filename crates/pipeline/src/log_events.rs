@@ -330,6 +330,15 @@ lodestar_log::catalogue! {
         message: "Preparing fetched metadata failed",
         fields: { key: Hash, error: Error },
     }
+    /// Preparing or judging one torrent panicked (a bug). It's lost, and the
+    /// stage goes on with the next.
+    PREPARE_CRASHED {
+        id: "pipeline.prepare_crashed",
+        component: Pipeline,
+        level: Warn,
+        message: "Lodestar failed on one torrent and skipped it",
+        fields: { key: Hash },
+    }
     /// The WAL checkpoint at shutdown failed (SQLite checkpoints at the
     /// next open).
     CHECKPOINT_FAILED {

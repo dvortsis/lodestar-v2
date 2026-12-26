@@ -147,7 +147,7 @@
 			{@const title = actionTitle(id)}
 			{@const clashing = pending?.id === id ? pending : undefined}
 			{@const msg = (refusal?.id === id && REFUSALS[refusal.why]()) || errors[id]}
-			{@const others = collisions(key)}
+			{@const others = collisions(id, key)}
 			<li class="sc-row" data-testid="shortcut-row-{id}">
 				<span class="sc-name">{title}</span>
 				<span class="sc-key" data-testid="shortcut-key-{id}">

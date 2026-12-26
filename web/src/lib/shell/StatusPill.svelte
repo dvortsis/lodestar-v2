@@ -3,7 +3,7 @@
 	// and hide the words visually; they stay in the accessible name. Numbers come from the server
 	// through the formatters. The count is the searchable one, the figure Search and Insights show
 	// (X-hidden-count), and is left out while unknown.
-	import type { Component } from 'svelte';
+	import { onMount, type Component } from 'svelte';
 	import IconBroadcast from '~icons/ph/broadcast-bold';
 	import IconReady from '~icons/ph/check-circle-bold';
 	import IconPause from '~icons/ph/pause-circle-bold';
@@ -72,6 +72,13 @@
 			state.reason === 'index_lag' ? m.shell_status_lag_help() : m.shell_status_stalled_help()
 	};
 
+	// The top bar's stand-in link, still there while this is made, hands over the focus it has.
+	let link: HTMLElement;
+	const held = document.activeElement?.matches('[data-testid="status-pill"]');
+	onMount(() => {
+		if (held) link.focus({ preventScroll: true });
+	});
+
 	const locale = $derived(currentLocale());
 	const showsCount = $derived(
 		state.kind === 'crawling' ||
@@ -106,36 +113,32 @@
 	);
 </script>
 
-{#snippet link(props: Record<string, unknown>)}
-	<a
-		{...props}
-		href={resolve((state.kind === 'restart' ? '/settings' : href) as Route)}
-		data-testid="status-pill"
-		data-state={state.kind}
-		data-reason={state.reason}
-		class="inline-flex min-h-(--control-height-dense) items-center gap-2 pw rounded-field px-2 text-small whitespace-nowrap hover:bg-hover {FOCUS_RING} {TARGET_MIN} {tone}"
-	>
-		<Icon class="size-(--icon-size-row) shrink-0" aria-hidden="true" />
-		<span class="sr-only large:not-sr-only">
-			<span data-testid="status-pill-text">{words[state.kind]()}</span>
-			{#if count}<span class="text-muted-text tabular-nums" data-testid="status-pill-count"
-					>· {count}</span
-				>{/if}
-			{#if fleet.text}<span class="text-muted-text tabular-nums" data-testid="status-pill-fleet"
-					>· {fleet.text}</span
-				>{/if}
-		</span>
-		<span class="sr-only">{m.shell_status_label()}</span>
-	</a>
-{/snippet}
-
-{#if helpText}
-	<Tooltip side="bottom" content={helpText}>
-		{#snippet trigger({ props })}{@render link(props)}{/snippet}
-	</Tooltip>
-{:else}
-	{@render link({})}
-{/if}
+<!-- One link whatever the state: a new element would drop the keyboard focus on it. -->
+<Tooltip side="bottom" content={helpText}>
+	{#snippet trigger({ props })}
+		<a
+			bind:this={link}
+			{...props}
+			href={resolve((state.kind === 'restart' ? '/settings' : href) as Route)}
+			data-testid="status-pill"
+			data-state={state.kind}
+			data-reason={state.reason}
+			class="inline-flex min-h-(--control-height-dense) items-center gap-2 pw rounded-field px-2 text-small whitespace-nowrap hover:bg-hover {FOCUS_RING} {TARGET_MIN} {tone}"
+		>
+			<Icon class="size-(--icon-size-row) shrink-0" aria-hidden="true" />
+			<span class="sr-only large:not-sr-only">
+				<span data-testid="status-pill-text">{words[state.kind]()}</span>
+				{#if count}<span class="text-muted-text tabular-nums" data-testid="status-pill-count"
+						>· {count}</span
+					>{/if}
+				{#if fleet.text}<span class="text-muted-text tabular-nums" data-testid="status-pill-fleet"
+						>· {fleet.text}</span
+					>{/if}
+			</span>
+			<span class="sr-only">{m.shell_status_label()}</span>
+		</a>
+	{/snippet}
+</Tooltip>
 <!-- Always present, so a change into "Needs attention" or "Starting" is announced; empty otherwise. "Restart needed" is announced by the restart watch's own region, so it is left out here. -->
 <span class="sr-only" role="status" data-testid="status-pill-announce"
 	>{state.kind === 'restart' ? '' : helpText}</span

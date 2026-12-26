@@ -103,9 +103,7 @@ fn message(code: &str) -> Option<&'static str> {
         "address_refused" => {
             "Lodestar doesn't reach that address: link-local and cloud metadata addresses are refused."
         }
-        "handover_later" => {
-            "Setting up Prowlarr from here comes in a later version. Add it in its source settings."
-        }
+        "handover_later" => "Prowlarr can't be set up from here. Add it in its source settings.",
         "installed" => "Lodestar installed this companion; it's managed on its own.",
         "generated_pending" => {
             "qBittorrent may already use the new password Lodestar set. Confirm again to finish; to start over, reveal the password, then forget the companion."

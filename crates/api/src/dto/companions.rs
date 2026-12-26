@@ -230,6 +230,11 @@ pub struct Companion {
     /// that record can't be read.
     #[schema(required = true, inline)]
     pub sandbox_confirmed: Option<SandboxLevel>,
+    /// The user name of the web login Lodestar made for it, to open its web
+    /// page with; its password is the credential `webui_password`. Null
+    /// where Lodestar made none.
+    #[schema(required = true)]
+    pub sign_in_as: Option<String>,
     /// Why Lodestar holds it stopped, as a stable code; null when it
     /// doesn't. `sandbox_level_dropped`: the sandbox on this computer is
     /// below `sandbox_confirmed` (or that record can't be read), so it
@@ -414,6 +419,10 @@ pub struct CompanionList {
 /// The confirmation echoes `version` and `sha256` exactly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct InstallOffer {
+    /// The disk is read-only for Lodestar, as its Linux service is set up:
+    /// it can save downloads only in a folder the system opened to it. A
+    /// folder that passes the install's own check is still taken.
+    pub disk_read_only: bool,
     pub id: String,
     /// The SPDX licence id.
     pub licence: String,

@@ -950,7 +950,7 @@ impl Driver {
     async fn save_queue(&self) {
         let monitor = self.run().coord.pipeline.monitor();
         let mut queue = monitor.remote().begin_save();
-        queue.extend(monitor.pool().snapshot().await);
+        queue.extend(monitor.pool().snapshot().await.unwrap());
         let mut store = Store::open(self.db(), StoreConfig::default()).expect("the store");
         store.refresh_fetch_queue(&queue).expect("a saved queue");
         self.authority().end_save(true);

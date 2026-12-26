@@ -76,6 +76,12 @@ Terms the core terms depend on, and the truthful-state strings from §10.14.
 | `worker` | Worker | A machine that crawls for this server over the cluster port. "This server" is the built-in crawler (worker 0); others show as "Worker 3", or by name for an admin. | 工作节点 (TBD) |
 | `marginal_gain` | Marginal gain ≈ | Keys a worker found that no other worker claimed while they were in flight. Always shown as an estimate ("≈"); it mostly under-counts, and the latest hours fill in as leases end. | 边际增益 (TBD) |
 | `interim_mode` | Interim mode | How a pack rule runs when the version you accepted can't be read, isn't known or isn't in this build: of two versions, the stronger applies, and a version you haven't accepted holds torrents in quarantine rather than dropping them. Shown in the pack conditions notice. | 过渡模式 (TBD) |
+| `crawler` | Crawler | The part that finds torrents on the DHT and the other sources, and the Settings screen for it. | 爬虫 (TBD) |
+| `peer` | Peer | A computer in a torrent's swarm. In the DHT, a computer in the routing table is a node (节点), not a peer. | 对等节点 (TBD) |
+| `companion` | Companion | A separate program that Lodestar can download, start and stop for you. | 配套组件 (TBD) |
+| `blocklist` | Blocklist | A list of torrents and addresses to block, usually a public one that you connect. | 黑名单 (TBD) |
+| `compare` | Compare | Putting torrents side by side, and showing a period beside the one before it. | 比较 (TBD) |
+| `serve` | Serve | Insights' last stage: searches, and what apps ask Lodestar for. | 服务 (TBD) |
 
 ## 3. File categories and groups
 

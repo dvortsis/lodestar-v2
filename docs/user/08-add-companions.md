@@ -59,7 +59,7 @@ flowchart LR
     R[Your router] -. never forwards .-> Q
 ```
 
-*Figure 8.1: A companion on the internal network, leaving through gluetun. The router forwards nothing to it.*
+*Diagram: a companion on the internal network, leaving through gluetun. The router forwards nothing to it.*
 
 In words: Lodestar talks to qBittorrent on the internal network. qBittorrent has no network of its own: it uses gluetun's, so everything it sends goes to your VPN provider. Your router never sends traffic from the internet to it.
 
@@ -99,11 +99,41 @@ To print qBittorrent's service:
    ```
 
    **Result:** The command prints a Compose service named `qbittorrent`. It runs the pinned image, on the network you named, with those two folders, `Etc/UTC` as its time zone and no published ports.
-4. Copy each printed service into your Compose file under `services:`. If your file has no top-level `networks:` block yet, copy that too. If you added one above, keep yours and don't paste a second: Compose rejects a file with two. With `--gluetun`, also copy the `configs:` block to the top level.
+4. Copy each printed service into your Compose file under `services:`.
+
+   If your file has no top-level `networks:` block yet, copy that too. If you added one above, keep yours and don't paste a second: Compose rejects a file with two. With `--gluetun`, also copy the `configs:` block to the top level.
 5. Start it with `docker compose up -d`.
    **Result:** The container starts and keeps running. Add it to Lodestar with section 8.7. Only qBittorrent can be added there today.
 
 A container that already has the same name stops the new one from starting, so remove or rename the old one first.
+
+### If Lodestar doesn't run in a container
+
+Use this for Lodestar's Linux service, or a Lodestar you start yourself. It isn't on Docker's network, so qBittorrent has to answer on this computer:
+
+1. In a terminal, create the network once: `docker network create lodestar`.
+2. Create both folders, as in step 2 above.
+3. In the app, open **Settings → Companions** and select **Run as its own container** on qBittorrent's row. Give the two folders and choose how its traffic leaves. Select **Compose service**, then **Copy**. Paste it into a new file, `docker-compose.yml`, in a folder of its own.
+
+   In a terminal, this prints the same file for the Linux service:
+
+   ```bash
+   lodestar companion compose qbittorrent --config-dir /srv/qbittorrent --downloads /srv/downloads --data-dir /var/lib/lodestar
+   ```
+
+4. In that file, publish the web port for this computer only. Add these lines under the `qbittorrent` service, or under `gluetun` if the file has one:
+
+   ```yaml
+       ports:
+         - "127.0.0.1:8080:8080"
+   ```
+
+5. In that folder, run `docker compose up -d`. Then add `http://127.0.0.1:8080` in **Settings → Companions**, under **Companions you already run** (section 8.7).
+   **Result:** The row says **Something there answers as qBittorrent would.**
+
+Keep the `127.0.0.1:` in front. Without it, the page answers other computers too.
+
+### What the command refuses, and its options
 
 The command never starts anything. It refuses some input:
 
@@ -114,7 +144,7 @@ The command never starts anything. It refuses some input:
 - a hidden folder directly in a home folder, such as `/home/alex/.ssh`, or any `.docker` folder;
 - any value with a `$` in it.
 
-It also refuses a companion whose image isn't pinned in your version, which today is only FlareSolverr. The message says **awaiting_pin**. Nothing is written without a pinned image digest.
+It also refuses a companion whose image isn't pinned in your version, which today is only FlareSolverr. The message says **awaiting_pin**. Nothing is written without a pinned image [digest](glossary.md#digest).
 
 Useful options:
 
@@ -200,7 +230,7 @@ When Lodestar runs directly on Windows or Linux, it can install a companion itse
 
 <img src="images/companions/companions-screen-illustration.svg" alt="Illustration of Settings, Companions: the qBittorrent row shows Running and an installed version, with the buttons Restart, Logs, Remove, Passwords and keys and Run as its own container">
 
-*Figure 8.2: Settings → Companions, one companion's row. An illustration, not a capture: the labels come from the app and the version is an example.*
+*Figure 8.1: Settings → Companions, one companion's row. An illustration, not a capture: the labels come from the app and the version is an example.*
 
 Each install asks you first. Lodestar shows what it will download and does nothing until you confirm.
 
@@ -220,11 +250,28 @@ Where Lodestar runs in a container, it can't install a companion itself. Use sec
    **Result:** Lodestar downloads the file, checks it, installs it into its own folder, generates a random password, configures the companion and starts it. The row's status turns **Running**.
 
 > [!IMPORTANT]
-> **With Lodestar's Linux service (systemd), Lodestar can't write to a downloads folder yet.** The service sees the rest of the computer as read-only. That keeps a compromised program from changing your files. So the install refuses every folder, saying **Lodestar can't write to that folder**. A later release will let you choose a folder the service may write to **(planned)**. Until then, run qBittorrent as its own container (section 8.3). Or install it yourself and use section 8.7.
+> **With Lodestar's Linux service (systemd), Lodestar can't write to a downloads folder yet.** The service sees the rest of the computer as read-only. That keeps a compromised program from changing your files. So the install refuses every folder you haven't opened to the service yourself. The dialog, the first-run wizard and the terminal say so before you type one.
+>
+> The refusal says **Lodestar can't write to that folder**, or **Lodestar can't see that folder** for one under `/home`, which the service hides. A later release will let you choose a folder the service may write to **(planned)**.
+>
+> Until then, run qBittorrent as its own container ([the steps for a Lodestar outside a container](#if-lodestar-doesnt-run-in-a-container)). Or install it yourself and use section 8.7.
+
+<a id="service-file"></a>
+
+> [!IMPORTANT]
+> **With the Linux service, use the `lodestar.service` file from the same download.** Newer systemd versions don't let a service run programs from its data folder. The file that comes with 1.0 allows it there only for companions and Lodestar's own updates. With an older file, Lodestar still runs, but on those systems it refuses to install a companion.
+>
+> The new file replaces the old one. If you changed yours, first put those changes in `sudo systemctl edit lodestar`. Then run these in a terminal, in the folder of the new download ([section 4.5](04-install-on-windows-and-linux.md#45-install-on-linux)):
+>
+> ```bash
+> sudo install -m 0644 lodestar.service /etc/systemd/system/lodestar.service
+> sudo systemctl daemon-reload
+> sudo systemctl restart lodestar
+> ```
 
 The first-run wizard has the same step, under **Download client**. Select **Install qBittorrent for me**, check the details, type the **Downloads folder** and select **Confirm and install**. Select **Not now** to skip it. The wizard offers this only where Lodestar can install it itself, which means native Linux, not Windows, Docker or Unraid.
 
-The terminal commands are below. The terminal can't start companions yet: `install` shows what it would install, and then answers `not_wired`. So install from the app.
+You can also run these commands in a terminal. They can't start companions yet: `install` shows what it would install, and then answers `not_wired`. So install from the app.
 
 ```bash
 lodestar companion list
@@ -278,7 +325,7 @@ flowchart TD
     A --> R
 ```
 
-*Figure 8.3: The check at every start.*
+*Diagram: the check at every start.*
 
 In words: at each start Lodestar compares the two levels. The same level or a higher one starts as usual. A lower one stops it, until you accept the lower level.
 
@@ -316,7 +363,9 @@ A companion installed before this check existed has no saved level. Its first st
 
 ### What Lodestar keeps an eye on
 
-Lodestar checks each companion's health every 30 seconds. After three failed checks it restarts it, waiting 1 second, then 2, doubling up to 5 minutes. After five crashes within 10 minutes it stops restarting it. The row then shows **Not responding**. Select **Restart** to try again. If the row says that qBittorrent's downloads folder is your home folder, remove qBittorrent and install it again with another folder, such as `/srv/downloads`: your downloads stay. **Logs** shows its recent output, with passwords removed.
+Lodestar checks each companion's health every 30 seconds. After three failed checks it restarts it. It waits 1 second first, then 2, doubling up to 5 minutes. After five crashes within 10 minutes it stops restarting it. The row then shows **Not responding**. Select **Restart** to try again. **Logs** shows its recent output, with passwords removed.
+
+If the row says that qBittorrent's downloads folder is your home folder, remove qBittorrent. Then install it again with another folder, such as `/srv/downloads`. Your downloads stay.
 
 ### Install qBittorrent on Windows
 
@@ -420,7 +469,7 @@ Even when qBittorrent follows the interface, some of its traffic doesn't:
 
 If you need all of qBittorrent's traffic inside the VPN, run it in Docker behind gluetun ([section 8.3](#83-add-a-companion-with-docker-compose)). There it has no other route out.
 
-**Certificates on a VPN or proxy route.** Such a route goes through a SOCKS5 proxy, a VPN address or a VPN interface. On such a route, Lodestar checks each server's certificate itself. A certificate is what proves a site is the one you meant to reach.
+**Certificates on a VPN or proxy route.** Such a route goes through a SOCKS5 proxy, a VPN address or a [VPN interface](glossary.md#vpn-interface). On such a route, Lodestar checks each server's certificate itself. A certificate is what proves a site is the one you meant to reach.
 
 - It trusts the certificate authorities (the companies that issue certificates) installed on your computer or in the container.
 - It doesn't check whether a certificate was revoked (cancelled early by its issuer). A direct route uses your operating system's own check, which can.
@@ -469,7 +518,9 @@ To undo step 5, run `certutil -delstore Root "<name>"` with the certificate's na
 - `lodestar`, with the password under **Passwords and keys**; or
 - the login you made in Prowlarr yourself.
 
-If Lodestar had to turn the login on, the row says what changed and why. If you change this setting in Prowlarr, or the password of `lodestar`, it goes back within a few minutes. To use a login of your own, change both its user name and its password in Prowlarr. If you change only the user name, the password stays the one under **Passwords and keys**. Apps that use Prowlarr's API key keep working.
+If Lodestar had to turn the login on, the row says what changed and why. If you change this setting in Prowlarr, or the password of `lodestar`, it goes back within a few minutes.
+
+To use a login of your own, change both its user name and its password in Prowlarr. If you change only the user name, the password stays the one under **Passwords and keys**. Apps that use Prowlarr's API key keep working.
 
 If you've lost the password of your own login, select **Login setting** on the row, then **Use Lodestar's login instead**, and confirm. Your login stops working, and you sign in as `lodestar` from then on.
 
@@ -490,7 +541,7 @@ Saving can take a little longer, because Lodestar restarts Prowlarr when the set
 If someone else may have used Prowlarr while it didn't ask for a login, also make a new API key under **Passwords and keys**.
 
 > [!WARNING]
-> With **Not for local addresses**, anything on this computer can control Prowlarr without a login: every program, every person who uses it, any Docker container on this computer, or a website you open in a browser on this computer.
+> With **Not for local addresses**, anything on this computer can control Prowlarr without a login. That is every program, every person who uses it and any Docker container. It's also any website you open in a browser on it.
 >
 > - **Keep Always if a program on this computer opens Prowlarr to others,** such as a [reverse proxy](glossary.md#tls-reverse-proxy) or a tunnel. Visitors who come through it may get in without a login, from your home network and possibly from the internet.
 > - Lodestar keeps Prowlarr's web page on this computer. It can't tell whether another program passes visitors on.
@@ -561,9 +612,10 @@ A source that needs a companion that isn't there shows **Needs qBittorrent** wit
 | **Something else is changing this companion. Try again in a minute.** | An install or restart is running. Wait for it to finish. |
 | **The Prowlarr source uses your own Prowlarr.** | Keep using your own Prowlarr. Lodestar never replaces it with its own. |
 | **Enter a downloads folder.** | qBittorrent needs one the first time Lodestar installs it. Type the full path of an existing folder, such as `/srv/downloads`. |
-| **Enter a full path like /srv/downloads, …** | Use only letters, digits, spaces, `-`, `_` and `.`. A system folder such as `/etc` or `/opt`, a home folder itself such as `/home/alex`, a folder that holds it, or a hidden folder in it such as `/home/alex/.config` can't be used, wherever your home folder is. An ordinary folder inside your home folder, such as `/home/alex/Downloads`, can. A folder directly in `/mnt`, such as `/mnt/downloads`, can't: use one more level, such as `/mnt/disk1/downloads`. |
-| **Lodestar can't write to that folder.** | Give Lodestar write access to the folder. With the Linux service, see the note in section 8.5. |
-| **That folder doesn't exist.** | Create the downloads folder first, then select **Install** again. |
+| **Enter a full path like /srv/downloads, …** | Use only letters, digits, spaces, `-`, `_` and `.`. A system folder such as `/etc` or `/opt`, a home folder itself such as `/home/alex`, a folder that holds it, or a hidden folder in it such as `/home/alex/.config` can't be used, wherever your home folder is. An ordinary folder inside your home folder, such as `/home/alex/Downloads`, can. Not with Lodestar's Linux service, though, which can't see `/home` at all: see the note in section 8.5. A folder directly in `/mnt`, such as `/mnt/downloads`, can't: use one more level, such as `/mnt/disk1/downloads`. |
+| **Lodestar can't write to that folder.** | With the Linux service, no change of permissions helps: see the note in section 8.5. Otherwise, give the account Lodestar runs under write access to the folder. |
+| **Lodestar can't see that folder. Check the path, …** | Check the spelling, and create the folder if it isn't there. If it exists, the account Lodestar runs under may not open it. Lodestar's Linux service can't see anything under `/home`: see the note in section 8.5. |
+| **Programs can't run from the folder Lodestar installs companions in, …** | Nothing was downloaded. With the Linux service, install the [service file from the same download](#service-file). Otherwise, the disk with Lodestar's data is mounted with `noexec`: mount it without that option. Then try again. |
 | **That folder is inside Lodestar's data folder or contains it.** | Choose a folder that has nothing to do with Lodestar's data folder, such as `/srv/downloads`. Downloads there could fill the disk Lodestar's database is on. |
 | **That folder is inside qBittorrent's own folder, which removing it deletes.** | Choose a folder outside `companions/qbittorrent`, so removing qBittorrent can't delete your downloads. |
 | **What you confirmed no longer matches what's on offer.** | Nothing was changed. Open the install dialog again to see the new details. |

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""The released versions that an update test starts from, for upgrade.sh and
-upgrade.ps1: one line each, `VERSION LIBRARY IMAGE MSI`, from released.json.
+"""The released versions that an update test starts from, for the upgrade*
+scripts here: one line each, oldest first, `VERSION LIBRARY IMAGE MSI TARBALL
+ZIP`, from released.json.
 
   released.py [TAG]
   git tag --list | released.py TAG --tags
@@ -87,7 +88,7 @@ def main():
     for version in left_out:
         print(f"not tested: v{version} isn't older than {args.tag}", file=sys.stderr)
     for r in older:
-        print(r["version"], r["library"], r["image"], r["msi"])
+        print(r["version"], r["library"], r["image"], r["msi"], r["tarball"], r["zip"])
     return 0
 
 

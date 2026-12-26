@@ -7,6 +7,7 @@ import { overviewFixture } from '../src/lib/features/insights/overview/fixtures'
 
 const stats = {
 	data_bytes: 1,
+	dht_enabled: true,
 	disk_free_bytes: null,
 	fetched_per_hour: 0,
 	harvested_per_hour: 0,
@@ -54,6 +55,28 @@ for (const width of [390, 1366]) {
 				timeout: 15_000
 			});
 			if (width >= 1024) await expect(page.getByTestId('status-pill-text')).toBeVisible();
+		});
+
+		test('the explanation opens by pointer and by keyboard, and Escape closes it', async ({
+			page,
+			go
+		}) => {
+			await liveEvents(page);
+			await go('/search');
+			const pill = page.getByTestId('status-pill');
+			await expect.poll(() => pill.getAttribute('data-state'), { timeout: 15_000 }).toBe('stalled');
+			const tip = page.getByRole('tooltip');
+			await pill.hover();
+			await expect(tip).toContainText('Open Insights');
+			await page.keyboard.press('Escape');
+			await expect(tip).toBeHidden();
+			await page.getByTestId('palette-button').focus();
+			await page.keyboard.press('Shift+Tab');
+			await expect(pill).toBeFocused();
+			await expect(tip).toContainText('Open Insights');
+			await page.keyboard.press('Escape');
+			await expect(tip).toBeHidden();
+			await expect(pill).toBeFocused();
 		});
 
 		test('Insights shows the same warning at the top', async ({ page, go }) => {

@@ -1128,11 +1128,76 @@ fn service(c: &Checked<'_>, mut own: Vec<(Option<&'static str>, String, Y)>) -> 
 
 /// The compose document for companion `id`: its service, gluetun's when
 /// `input.route` is [`Route::Gluetun`], and the external network Lodestar
-/// is on. What `lodestar companion compose <id>` prints (CMP-5).
+/// is on. What `lodestar companion compose <id>` prints (CMP-5) where
+/// Lodestar runs in a container; elsewhere it's [`compose_native`].
 pub fn compose(
     catalogue: &Catalogue,
     id: &CompanionId,
     input: &ServiceInput,
+) -> Result<String, TemplateError> {
+    document(catalogue, id, input, false)
+}
+
+/// [`compose`] for a Lodestar that runs on the computer itself, so it isn't
+/// on the companion's network: the comment at the top adds what lets it
+/// reach the companion. The document is the same. No port is published for
+/// you: that stays your own step.
+pub fn compose_native(
+    catalogue: &Catalogue,
+    id: &CompanionId,
+    input: &ServiceInput,
+) -> Result<String, TemplateError> {
+    document(catalogue, id, input, true)
+}
+
+/// The steps [`compose_native`] adds: the network, the web port on
+/// `127.0.0.1` alone, and the address. `None` for gluetun, which Lodestar
+/// itself doesn't talk to. Closed values and fixed text only.
+fn native_steps(
+    catalogue: &Catalogue,
+    id: &CompanionId,
+    input: &ServiceInput,
+    name: &str,
+) -> Option<String> {
+    let entry = catalogue.get(id.as_str())?;
+    if id.as_str() == GLUETUN {
+        return None;
+    }
+    let port = entry
+        .port(entry.health.as_ref()?.port.as_str())?
+        .number
+        .get();
+    let publish = |service: &str| {
+        format!(
+            "2. Let only this computer reach it. Add these lines right under \"{service}\":\n\
+             \u{20}   \"ports\":\n\
+             \u{20}     - \"127.0.0.1:{port}:{port}\""
+        )
+    };
+    let second = match &input.route {
+        Route::Direct => publish(name),
+        Route::Gluetun => publish(GLUETUN),
+        Route::ExistingGluetun(g) => format!(
+            "2. Let only this computer reach it: publish 127.0.0.1:{port}:{port} on your\n   \
+             gluetun container, {}.",
+            g.as_str()
+        ),
+    };
+    Some(format!(
+        "Lodestar runs on this computer itself, not in a container. So that it can\n\
+         reach {name}:\n\
+         1. Create the network once: docker network create {}\n\
+         {second}\n\
+         3. Start it, then add it in Lodestar by this address: http://127.0.0.1:{port}",
+        input.network.as_str()
+    ))
+}
+
+fn document(
+    catalogue: &Catalogue,
+    id: &CompanionId,
+    input: &ServiceInput,
+    native: bool,
 ) -> Result<String, TemplateError> {
     let (main, vpn) = check_pair(catalogue, id, input, TemplateId::ComposeService)?;
     let net = input.network.as_str();
@@ -1193,7 +1258,11 @@ pub fn compose(
         },
     }
     let rules = vpn.is_some() || main.profile.id == GLUETUN;
-    render(services, net, rules)
+    let steps = match native {
+        true => native_steps(catalogue, id, input, main.name.as_str()),
+        false => None,
+    };
+    render(services, net, rules, native, steps)
 }
 
 /// gluetun's capability and device, each with why.
@@ -1228,11 +1297,17 @@ fn render(
     services: Vec<(Option<&'static str>, String, Y)>,
     net: &str,
     rules: bool,
+    native: bool,
+    steps: Option<String>,
 ) -> Result<String, TemplateError> {
     let mut doc = vec![
         (None, "services".to_owned(), Y::Map(services)),
         (
-            Some("The network Lodestar is on. It must exist already (docker network ls)."),
+            Some(if native {
+                "The network for Lodestar's companions. It must exist already (docker network ls)."
+            } else {
+                "The network Lodestar is on. It must exist already (docker network ls)."
+            }),
             "networks".to_owned(),
             map(vec![(
                 net,
@@ -1254,6 +1329,9 @@ fn render(
     }
     let mut out = String::new();
     comment(&mut out, "", HEADER);
+    if let Some(s) = &steps {
+        comment(&mut out, "", s);
+    }
     emit_map(&mut out, &doc, 0, None)?;
     Ok(out)
 }

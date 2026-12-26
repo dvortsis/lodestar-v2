@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use lodestar_metainfo::InfoHash;
+use lodestar_network_policy::iface::State;
 use lodestar_tracker_scrape::{Counts, Error, Tracker};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -43,7 +44,8 @@ pub enum Outcome {
     Banned = 2,
     /// Any other failure: network, protocol, HTTP status, refusal.
     Error = 3,
-    /// Not asked: the tracker was backing off, down or banned.
+    /// Not asked: the tracker was backing off, down or banned, or the
+    /// crawler was paused.
     Skipped = 4,
     /// Answered after its round closed: the answers were dropped. Counted
     /// by the scheduler, which knows the round is gone.
@@ -83,6 +85,41 @@ pub(crate) struct Done {
     /// How many of the job's leading hashes were asked about, a failed
     /// request's included: 0 for a skip, fewer than all for a partial job.
     pub asked: usize,
+    /// How many it would have asked about had no pause stopped it: the
+    /// hashes from `asked` up to here went unasked for the pause alone.
+    pub cut: usize,
+}
+
+/// How often scraping was paused and resumed: odd while paused.
+#[derive(Debug)]
+pub(crate) struct Pauses(AtomicU64);
+
+impl Pauses {
+    pub fn new(paused: bool) -> Pauses {
+        Pauses(AtomicU64::new(u64::from(paused)))
+    }
+
+    /// The same twice, and not a pause ([`is_pause`](Self::is_pause)): it
+    /// ran all the time between.
+    pub fn count(&self) -> u64 {
+        self.0.load(Ordering::Acquire)
+    }
+
+    pub fn is_pause(count: u64) -> bool {
+        count % 2 == 1
+    }
+
+    pub fn paused(&self) -> bool {
+        Pauses::is_pause(self.count())
+    }
+
+    /// Counts nothing when it already is as asked. [`crate::Control`]
+    /// makes one change at a time.
+    pub fn set(&self, paused: bool) {
+        if self.paused() != paused {
+            self.0.fetch_add(1, Ordering::AcqRel);
+        }
+    }
 }
 
 /// What the scheduler can see of a tracker task without asking it.
@@ -181,6 +218,17 @@ pub(crate) struct ClientTask {
     /// X-vpn-bind: while the crawl's interface is down, jobs are skipped
     /// (no request, no failure counted against the tracker).
     pub guard: Option<Arc<lodestar_network_policy::iface::Guard>>,
+    /// The crawler's pause: looked at before each request.
+    pub pauses: Arc<Pauses>,
+}
+
+/// How a job went: the parts of [`Done`] the task works out.
+#[derive(Debug, PartialEq, Eq)]
+struct Scraped {
+    answers: Vec<Option<Counts>>,
+    outcome: Outcome,
+    asked: usize,
+    cut: usize,
 }
 
 impl ClientTask {
@@ -189,7 +237,12 @@ impl ClientTask {
         self.publish();
         while let Some(job) = jobs.recv().await {
             self.gate.busy.store(true, Ordering::Relaxed);
-            let (answers, outcome, asked) = self.scrape(&job).await;
+            let Scraped {
+                answers,
+                outcome,
+                asked,
+                cut,
+            } = self.scrape(&job).await;
             self.record(outcome);
             self.publish();
             self.gate.busy.store(false, Ordering::Relaxed);
@@ -199,11 +252,18 @@ impl ClientTask {
                 answers,
                 outcome,
                 asked,
+                cut,
             };
             if done.send(d).await.is_err() {
                 return;
             }
         }
+    }
+
+    /// The interface the crawl is limited to, as it is now; `None` for any
+    /// route.
+    fn link(&self) -> Option<State> {
+        self.guard.as_ref().map(|g| g.state())
     }
 
     /// Whether a job must be skipped because the crawl's interface is
@@ -225,6 +285,12 @@ impl ClientTask {
         }
     }
 
+    /// Whether the crawler is paused: by the count, or because its
+    /// interface is down, which the task can see before the count says so.
+    fn paused(&self) -> bool {
+        self.pauses.paused() || self.vpn_down()
+    }
+
     fn publish(&self) {
         self.gate
             .ready_at
@@ -234,9 +300,7 @@ impl ClientTask {
             .store(self.pacer.interval().as_millis() as u64, Ordering::Relaxed);
     }
 
-    /// The answers for the leading hashes answered, the outcome, and how
-    /// many leading hashes were asked about.
-    async fn scrape(&mut self, job: &Job) -> (Vec<Option<Counts>>, Outcome, usize) {
+    async fn scrape(&mut self, job: &Job) -> Scraped {
         let now = self.clock.now();
         let limit = (now + self.max_wait.as_millis() as u64).min(job.deadline_ms);
         let per_request = self.tracker.max_hashes().max(1);
@@ -249,8 +313,14 @@ impl ClientTask {
             .unwrap_or(usize::MAX)
             .saturating_mul(per_request)
             .min(job.hashes.len());
-        if take == 0 || self.vpn_down() || self.off_family() {
-            return (Vec::new(), Outcome::Skipped, 0);
+        let paused = self.paused();
+        if take == 0 || paused || self.off_family() {
+            return Scraped {
+                answers: Vec::new(),
+                outcome: Outcome::Skipped,
+                asked: 0,
+                cut: if paused { take } else { 0 },
+            };
         }
         let hashes = &job.hashes[..take];
         let mut answers = Vec::with_capacity(take);
@@ -260,14 +330,24 @@ impl ClientTask {
             // X-vpn-bind: again after the wait, which can be most of a
             // round; the HTTP client is pinned to the device only, so a
             // drop or a lost family meanwhile must stop the request here.
-            if self.vpn_down() || self.off_family() {
-                if answers.is_empty() {
-                    return (answers, Outcome::Skipped, 0);
-                }
+            // So must a pause.
+            let paused = self.paused();
+            if paused || self.off_family() {
                 let asked = answers.len();
-                return (answers, Outcome::Ok, asked);
+                let outcome = if asked == 0 {
+                    Outcome::Skipped
+                } else {
+                    Outcome::Ok
+                };
+                return Scraped {
+                    answers,
+                    outcome,
+                    asked,
+                    cut: if paused { take } else { asked },
+                };
             }
             let now = self.clock.now();
+            let link = self.link();
             self.pacer.start(now);
             match self.tracker.scrape(chunk).await {
                 Ok(reply) => {
@@ -294,13 +374,34 @@ impl ClientTask {
                         tracker = lodestar_log::Count(u64::from(self.id)),
                         error = lodestar_log::Error::kind(error_kind(&e))
                     );
-                    // Earlier requests' answers stand.
+                    // Earlier requests' answers stand. A request whose
+                    // interface went meanwhile, and maybe came back, isn't
+                    // the tracker's failure to answer: the pause that comes
+                    // with it cut it short.
+                    if self.vpn_down() || self.link() != link {
+                        return Scraped {
+                            asked: answers.len(),
+                            answers,
+                            outcome,
+                            cut: take,
+                        };
+                    }
                     let asked = answers.len() + chunk.len();
-                    return (answers, outcome, asked);
+                    return Scraped {
+                        answers,
+                        outcome,
+                        asked,
+                        cut: asked,
+                    };
                 }
             }
         }
-        (answers, Outcome::Ok, take)
+        Scraped {
+            answers,
+            outcome: Outcome::Ok,
+            asked: take,
+            cut: take,
+        }
     }
 
     fn record(&self, outcome: Outcome) {
@@ -356,6 +457,7 @@ mod tests {
             })),
             gate: Arc::default(),
             guard: Some(guard),
+            pauses: Arc::new(Pauses::new(false)),
         }
     }
 
@@ -382,8 +484,12 @@ mod tests {
             }
         });
         let mut t = task(guard.clone());
-        let (answers, outcome, asked) = t.scrape(&job()).await;
-        assert_eq!((answers.len(), outcome, asked), (0, Outcome::Skipped, 0));
+        let s = t.scrape(&job()).await;
+        assert_eq!(
+            (s.answers.len(), s.outcome, s.asked),
+            (0, Outcome::Skipped, 0)
+        );
+        assert_eq!(s.cut, 1, "stopped by the pause that comes with it");
         assert_eq!(t.pacer.failures(), 0, "not a failure");
         up.store(true, Ordering::SeqCst);
         guard.poll();
@@ -409,8 +515,11 @@ mod tests {
             Tracker::new(&url, Default::default(), Default::default(), &client).unwrap()
         };
         let mut t = task_for(guard.clone(), http("http://[2001:db8::66]:6969/announce"));
-        let (answers, outcome, asked) = t.scrape(&job()).await;
-        assert_eq!((answers.len(), outcome, asked), (0, Outcome::Skipped, 0));
+        let s = t.scrape(&job()).await;
+        assert_eq!(
+            (s.answers.len(), s.outcome, s.asked),
+            (0, Outcome::Skipped, 0)
+        );
         assert_eq!(t.pacer.failures(), 0, "not a failure");
         let v4 = task_for(guard, http("http://203.0.113.9:6969/announce"));
         assert!(!v4.off_family(), "a family it has: asked");
@@ -462,10 +571,10 @@ mod tests {
             };
             guard.poll();
         });
-        let (answers, outcome, asked) = t.scrape(&job).await;
+        let s = t.scrape(&job).await;
         drop_v4.await.unwrap();
         assert_eq!(
-            (answers.len(), outcome, asked),
+            (s.answers.len(), s.outcome, s.asked),
             (per_request, Outcome::Ok, per_request)
         );
         assert_eq!(
@@ -473,6 +582,60 @@ mod tests {
             1,
             "the second chunk wasn't requested"
         );
+    }
+
+    /// A request that fails is the tracker's failure, unless the interface
+    /// went while it was out, even if it's back by then: that's the pause,
+    /// and nothing was learned of its torrents.
+    #[tokio::test]
+    async fn a_request_that_went_down_with_the_interface_is_cut_short() {
+        use lodestar_network_policy::iface::{Down, Guard, Interface, Link};
+        for (went, back) in [(false, false), (true, false), (true, true)] {
+            let up = Arc::new(AtomicBool::new(true));
+            let u = up.clone();
+            let guard = Guard::with_probe(Interface::parse("wg0").unwrap(), move |_| {
+                if u.load(Ordering::SeqCst) {
+                    Ok(Link {
+                        index: Some(1),
+                        addrs: vec!["127.0.0.1".parse().unwrap()],
+                    })
+                } else {
+                    Err(Down::Missing)
+                }
+            });
+            guard.poll();
+            let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/announce", server.local_addr().unwrap());
+            let url = lodestar_tracker_scrape::TrackerUrl::parse(&url).unwrap();
+            let client = lodestar_tracker_scrape::http::client(None, None).unwrap();
+            let tracker =
+                Tracker::new(&url, Default::default(), Default::default(), &client).unwrap();
+            let mut t = task_for(guard.clone(), tracker);
+            let job = Job {
+                hashes: Arc::from(vec![InfoHash([1; 20]), InfoHash([2; 20])]),
+                ..job()
+            };
+            // Takes the request, and hangs up on it.
+            let hang_up = async {
+                let (conn, _) = server.accept().await.unwrap();
+                if went {
+                    up.store(false, Ordering::SeqCst);
+                    guard.poll();
+                }
+                if back {
+                    up.store(true, Ordering::SeqCst);
+                    guard.poll();
+                }
+                drop((conn, server));
+            };
+            let (s, ()) = tokio::join!(t.scrape(&job), hang_up);
+            let asked = if went { 0 } else { 2 };
+            assert_eq!(
+                (s.outcome, s.asked, s.cut),
+                (Outcome::Error, asked, 2),
+                "went {went}, back {back}"
+            );
+        }
     }
 
     #[test]

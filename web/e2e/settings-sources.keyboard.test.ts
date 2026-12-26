@@ -56,7 +56,7 @@ test.describe('keyboard: Settings → Sources', () => {
 		// Priority sits in the row's detail: open it first (X-sources-restructure).
 		const expand = page.getByTestId('source-0-expand');
 		await expect(expand).toHaveAccessibleName('Mainline DHT');
-		await kbd.tabTo(expand, 40);
+		await kbd.tabTo(expand, 60);
 		await kbd.press('Enter');
 		await expect(expand).toHaveAttribute('aria-expanded', 'true');
 		const toggle = page.getByRole('switch', { name: 'Use this source: Mainline DHT' });
@@ -103,7 +103,7 @@ test.describe('keyboard: Settings → Sources', () => {
 		const expand = page.getByTestId('source-0-expand');
 		const toggle = page.getByRole('switch', { name: 'Use this source: Mainline DHT' });
 		await expect(toggle).toBeChecked();
-		await kbd.tabTo(expand, 40);
+		await kbd.tabTo(expand, 60);
 		await kbd.press('Enter');
 		await expect(expand).toHaveAttribute('aria-expanded', 'true');
 		await expect(page.getByTestId('source-0-detail')).toBeVisible();

@@ -599,6 +599,7 @@ impl Run for Recorder {
     fn outcome(&self, _: &CompanionId) -> Option<lodestar_companions::manager::Outcome> {
         None
     }
+    fn keep_log(&self, _: &CompanionId) {}
 }
 
 /// CMP-8b's configuration, which needs the companion's own API: accepted.

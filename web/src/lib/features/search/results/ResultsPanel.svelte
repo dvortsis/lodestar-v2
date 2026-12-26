@@ -20,6 +20,7 @@
 	import { createPageScroll, onScreen, pads } from '$lib/ui/lists/page-scroll.svelte';
 	import VirtualList from '$lib/ui/lists/VirtualList.svelte';
 	import { setCommandTarget } from '$lib/features/detail/target';
+	import { loaded, missed, missing, part } from '$lib/ui/part/part';
 	import {
 		chipClauses,
 		rootWithout,
@@ -74,22 +75,22 @@
 	let AlertBar = $state<typeof import('$lib/features/alerts/AlertFromSearchBar.svelte').default>();
 	$effect(() => {
 		if (page.url.searchParams.has('create-alert'))
-			void import('$lib/features/alerts/AlertFromSearchBar.svelte').then(
-				(mod) => (AlertBar = mod.default)
+			void part(import('$lib/features/alerts/AlertFromSearchBar.svelte')).then(
+				(c) => (AlertBar = c)
 			);
 	});
 	let Table = $state<typeof import('../table/ResultsTable.svelte').default>();
 	$effect(() => {
-		if (tableView && !Table)
-			void import('../table/ResultsTable.svelte').then((mod) => (Table = mod.default));
+		if (tableView && !loaded(Table))
+			void part(import('../table/ResultsTable.svelte')).then((c) => (Table = c));
 	});
 	let Bar = $state<typeof import('../bulk/BulkBar.svelte').default>();
 	let Pick = $state<typeof import('../bulk/RowPick.svelte').default>();
 	$effect(() => {
 		if (selection.count > 0 && !Bar)
-			void import('../bulk/BulkBar.svelte').then((mod) => (Bar = mod.default));
+			void import('../bulk/BulkBar.svelte').then((mod) => (Bar = mod.default), missed);
 		if ((selection.mode || selection.count > 0) && !tableView && !Pick)
-			void import('../bulk/RowPick.svelte').then((mod) => (Pick = mod.default));
+			void import('../bulk/RowPick.svelte').then((mod) => (Pick = mod.default), missed);
 	});
 	const hashes = $derived(results.hits.map((h) => h.hash));
 
@@ -288,7 +289,10 @@
 	let Actions = $state<typeof import('./RowActions.svelte').default>();
 	$effect(() => {
 		if (results.hits.length && !Actions)
-			void import('./RowActions.svelte').then((mod) => (Actions = mod.default));
+			void import('./RowActions.svelte').then(
+				(mod) => (Actions = mod.default),
+				() => {} // the drawer has them too
+			);
 	});
 
 	// S-search-6: Cards (cards/) and the live banner (live/) load on demand.
@@ -297,7 +301,10 @@
 		const want = { cards, live: results.status === 'ready' };
 		void import('../live/extras')
 			.then((mod) => mod.load(want))
-			.then((got) => (ext = { Live: got.Live ?? ext.Live, Cards: got.Cards ?? ext.Cards }));
+			.then(
+				(got) => (ext = { Live: got.Live ?? ext.Live, Cards: got.Cards ?? ext.Cards }),
+				async () => (ext = { Live: ext.Live, Cards: ext.Cards ?? ((await missing()) as never) })
+			);
 	});
 
 	let active = $state(0);
@@ -381,22 +388,25 @@
 			() => {}
 		);
 		let offKeys: (() => void) | undefined;
-		void Promise.all([import('$lib/keys'), import('./commands')]).then(([{ keys }, cmd]) => {
-			if (gone) return;
-			pins = cmd.pinBars(section);
-			offKeys = cmd.registerResultsCommands(keys, {
-				next: () => move(1),
-				previous: () => move(-1),
-				select: () => {
-					const r = rows[active];
-					if (r && !G?.isGroupRow(r)) selection.toggle((r as SearchHit).hash);
-				}
-			});
-			// c/o come from the detail chain; ready means every list key is in.
-			void detailKeys.then(() => {
-				if (!gone) keysReady = true;
-			});
-		});
+		void Promise.all([import('$lib/keys'), import('./commands')]).then(
+			([{ keys }, cmd]) => {
+				if (gone) return;
+				pins = cmd.pinBars(section);
+				offKeys = cmd.registerResultsCommands(keys, {
+					next: () => move(1),
+					previous: () => move(-1),
+					select: () => {
+						const r = rows[active];
+						if (r && !G?.isGroupRow(r)) selection.toggle((r as SearchHit).hash);
+					}
+				});
+				// c/o come from the detail chain; ready means every list key is in.
+				void detailKeys.then(() => {
+					if (!gone) keysReady = true;
+				});
+			},
+			() => {}
+		);
 		return () => {
 			clearTimeout(giveUp);
 			results.forget(); // answers from before this mount may be stale when it comes back
@@ -493,11 +503,14 @@
 		const hash = hashOf(event.target);
 		if (!hash) return;
 		setCommandTarget(hash); // synchronous: a `c` right after the focus moves must see it
-		void detailMod().then((mod) => {
-			if (gone) return;
-			detail = mod;
-			mod.prefetchDetail(hash);
-		});
+		void detailMod().then(
+			(mod) => {
+				if (gone) return;
+				detail = mod;
+				mod.prefetchDetail(hash);
+			},
+			() => {}
+		);
 	}
 	/** The hash of the row (a list row or a table row) holding `target`. */
 	function hashOf(target: EventTarget | null) {
@@ -516,8 +529,8 @@
 	}
 
 	async function open(hit: SearchHit, section?: 'related') {
-		const mod = await detailMod();
-		if (gone) return;
+		const mod = await detailMod().catch(missed);
+		if (gone || !mod) return;
 		detail = mod;
 		// Found when it's needed: Cards draws its tiles anew when the drawer changes its columns.
 		const rowEl = () => {
@@ -658,10 +671,13 @@
 		const n = selection.count;
 		if (n === announced) return;
 		announced = n;
-		void import('../bulk/ops').then((ops) => {
-			cancelAnimationFrame(saying);
-			said = ops.countText(n, (c) => formatCount(c, locale));
-		});
+		void import('../bulk/ops').then(
+			(ops) => {
+				cancelAnimationFrame(saying);
+				said = ops.countText(n, (c) => formatCount(c, locale));
+			},
+			() => {}
+		);
 	});
 
 	/** §10.1: details are fetched ahead on hover too (the 150 ms idle is `prefetchDetail`'s). */
@@ -670,11 +686,14 @@
 		const hash = hashOf(event.target);
 		if (!hash || hash === hovered) return;
 		hovered = hash;
-		void detailMod().then((mod) => {
-			if (gone) return;
-			detail = mod;
-			mod.prefetchDetail(hash);
-		});
+		void detailMod().then(
+			(mod) => {
+				if (gone) return;
+				detail = mod;
+				mod.prefetchDetail(hash);
+			},
+			() => {}
+		);
 	}
 
 	/** Shift+F10 or the menu key opens the focused row's More menu: its actions without a pointer. */

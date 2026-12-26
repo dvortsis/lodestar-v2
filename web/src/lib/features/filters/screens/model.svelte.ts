@@ -64,7 +64,11 @@ export function createModel() {
 		// One flow, however many activations arrive while its module loads.
 		creating ??= import('../flows-door')
 			.then((door) => door.load())
-			.then((m) => m.createChangeFlow());
+			.then((m) => m.createChangeFlow())
+			.catch((e: unknown) => {
+				creating = undefined; // the next press asks again; the screen says so (`ask`)
+				throw e;
+			});
 		const f = await creating;
 		// A screen that went away meanwhile starts nothing (its preview job would never be cancelled).
 		if (destroyed) return;

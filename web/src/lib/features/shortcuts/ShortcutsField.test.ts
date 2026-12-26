@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { configure, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, configure, fireEvent, render, screen } from '@testing-library/svelte';
 import { keys } from '$lib/keys';
 import ShortcutsField from './ShortcutsField.svelte';
 
@@ -179,6 +179,30 @@ describe('ShortcutsField', () => {
 		setup({ 'results.next': 'g' });
 		expect(screen.getByText(/G is also used by Go home/)).toBeTruthy();
 		off();
+	});
+
+	it('warns only where a screen has both keys', () => {
+		const pop = keys.pushScope('settings');
+		const off = keys.register({
+			id: 'test.find',
+			title: 'Find a setting',
+			keys: ['/'],
+			scope: 'settings',
+			run: () => {}
+		});
+		// As installed: Search's own `/` and Settings' `/` never meet.
+		setup();
+		expect(screen.queryByText(/also used by/)).toBeNull();
+		cleanup();
+		// A key that works everywhere meets Settings' own there.
+		setup({ 'search.focus': 'f', 'help.shortcuts': '/' });
+		expect(
+			screen.getByText(
+				'Slash is also used by Find a setting. On a screen with both, only one of them works.'
+			)
+		).toBeTruthy();
+		off();
+		pop();
 	});
 
 	it('Reset restores a default and Reset all clears every remap', async () => {

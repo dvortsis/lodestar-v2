@@ -26,6 +26,8 @@ export interface ProgressSnapshot {
 	 * it doesn't (or the DHT is off, or `/stats` didn't answer).
 	 */
 	sampling?: SamplingBlocked | null;
+	/** `dht_enabled` is false (`GET /stats`): the DHT is off in the settings. */
+	dhtOff?: boolean;
 	/** The uptime at which sampling was last seen to stop being held back; null = not seen. */
 	sampledFromS?: number | null;
 	/** `fetched_per_hour` (`GET /stats`): server rate over its last 5 minutes; null = unmeasured. */
@@ -86,11 +88,11 @@ export function stallReason(p: ProgressSnapshot): StallReason | null {
 	const named = STALL_REASONS.find(
 		(r) => p.reasons.includes(r) && (!QUIET_REASONS.includes(r) || quietCounts(p, r))
 	);
-	// A starved idle pipeline carries `writer_stalled` too (the writer skips empty commits), so the
+	// A starved pipeline can carry `writer_stalled` too (a batch that waits to be written), so the
 	// stored-rate verdict comes first or the idle rule would hide the very case it exists for.
 	// Nothing stored is expected while sampling is held back, however long that lasts, nor in the
-	// hours it covers.
-	const starved = p.ingestPerHour === 0 && windowClear(p);
+	// hours it covers. With the DHT off nothing has to arrive at all.
+	const starved = p.ingestPerHour === 0 && !p.dhtOff && windowClear(p);
 	if (starved && (!named || named === 'writer_stalled')) return 'no_progress';
 	return named ?? null;
 }
@@ -163,6 +165,7 @@ export function createProgressSource() {
 			ingestPerHour: o ? o.ingest_per_hour : (keep?.ingestPerHour ?? null),
 			uptimeS: stats?.uptime_s ?? null,
 			sampling: stats ? stats.sampling_blocked : undefined,
+			dhtOff: stats?.dht_enabled === false,
 			sampledFromS: sampledFrom,
 			reasons: o ? reasons : (keep?.reasons ?? [])
 		};

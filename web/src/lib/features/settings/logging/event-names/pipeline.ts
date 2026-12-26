@@ -120,6 +120,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_pipeline_prepare_failed_n,
 		m.settings_logging_ev_pipeline_prepare_failed_h
 	],
+	'pipeline.prepare_crashed': [
+		m.settings_logging_ev_pipeline_prepare_crashed_n,
+		m.settings_logging_ev_pipeline_prepare_crashed_h
+	],
 	'pipeline.checkpoint_failed': [
 		m.settings_logging_ev_pipeline_checkpoint_failed_n,
 		m.settings_logging_ev_pipeline_checkpoint_failed_h

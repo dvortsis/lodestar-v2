@@ -232,7 +232,7 @@
 	aria-busy={loading}
 	style:--ls-tree-rows={rows}
 >
-	<div class="ls-detail-row">
+	<div class="ls-detail-row ls-detail-row-end">
 		<div class="ls-detail-grow">
 			<label class="ls-detail-label" for={filterId}>{m.detail_tree_filter()}</label>
 			<Input

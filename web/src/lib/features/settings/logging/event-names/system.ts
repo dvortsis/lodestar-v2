@@ -352,6 +352,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_update_install_failed_n,
 		m.settings_logging_ev_update_install_failed_h
 	],
+	'update.rollback_failed': [
+		m.settings_logging_ev_update_rollback_failed_n,
+		m.settings_logging_ev_update_rollback_failed_h
+	],
 	'update.install_stopped': [
 		m.settings_logging_ev_update_install_stopped_n,
 		m.settings_logging_ev_update_install_stopped_h

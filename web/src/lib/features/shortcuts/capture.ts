@@ -81,8 +81,18 @@ export function swap(map: KeyMap, id: ActionId, other: ActionId, key: string): K
 	return withKey(withKey(map, other, effective(map, id)), id, key);
 }
 
-/** Registered commands that are not remappable actions but answer to the same bare key. */
-export function collisions(key: string) {
+/** The screens an action's key works on, by the registry's scopes; the ones left out work everywhere. */
+export const ACTION_SCOPES: Partial<Record<ActionId, readonly string[]>> = {
+	'search.focus': ['search'],
+	'results.next': ['search', 'discover', 'alerts'],
+	'results.previous': ['search', 'discover', 'alerts'],
+	'results.select': ['search']
+};
+
+/** Registered commands that are not remappable actions but answer to the same bare key on a screen
+ *  where `id` works too. */
+export function collisions(id: ActionId, key: string) {
+	const scopes = ACTION_SCOPES[id];
 	let combo: string;
 	try {
 		combo = normalizeCombo(key);
@@ -91,5 +101,10 @@ export function collisions(key: string) {
 	}
 	return keys
 		.list()
-		.filter((c) => !(ACTION_IDS as readonly string[]).includes(c.id) && c.keys.includes(combo));
+		.filter(
+			(c) =>
+				!(ACTION_IDS as readonly string[]).includes(c.id) &&
+				c.keys.includes(combo) &&
+				(!scopes || c.scope === 'global' || scopes.includes(c.scope))
+		);
 }

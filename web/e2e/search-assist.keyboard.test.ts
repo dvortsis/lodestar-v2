@@ -148,6 +148,21 @@ test('natural phrasing previews chips and applies only on Apply', async ({ page,
 	await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('res:2160p movies');
 });
 
+for (const width of [320, 390])
+	test(`at ${width} px the Builder's value has room to read what is typed`, async ({
+		page,
+		go
+	}) => {
+		await page.setViewportSize({ width, height: 800 });
+		await go('/search?q=bunny+res%3A720p');
+		await page.getByRole('button', { name: 'Builder' }).click();
+		const builder = page.getByRole('region', { name: 'Query builder' });
+		const values = builder.getByLabel('Value');
+		await expect(values.last()).toBeVisible();
+		for (const value of await values.all())
+			expect((await value.boundingBox())!.width).toBeGreaterThanOrEqual(150);
+	});
+
 test('Builder: a row edit updates the bar, and typing updates the rows', async ({
 	page,
 	go,

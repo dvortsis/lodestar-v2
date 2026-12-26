@@ -294,12 +294,9 @@ fn start_again(drop_token: bool, purge: Option<&str>) -> std::io::Error {
     failed
 }
 
-/// Prints a line of [`prepare`]'s that the worker goes on after. Nobody may
-/// read stderr any more, and `eprintln!` would panic then.
-#[cfg(unix)]
+/// [`util::say`](super::util::say), as `lodestar worker`.
 fn say(line: std::fmt::Arguments<'_>) {
-    use std::io::Write;
-    let _ = writeln!(std::io::stderr(), "lodestar worker: {line}");
+    super::util::say(format_args!("lodestar worker: {line}"));
 }
 
 /// Keeps a write to a closed pipe or connection an error, not the end of
@@ -342,7 +339,7 @@ fn survive_sigpipe() {
 /// Returns the `--data` folder as text, for the drop and the config.
 pub fn prepare(args: &WorkerArgs) -> Result<Option<String>, std::process::ExitCode> {
     let refuse = |m: String| {
-        eprintln!("lodestar worker: {m}");
+        say(format_args!("{m}"));
         Err(std::process::ExitCode::from(2))
     };
     let data = match &args.data {
@@ -398,7 +395,7 @@ pub fn prepare(args: &WorkerArgs) -> Result<Option<String>, std::process::ExitCo
 }
 
 pub fn run(config: &Config, args: WorkerArgs) -> Outcome {
-    let report: Report = Arc::new(|line: &str| eprintln!("lodestar worker: {line}"));
+    let report: Report = Arc::new(|line: &str| say(format_args!("{line}")));
     let env = process_env(|k| std::env::var_os(k))?;
     run_with(
         config,
@@ -676,11 +673,15 @@ fn run_with(
     if args.rotate_key {
         return match worker::rotate_key(&layout).map_err(failed("rotating the secrets key"))? {
             true => {
-                eprintln!("The secrets key was rotated and the worker's credentials re-sealed.");
+                super::util::say(format_args!(
+                    "The secrets key was rotated and the worker's credentials re-sealed."
+                ));
                 Ok(())
             }
             false => {
-                eprintln!("The secrets key was rotated. This worker hasn't joined yet.");
+                super::util::say(format_args!(
+                    "The secrets key was rotated. This worker hasn't joined yet."
+                ));
                 Ok(())
             }
         };

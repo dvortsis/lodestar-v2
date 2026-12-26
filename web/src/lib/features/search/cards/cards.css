@@ -8,6 +8,11 @@
 	padding-block: calc(var(--spacing) * 1.5);
 	padding-inline: calc(var(--spacing) * 3);
 }
+/* Every tile fills its row, so the gaps are even; the actions stay at its end. */
+.cd-cell {
+	display: grid;
+	min-width: 0;
+}
 .cd-tile {
 	display: flex;
 	flex-direction: column;

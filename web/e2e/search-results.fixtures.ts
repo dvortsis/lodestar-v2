@@ -113,6 +113,7 @@ export const body = (h: Hit[], over: Partial<Response> = {}): Response => ({
 
 export const figures = (searchable: number) => ({
 	data_bytes: null,
+	dht_enabled: true,
 	disk_free_bytes: null,
 	fetched_per_hour: null,
 	harvested_per_hour: null,

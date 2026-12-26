@@ -13,6 +13,7 @@
 //   pill's own announcement stays quiet for this state, so the two never say it twice.
 import { mount, unmount, type Component } from 'svelte';
 import { page } from '$app/state';
+import { missed } from '$lib/ui/part/part';
 import { restart } from './restart.svelte';
 import { SETTINGS_SAVED } from './saved';
 import { announceText } from './text';
@@ -68,7 +69,7 @@ export function watchRestart(set: (needed: boolean) => void): () => void {
 					Banner = mod.default;
 					// Stopped while the chunk was loading: nothing to show it on.
 					if (!stopped) shown = mount(Banner, { target: document.body });
-				});
+				}, missed);
 			}
 		});
 	});

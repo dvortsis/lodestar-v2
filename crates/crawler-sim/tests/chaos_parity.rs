@@ -787,7 +787,7 @@ impl Running<'_> {
         let start = std::time::Instant::now();
         while !f().await {
             if start.elapsed() > DEADLINE {
-                let queue = self.arm.pool().snapshot().await;
+                let queue = self.arm.pool().snapshot().await.unwrap();
                 let queue: Vec<_> = queue.iter().map(|q| q.info_hash).collect();
                 panic!(
                     "{}: timed out waiting for {what}; funnel {:?}; queue {queue:?}",
@@ -886,7 +886,7 @@ async fn run(seed: u64, which: Which, keys: &[Key]) -> Outcome {
                 reader.find(&k.hash).unwrap().is_some() && arm.has(&k.hash)
             }
             _ => {
-                let queue = arm.pool().snapshot().await;
+                let queue = arm.pool().snapshot().await.unwrap();
                 queue.iter().any(|q| q.info_hash == k.hash)
             }
         })

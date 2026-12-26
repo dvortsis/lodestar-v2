@@ -1,5 +1,6 @@
 // The shell with no pointer (architecture §10.13, §10.16): the skip link, the top bar, the menu
 // button, the palette and the overflow menu are all reachable and operable from the keyboard.
+import { chunk } from './support/chunk';
 import { liveEvents, openPaletteWithKey } from './support/events-server';
 import { expect, test } from './support/test';
 import { crawlerFixture, overviewFixture } from '../src/lib/features/insights/overview/fixtures';
@@ -201,4 +202,26 @@ test('the palette takes the first keys, however late the next frame is', async (
 	await openPaletteWithKey(page, () => kbd.press('Control+k'));
 	await page.keyboard.type('sett');
 	await expect(page.getByTestId('palette-input')).toHaveValue('sett');
+});
+
+test('the status pill keeps the focus while its stand-in is replaced', async ({
+	page,
+	go,
+	kbd,
+	mock
+}) => {
+	mock.on('getInsightsOverview', overviewFixture());
+	const gate = await chunk(page, 'src/lib/shell/StatusPill.svelte');
+	gate.mode = 'hold';
+	await go('/search');
+	const pill = page.getByTestId('status-pill');
+	await kbd.press('Tab');
+	await expect.poll(() => gate.asked).toBeGreaterThan(0);
+	await kbd.tabTo(pill, 12);
+	await expect(pill).toHaveAttribute('data-state', 'pending');
+	await gate.release();
+	await ready(page);
+	await expect(pill).toBeFocused();
+	await kbd.press('Enter');
+	await expect(page).toHaveURL(/\/insights/);
 });

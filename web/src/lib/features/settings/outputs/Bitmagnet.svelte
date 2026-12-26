@@ -1,38 +1,23 @@
 <script lang="ts">
 	// The bitmagnet export (OUT-0): what's always left out, export's own adult setting
-	// (`content.export_adult`, §20.9), and the download with its progress. The browser saves the
+	// (`AdultSwitch.svelte`), and the download with its progress. The browser saves the
 	// file as it streams; the screen finds the export's job in `/jobs` (a download's response
 	// headers aren't readable) and shows the server's counts, including a cap that cut it short:
 	// the file has no trailer, so this is the only place that says so.
 	import { ticketed } from '$lib/api/download';
-	import { onDestroy, onMount, type Component, type ComponentProps } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { resolve } from '$app/paths';
-	import { ApiError, api } from '$lib/api/client';
-	import type { components } from '$lib/api/schema';
+	import { api } from '$lib/api/client';
 	import { formatCount } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { m } from '$lib/paraglide/messages.js';
-	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
 	import { FOCUS_RING, TARGET_MIN } from '$lib/ui/classes';
-	import Toggle from '$lib/ui/fields/Toggle.svelte';
 	import IconWarning from '~icons/ph/warning-bold';
+	import AdultSwitch from './AdultSwitch.svelte';
 	import { EXPORT_URL, exportView, keepPolling, lastExportId, ourExport, type Job } from './logic';
 
-	const CONTENT = { path: { section: 'content' } } as const;
 	const POLL_MS = 1000;
-
-	// export_adult: unknown until read; a lock names what sets it.
-	let adult = $state(false);
-	// `unreadable`: the value couldn't be read, so no switch is shown (it would claim a value).
-	let adultState = $state<'unknown' | 'ready' | 'failed' | 'unreadable'>('unknown');
-	let adultLock = $state<string | null>(null);
-	let adultKey = $state(0);
-	/** A change is being saved: the switch waits for it. */
-	let saving = $state(false);
-	let Dialog = $state<Component<ComponentProps<typeof import('./AdultDialog.svelte').default>>>();
-	let asking = $state(false);
-	let answer: ((ok: boolean) => void) | null = null;
 
 	// The export: when it was started (Unix seconds), and its job once found.
 	let clickedAt = $state<number | null>(null);
@@ -58,59 +43,6 @@
 
 	const n = (v: number | null) => formatCount(v, currentLocale());
 	const view = $derived(exportView(job));
-
-	async function loadAdult() {
-		try {
-			const res = (await api.get('/settings/{section}', CONTENT)) as unknown as {
-				fields: { export_adult?: { value?: unknown; env?: string | null; read_only?: boolean } };
-			};
-			const f = res.fields.export_adult;
-			adult = f?.value === true;
-			adultLock = f?.env ? f.env : f?.read_only ? '' : null;
-			adultState = 'ready';
-		} catch {
-			adultState = 'unreadable';
-		}
-	}
-
-	function ask(): Promise<boolean> {
-		answer?.(false);
-		asking = true;
-		return new Promise<boolean>((done) => {
-			answer = (ok) => {
-				answer = null;
-				asking = false;
-				done(ok);
-			};
-		});
-	}
-
-	async function toggleAdult(on: boolean) {
-		adultState = 'ready';
-		try {
-			if (on) {
-				// The dialog (Bits UI's overlay) loads with the first turn-on, not with the screen.
-				Dialog ??= (await import('./AdultDialog.svelte')).default;
-				if (!(await ask())) {
-					adultKey++;
-					return;
-				}
-			}
-			// `SettingsPatch` doesn't describe its fields in schema.d.ts (see flows/adult.svelte.ts).
-			const body = (on
-				? { export_adult: true, confirm_adult: true }
-				: { export_adult: false }) as unknown as components['schemas']['SettingsPatch'];
-			saving = true;
-			await api.patch('/settings/{section}', { ...CONTENT, body });
-			adult = on;
-		} catch (e) {
-			if (!(e instanceof ApiError) || e.code !== 'login_required') adultState = 'failed';
-			// The switch shows what the server has.
-			adultKey++;
-		} finally {
-			saving = false;
-		}
-	}
 
 	/**
 	 * One poll for press `mine`, whose job has an id above `after`, or (with `after` null) started
@@ -162,7 +94,6 @@
 	}
 
 	onMount(() => {
-		void loadAdult();
 		// The ids already taken, so the next export's job is told apart without comparing clocks.
 		// A press before this answers uses the clock fallback (`ourExport`).
 		api.get('/jobs').then(
@@ -176,7 +107,6 @@
 	onDestroy(() => {
 		live = false;
 		clearTimeout(timer);
-		answer?.(false);
 	});
 </script>
 
@@ -184,35 +114,14 @@
 	<p class="text-muted-text">{m.settings_outputs_bitmagnet_intro()}</p>
 	<p data-testid="outputs-bitmagnet-left-out">{m.settings_outputs_bitmagnet_left_out()}</p>
 
-	<div class="flex flex-col gap-2" role="group" aria-labelledby="outputs-adult">
-		<h3 id="outputs-adult" class="text-body font-semibold">{m.settings_outputs_adult_heading()}</h3>
-		<p class="text-small text-muted-text">{m.settings_outputs_adult_help()}</p>
-		{#if adultState === 'failed'}<Banner kind="error">{m.settings_outputs_adult_failed()}</Banner
-			>{/if}
-		{#if adultState === 'unreadable'}
-			<p class="flex flex-wrap items-center gap-3">
-				{m.settings_outputs_adult_load_failed()}
-				<Button onclick={() => void loadAdult()}>{m.settings_outputs_retry()}</Button>
-			</p>
-		{/if}
-		{#if adultLock !== null}<p class="text-small">
-				{adultLock
-					? m.settings_outputs_adult_locked({ variable: adultLock })
-					: m.settings_outputs_adult_read_only()}
-			</p>{/if}
-		{#if adultState === 'ready' || adultState === 'failed'}
-			{#key adultKey}
-				<Toggle
-					label={m.settings_outputs_adult_label()}
-					checked={adult}
-					disabled={adultLock !== null || saving}
-					data-testid="outputs-adult"
-					onchange={(e) => void toggleAdult(e.currentTarget.checked)}
-				/>
-			{/key}
-		{/if}
-		{#if Dialog}<Dialog open={asking} onanswer={(ok) => answer?.(ok)} />{/if}
-	</div>
+	<AdultSwitch
+		field="export_adult"
+		testid="outputs-adult"
+		heading={m.settings_outputs_adult_heading()}
+		help={m.settings_outputs_adult_help()}
+		title={m.settings_outputs_adult_title()}
+		body={m.settings_outputs_adult_body()}
+	/>
 
 	<div class="flex flex-col gap-2">
 		<div>

@@ -467,12 +467,6 @@ test('Ctrl/Cmd+K as the very first key is taken from the browser, not just repla
 });
 
 test.describe('the error screen when its chunk cannot load', () => {
-	// A handler still awaiting route.fetch() when the test ends would throw ("Target page, context
-	// or browser has been closed") and fail a test that already passed.
-	test.afterEach(async ({ page }) => {
-		await page.unrouteAll({ behavior: 'ignoreErrors' });
-	});
-
 	// The screen and its parts are the only shared chunks that carry these strings; the stub
 	// (nodes/1) with its fallback is left alone.
 	const abortErrorView = (page: Page) =>
@@ -506,10 +500,6 @@ test.describe('the error screen when its chunk cannot load', () => {
 });
 
 test.describe('a page opened while the server is gone', () => {
-	test.afterEach(async ({ page }) => {
-		await page.unrouteAll({ behavior: 'ignoreErrors' });
-	});
-
 	// Nothing answers: not the version file the probe asks for, and not the destination's own code, so the load fails
 	// as it does when the server has gone. `up()` brings it back.
 	async function serverGone(page: Page) {

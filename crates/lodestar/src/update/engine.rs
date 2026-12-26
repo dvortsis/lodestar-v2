@@ -1069,7 +1069,7 @@ impl Engine {
         let Some(bin) = &self.inner.bin else {
             return Err(Reason::NotWritable);
         };
-        match noexec(bin.dir()) {
+        match lodestar_companions::layout::noexec(bin.dir()) {
             Some(true) => return Err(Reason::Noexec),
             // Not known isn't "not noexec".
             None => return Err(Reason::NoexecUnknown),
@@ -1970,21 +1970,6 @@ fn room_needed(binary: u64, reindex: u64, snapshot: Option<u64>) -> u64 {
         .saturating_add(reindex)
         .saturating_add(snapshot.unwrap_or(0))
         .saturating_add(margin)
-}
-
-/// Whether `dir` is on a `noexec` mount; `None` when `statvfs` fails.
-/// rustix has `ST_NOEXEC` only on Linux, the one shipped Unix target;
-/// elsewhere (macOS, a developer's machine) it isn't checked.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn noexec(dir: &std::path::Path) -> Option<bool> {
-    rustix::fs::statvfs(dir)
-        .ok()
-        .map(|s| s.f_flag.contains(rustix::fs::StatVfsMountFlags::NOEXEC))
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn noexec(_dir: &std::path::Path) -> Option<bool> {
-    Some(false)
 }
 
 /// A random minute within the hour after the 6 hours.

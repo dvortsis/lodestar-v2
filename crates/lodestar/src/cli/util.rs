@@ -9,6 +9,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use lodestar_store::rusqlite::{self, Connection, OptionalExtension};
 
+/// Prints a line to stderr, if anyone still reads it: `eprintln!` panics when
+/// the reader has gone, and the command would end with that instead of with
+/// what it was doing.
+pub(crate) fn say(line: fmt::Arguments<'_>) {
+    use io::Write;
+    let _ = writeln!(io::stderr(), "{line}");
+}
+
 /// Why a command didn't do its job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {

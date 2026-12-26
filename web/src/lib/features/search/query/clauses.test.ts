@@ -48,6 +48,14 @@ describe('labels: every AST op', () => {
 		);
 	});
 
+	it('regex: the pattern itself, as it is typed', () => {
+		const node: Ast = { op: 'regex', pattern: 'lantern.*(2160p|1080p)' };
+		expect(text(node)).toBe('Pattern: /lantern.*(2160p|1080p)/');
+		expect(text({ op: 'not', of: node })).toBe('Not: Pattern: /lantern.*(2160p|1080p)/');
+		expect(chipClauses(node)).toHaveLength(1);
+		expect(text({ op: 'regex', pattern: 'a/b\\/c"\\d' })).toBe('Pattern: /a\\/b\\/c\\"\\d/');
+	});
+
 	it('range: size and largest echo a typed decimal unit (U12), piece stays IEC', () => {
 		const GB = 1e9;
 		expect(text({ op: 'range', field: 'size', lo: 10 * GB, hi: null })).toBe(

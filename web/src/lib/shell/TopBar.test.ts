@@ -11,7 +11,10 @@ vi.mock('$lib/keys/combo', async (original) => ({
 	...(await original<typeof import('$lib/keys/combo')>()),
 	isMacPlatform: () => platform.mac
 }));
+import { tick } from 'svelte';
+import StatusPill from './StatusPill.svelte';
 import TopBar from './TopBar.svelte';
+import { INITIAL_PILL, statusRef } from './status-ref.svelte';
 
 afterEach(() => {
 	cleanup();
@@ -68,5 +71,34 @@ describe('TopBar status pill before the status module loads', () => {
 	it("reserves the live pill's width, so the swap does not move the bar (X-shell-pill-width)", async () => {
 		await open(false, false);
 		expect(screen.getByTestId('status-pill').classList.contains('pw')).toBe(true);
+	});
+});
+
+describe('TopBar status pill once the status module has loaded', () => {
+	afterEach(() => {
+		statusRef.Pill = null;
+		statusRef.current = null;
+	});
+	const arrive = async () => {
+		statusRef.current = { pill: INITIAL_PILL } as never;
+		statusRef.Pill = StatusPill as never;
+		await tick();
+		const pill = screen.getByTestId('status-pill');
+		expect(pill.dataset.state).toBe('connecting');
+		return pill;
+	};
+
+	it('takes over the keyboard focus from the stand-in', async () => {
+		await open(false, false);
+		screen.getByTestId('status-pill').focus();
+		const pill = await arrive();
+		expect(document.activeElement).toBe(pill);
+	});
+
+	it('leaves the focus where it is otherwise', async () => {
+		const button = await open(false, false);
+		button.focus();
+		await arrive();
+		expect(document.activeElement).toBe(button);
 	});
 });

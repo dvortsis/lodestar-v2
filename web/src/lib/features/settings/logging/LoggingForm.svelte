@@ -7,6 +7,7 @@
 	import { onDestroy, untrack } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { m } from '$lib/paraglide/messages.js';
+	import { missed } from '$lib/ui/part/part';
 	import { createSettingsForm, type FieldSpec, type SettingsForm as Form } from '../form';
 	import SettingField from '../form/SettingField.svelte';
 	import SettingsForm from '../form/SettingsForm.svelte';
@@ -36,9 +37,10 @@
 	);
 	untrack(() => onform?.(form));
 	// The console's detail is a Privacy change: saving "same as the file" asks first.
-	const ungate = form.gate('privacy', async () =>
-		(await import('./outputs')).confirmConsoleDetail(form)
-	);
+	const ungate = form.gate('privacy', async () => {
+		const mod = await import('./outputs').catch(missed);
+		return !!mod && mod.confirmConsoleDetail(form);
+	});
 	onDestroy(() => {
 		ungate();
 		form.destroy();

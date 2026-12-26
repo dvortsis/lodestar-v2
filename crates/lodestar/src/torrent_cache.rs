@@ -14,7 +14,7 @@
 //! - **Fed from two places** ([`run`]): the pipeline's [`Cursor`] over
 //!   unverified items, a page at a time and never more than the lane has
 //!   room for (`Why::Unverified`), and user interest, a search hit or a
-//!   detail view (`Why::Interest`). An interest key and its
+//!   torrent somebody opened (`Why::Interest`). An interest key and its
 //!   `private_source` flag come from the store
 //!   ([`torrent_cache::interest`]), never from the caller, and a key the
 //!   store doesn't know isn't looked up.
@@ -52,7 +52,7 @@ pub use lodestar_sources_plugins::torrent_cache::ID;
 pub const PAGE_EVERY: Duration = Duration::from_secs(60);
 
 /// Interest hints waiting for their store read. A full queue drops the
-/// hint: the next search or detail view sends it again.
+/// hint: the next search or opening sends it again.
 pub const INTEREST_QUEUE: usize = 256;
 
 /// Interest keys remembered as already queued, so the top of a search

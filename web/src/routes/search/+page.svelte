@@ -131,7 +131,7 @@
 	// row keeps it). Retry reloads at the drawer's URL, which opens the full page (a reload drops
 	// page.state). Back clears it, as it closes the drawer; there is no Close (45 kB cap).
 	const drawerOpen = $derived('detail' in page.state);
-	let Host = $state<Component>();
+	let Host = $state<Component<{ onfail: () => void }>>();
 	let hostFailed = $state<boolean>();
 	$effect(() => {
 		if (drawerOpen && !Host) {
@@ -168,7 +168,7 @@
 			</div>
 			<!-- S-search-3: the results toolbar; S-search-2: the results list. -->
 			<div id="results">
-				{#if drawerOpen && hostFailed && !Host}
+				{#if drawerOpen && hostFailed}
 					<div
 						class="sticky top-0 z-10 mb-4 flex flex-wrap items-center gap-4 p-6 rounded-box border border-base-300 bg-base-100"
 						role="alert"
@@ -190,7 +190,7 @@
 			</div>
 			<!-- S-detail: DetailHost renders here; it decides the drawer's position per breakpoint. -->
 			<div id="search-drawer">
-				{#if Host}<Host />{/if}
+				{#if Host && !hostFailed}<Host onfail={() => (hostFailed = true)} />{/if}
 			</div>
 		</div>
 	</div>

@@ -4,6 +4,7 @@
   <rect width="640" height="220" fill="#ffffff"/>
   <rect x="16" y="16" width="608" height="188" rx="8" fill="#f6f4fa" stroke="#9381b6"/>
   <text x="32" y="46" font-family="Atkinson Hyperlegible Next, sans-serif" font-size="16" font-weight="700" fill="#2b2433">Companions</text>
+  <text x="608" y="46" text-anchor="end" font-family="Atkinson Hyperlegible Next, sans-serif" font-size="12" fill="#4a4357">Illustration, not a live screenshot</text>
   <text x="32" y="70" font-family="Atkinson Hyperlegible Next, sans-serif" font-size="13" fill="#4a4357">Nothing is downloaded until you confirm it.</text>
   <rect x="32" y="86" width="576" height="100" rx="6" fill="#ffffff" stroke="#9381b6"/>
   <text x="48" y="114" font-family="Atkinson Hyperlegible Next, sans-serif" font-size="15" font-weight="700" fill="#2b2433">qBittorrent</text>

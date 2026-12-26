@@ -86,13 +86,15 @@
 		// A real modal: out of the page's <main> (no nested landmark), with everything behind it inert
 		// so Tab can't reach the Settings page that is going away.
 		const behind = [...document.body.children].filter((el) => el !== root);
-		document.body.append(root!);
-		for (const el of behind) el.setAttribute('inert', '');
+		const el = root!;
+		document.body.append(el);
+		for (const other of behind) other.setAttribute('inert', '');
 		heading?.focus();
 		void run();
 		return () => {
 			ctl?.abort();
-			for (const el of behind) el.removeAttribute('inert');
+			for (const other of behind) other.removeAttribute('inert');
+			el.remove(); // moved, so it doesn't go with the page that showed it
 		};
 	});
 </script>

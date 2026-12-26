@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
-"""Pins the address families lodestar.service allows.
+"""Pins the address families lodestar.service allows, and where in its data
+folder programs may run.
 
 Run: python3 -m unittest discover -s packaging/systemd -p 'test_*.py' -v
 
 The owner set the list (owner-decisions §2.113, item 65): IPv4, IPv6, Unix
 sockets and netlink, nothing else. A unit that allows any other family (raw
 packet sockets, AF_PACKET, above all), drops one of the four, or switches to a
-deny-list form fails here. Standard library only.
+deny-list form fails here.
+
+In the state directories nothing runs but what is in `companions` and `bin`.
+A unit that lets more run, or drops either half, fails here too. So does a
+nested StateDirectory= (`lodestar/companions`): with DynamicUser=, systemd 249
+and older then refuses to start the service. Standard library only.
 """
 import unittest
 from pathlib import Path
@@ -77,6 +83,27 @@ def families(text: str) -> frozenset:
     return frozenset(allowed)
 
 
+def values(text: str, key: str) -> list:
+    """What the [Service] lines for `key` add up to, in order.
+
+    Repeated lines add up, and an empty one resets them, as systemd reads
+    path lists. A line for `key` in another section raises ValueError.
+    """
+    section = None
+    out = []
+    for line in logical_lines(text):
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1]
+            continue
+        name, sep, value = line.partition("=")
+        if not sep or name.strip() != key:
+            continue
+        if section != "Service":
+            raise ValueError(f"{key}= outside [Service] (in [{section}])")
+        out = out + value.split() if value.strip() else []
+    return out
+
+
 SERVICE = "[Unit]\nDescription=x\n\n[Service]\nExecStart=/bin/true\n{}\n"
 
 
@@ -91,6 +118,23 @@ class ShippedUnit(unittest.TestCase):
 
     def test_packet_sockets_stay_refused(self):
         self.assertNotIn("AF_PACKET", families(UNIT.read_text(encoding="utf-8")))
+
+    def test_programs_run_only_where_companions_and_updates_are(self):
+        unit = UNIT.read_text(encoding="utf-8")
+        state = ["/var/lib/" + d for d in values(unit, "StateDirectory")]
+        self.assertFalse(
+            [d for d in values(unit, "StateDirectory") if "/" in d],
+            "a nested name stops the service on systemd 245 and 249 (238/STATE_DIRECTORY)",
+        )
+        self.assertEqual(state, ["/var/lib/lodestar", "/var/lib/lodestar-witness"])
+        # `-`: a folder that isn't there doesn't stop the service.
+        self.assertEqual(values(unit, "NoExecPaths"), ["-" + d for d in state])
+        run = ["/var/lib/lodestar/companions", "/var/lib/lodestar/bin"]
+        self.assertEqual(values(unit, "ExecPaths"), ["-" + d for d in run])
+        # They exist before the service's own process gets its mounts.
+        self.assertEqual(
+            values(unit, "ExecStartPre"), ["-/bin/mkdir", "-p", *run]
+        )
 
 
 class Parser(unittest.TestCase):
@@ -147,6 +191,16 @@ class Parser(unittest.TestCase):
     def test_outside_service_raises(self):
         with self.assertRaises(ValueError):
             families(f"[Unit]\n{KEY}=AF_INET\n[Service]\n{KEY}=AF_INET AF_INET6 AF_UNIX AF_NETLINK\n")
+
+    def test_path_lists_add_up_and_reset(self):
+        def paths(body):
+            return values(SERVICE.format(body), "ExecPaths")
+
+        self.assertEqual(paths("ExecPaths=/a\nExecPaths=/b /c"), ["/a", "/b", "/c"])
+        self.assertEqual(paths("ExecPaths=/a\nExecPaths=\nExecPaths=/b"), ["/b"])
+        self.assertEqual(paths("# ExecPaths=/a\nNoExecPaths=/b"), [])
+        with self.assertRaises(ValueError):
+            values("[Unit]\nExecPaths=/a\n", "ExecPaths")
 
 
 if __name__ == "__main__":

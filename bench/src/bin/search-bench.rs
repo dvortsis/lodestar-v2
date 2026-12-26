@@ -1996,25 +1996,48 @@ fn insights_period(
     let cut = (to_h - INSIGHTS_RETRY_H).max(cb);
     let (from_d, cb_d) = (from_h.div_euclid(24), cb.div_euclid(24));
     let mut n = 0;
-    for (metric, by) in [
-        (m::NEWLY_SEARCHABLE, RollupBy::HourKey),
-        (m::NEWLY_SEARCHABLE, RollupBy::DimKey),
-        (m::STORED, RollupBy::Hour),
-        (m::COVERAGE, RollupBy::HourDim),
-        (m::TIME_TO_SEARCHABLE, RollupBy::Key),
-        (m::FUNNEL_EVENTS, RollupBy::Dim),
-    ] {
-        if cb > from_h {
+    // `compacted_days`.
+    if cb > from_h {
+        for (metric, by) in [
+            (m::NEWLY_SEARCHABLE, RollupBy::All),
+            (m::STORED, RollupBy::Hour),
+            (m::FUNNEL_EVENTS, RollupBy::HourDim),
+            (m::COVERAGE, RollupBy::HourDim),
+            (m::TIME_TO_SEARCHABLE, RollupBy::HourKey),
+            // `overview_serve`, here and below.
+            (m::SEARCHES, RollupBy::All),
+            (m::SEARCH_LATENCY, RollupBy::All),
+        ] {
             n += store.rollup_day_sums(metric, from_d, cb_d, by)?.len();
             n += store.rollup_straggler_sums(metric, from_h, cb, by)?.len();
         }
-        n += store.rollup_sums(metric, cb, to_h, by)?.len();
+    }
+    n += store
+        .rollup_sums_each(
+            m::NEWLY_SEARCHABLE,
+            cb,
+            to_h,
+            [RollupBy::HourKey, RollupBy::DimKey],
+        )?
+        .iter()
+        .map(Vec::len)
+        .sum::<usize>();
+    for (metric, end, by) in [
+        (m::STORED, to_h, RollupBy::Hour),
+        (m::COVERAGE, to_h, RollupBy::HourDim),
+        (m::TIME_TO_SEARCHABLE, cut, RollupBy::Key),
+        (m::FUNNEL_EVENTS, to_h, RollupBy::Dim),
+        (m::SEARCHES, to_h, RollupBy::All),
+        (m::SEARCH_LATENCY, to_h, RollupBy::All),
+    ] {
+        n += store.rollup_sums(metric, cb, end, by)?.len();
     }
     n += store
         .rollup_sums(m::TIME_TO_SEARCHABLE, cut, to_h, RollupBy::HourKey)?
         .len();
     if cb > from_h {
         n += store.cohort_day_sums(from_d, cb_d)?.len();
+        n += store.cohort_sums(from_h, cb, 24)?.len();
     }
     n += store.cohort_sums(cb, cut, grain)?.len();
     n += store.cohorts(cut, to_h)?.len();

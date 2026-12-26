@@ -23,7 +23,10 @@
 	// buttons appear when it has loaded.
 	let TermHelp = $state<(typeof import('./TermHelp.svelte'))['default']>();
 	onMount(() => {
-		void import('./TermHelp.svelte').then((mod) => (TermHelp = mod.default));
+		void import('./TermHelp.svelte').then(
+			(mod) => (TermHelp = mod.default),
+			() => {} // the topic says it all without them
+		);
 		void loadRepository().then(
 			(r) => (repo = r),
 			() => {}
@@ -54,12 +57,13 @@
 			<ul class="flex list-disc flex-col gap-2 ps-4" data-testid="help-items">
 				{#each chapter.items as item, i (i)}
 					<li>
-						{item()}
-						{#if TermHelp && chapter.terms?.[i]}<TermHelp term={chapter.terms[i]} />{/if}
+						<!-- A no-break space: the button never starts a line of its own. -->
+						{item()}{#if TermHelp && chapter.terms?.[i]}&nbsp;<TermHelp
+								term={chapter.terms[i]}
+							/>{/if}
 					</li>
 				{/each}
 			</ul>
-			{#if chapter.note}<p class="text-muted-text">{chapter.note()}</p>{/if}
 			{#if slug === 'problem'}
 				<h2 class="text-title font-semibold">{m.help_problem_logs_title()}</h2>
 				<ul class="flex list-disc flex-col gap-2 ps-4">

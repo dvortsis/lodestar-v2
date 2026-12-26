@@ -20,15 +20,54 @@ export const system = (over: Partial<System> = {}): System =>
 		},
 		channel: 'stable',
 		connections: [
-			{ kind: 'dht', state: 'on', count: null, last_checked_at: null, settings: 'crawler' },
 			{
+				added: null,
+				kind: 'dht',
+				state: 'on',
+				count: null,
+				last_checked_at: null,
+				settings: 'crawler'
+			},
+			{
+				added: null,
 				kind: 'blocklist_subscriptions',
 				state: 'on',
 				count: 2,
 				last_checked_at: NOW - 3600,
 				settings: 'filters'
 			},
-			{ kind: 'workers', state: null, count: null, last_checked_at: null, settings: 'workers' }
+			{
+				added: null,
+				kind: 'trackers',
+				state: 'on',
+				count: 10,
+				last_checked_at: null,
+				settings: 'trackers'
+			},
+			{
+				added: null,
+				kind: 'companions',
+				state: 'on',
+				count: 1,
+				last_checked_at: null,
+				settings: 'companions'
+			},
+			{
+				added: null,
+				kind: 'updates',
+				state: null,
+				count: null,
+				last_checked_at: null,
+				settings: 'updates'
+			},
+			{
+				added: null,
+				kind: 'workers',
+				state: 'off',
+				count: 0,
+				last_checked_at: null,
+				settings: 'workers'
+			}
 		],
 		data: {
 			cold_bytes: null,

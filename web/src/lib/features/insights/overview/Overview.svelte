@@ -82,36 +82,39 @@
 	$effect(() => {
 		let off: (() => void)[] = [];
 		let gone = false;
-		void import('$lib/keys').then(({ keys }) => {
-			if (gone) return;
-			const section = () => m.insights_overview_palette_section();
-			off = [
-				keys.register({
-					id: 'insights.pause',
-					title: () => m.insights_overview_pause(),
-					section,
-					keys: [],
-					when: () => insights.crawler?.paused === false,
-					run: () => void insights.pause()
-				}),
-				keys.register({
-					id: 'insights.resume',
-					title: () => m.insights_overview_resume(),
-					section,
-					keys: [],
-					when: () => insights.crawler?.paused === true,
-					run: () => void insights.resume()
-				}),
-				keys.register({
-					id: 'insights.compare',
-					title: () => m.insights_overview_compare(),
-					section,
-					keys: [],
-					when: () => query.range !== 'all',
-					run: () => setQuery({ ...query, compare: !query.compare })
-				})
-			];
-		});
+		void import('$lib/keys').then(
+			({ keys }) => {
+				if (gone) return;
+				const section = () => m.insights_overview_palette_section();
+				off = [
+					keys.register({
+						id: 'insights.pause',
+						title: () => m.insights_overview_pause(),
+						section,
+						keys: [],
+						when: () => insights.crawler?.paused === false,
+						run: () => void insights.pause()
+					}),
+					keys.register({
+						id: 'insights.resume',
+						title: () => m.insights_overview_resume(),
+						section,
+						keys: [],
+						when: () => insights.crawler?.paused === true,
+						run: () => void insights.resume()
+					}),
+					keys.register({
+						id: 'insights.compare',
+						title: () => m.insights_overview_compare(),
+						section,
+						keys: [],
+						when: () => query.range !== 'all',
+						run: () => setQuery({ ...query, compare: !query.compare })
+					})
+				];
+			},
+			() => {}
+		); // the page has a button for each
 		return () => {
 			gone = true;
 			off.forEach((f) => f());

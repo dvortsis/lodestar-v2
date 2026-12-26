@@ -28,20 +28,28 @@
 	>();
 	let lazy: Promise<typeof import('./find-keys')> | undefined;
 	function ask() {
-		void lazy?.then((mod) => mod.loadPanel()).then((mod) => (Panel = mod.default));
+		void lazy
+			?.then((mod) => mod.loadPanel())
+			.then(
+				(mod) => (Panel = mod.default),
+				() => {}
+			);
 	}
 	onMount(() => {
 		let off: (() => void) | undefined;
 		let live = true;
-		void (lazy = import('./find-keys')).then((mod) => {
-			if (!live) return;
-			icons = mod.NAV_ICONS;
-			follow = mod.showCurrent;
-			void mod.checkAvailable().then((ids) => {
-				if (live) hidden = ids;
-			});
-			off = mod.registerFindKey(() => input);
-		});
+		void (lazy = import('./find-keys')).then(
+			(mod) => {
+				if (!live) return;
+				icons = mod.NAV_ICONS;
+				follow = mod.showCurrent;
+				void mod.checkAvailable().then((ids) => {
+					if (live) hidden = ids;
+				});
+				off = mod.registerFindKey(() => input);
+			},
+			() => {}
+		);
 		return () => {
 			live = false;
 			off?.();
@@ -49,7 +57,10 @@
 	});
 	afterNavigate(({ type }) => {
 		const y = scrollY;
-		void lazy?.then((mod) => mod.arrive(type === 'enter', y));
+		void lazy?.then(
+			(mod) => mod.arrive(type === 'enter', y),
+			() => {}
+		);
 	});
 	const overview = $derived(page.url.pathname.replace(/\/$/, '') === '/settings');
 	const finding = $derived(Panel !== undefined && query.trim() !== '');
@@ -134,6 +145,27 @@
 </div>
 
 <style>
+	/* Long names and labels wrap rather than push the page wide, with larger text above all. */
+	.settings-shell {
+		overflow-wrap: break-word;
+	}
+	/* A locked field looks like one that can't be changed, and can still be read and copied. */
+	.settings-shell :global(.ls-field [readonly]) {
+		border-color: var(--color-base-300);
+		background: var(--color-base-200);
+		color: var(--color-muted-text);
+	}
+	.settings-shell :global(.btn) {
+		max-width: 100%;
+		min-height: min-content;
+	}
+	/* Under a finger the least height is the target's (app.css), so the height itself follows the text. */
+	@media (pointer: coarse) {
+		.settings-shell :global(.btn) {
+			height: fit-content;
+			min-height: var(--target-min);
+		}
+	}
 	.settings-link[aria-current='page'] {
 		background: var(--color-selected);
 		font-weight: 600;
@@ -154,6 +186,10 @@
 			top: calc(var(--spacing) * -1);
 			background: var(--color-base-200);
 		}
+		/* Items are beneath it (find-keys.ts). */
+		.settings-list :global(h2[data-over]) {
+			box-shadow: 0 var(--border) var(--color-base-300);
+		}
 		/* The room at its sides is for the focus rings, which the box would cut off. */
 		.settings-list {
 			min-height: 0;
@@ -162,7 +198,7 @@
 			overflow-y: auto;
 			overscroll-behavior: contain;
 			/* Room for the group's heading above a link the focus goes to. */
-			scroll-padding-top: calc(var(--spacing) * 8);
+			scroll-padding-top: calc(var(--text-small--line-height) + var(--spacing) * 3.5);
 		}
 	}
 </style>

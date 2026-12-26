@@ -15,16 +15,17 @@ description: Lodestar's rules for user-facing documentation, layered on the owne
 ## 1. Get the skills
 **If your session lists them as skills** (`github-docs`, `material-composer`, `document-builder`, `slide-deck`, `training-material-designer`, sometimes with a prefix such as `anthropic-skills:`), invoke them directly.
 
-**Their scripts** (the gates included) are in the installed skill's folder. In a cloud session that's under `~/.claude/skills/synced/` or `~/.claude/plugins/synced/`. Find it, or clone the collection when the skill isn't installed:
+**Their scripts** (the gates included) are in this repository, in `.claude/skills/github-docs`, synced from the collection. On a branch without that folder, use the installed skill's, or clone the collection:
 ```bash
-GD=$(dirname "$(dirname "$(find ~/.claude/skills ~/.claude/plugins -path '*github-docs/scripts/lint_docs.py' 2>/dev/null | head -1)")")
+GD=.claude/skills/github-docs
+[ -d "$GD/scripts" ] || GD=$(dirname "$(dirname "$(find ~/.claude/skills ~/.claude/plugins -path '*github-docs/scripts/lint_docs.py' 2>/dev/null | head -1)")")
 [ -d "$GD/scripts" ] || { git clone --depth 1 https://github.com/dvortsis/skills ../skills; GD=../skills/documentation-skills/skills/github-docs; }
 python3 "$GD/scripts/preflight.py"
 ```
 - Run the scripts from the repository root, by their full path (`python3 "$GD/scripts/lint_docs.py" docs/user`), so `docs/user` resolves.
-- Don't copy the scripts into this repository.
+- Don't change the synced copy here: the next sync overwrites it.
 - The runner attaches `dvortsis/skills` to docs slices and their reviewers.
-- The collection was checked on 2026-12-20 at `dvortsis/skills` commit `e485bf3`: preflight READY and self-test 54/54 for github-docs. (The earlier pin, `6556c8b`, can't be fetched.)
+- The copy here is github-docs v2.0.0, synced on 2026-12-25 from `dvortsis/skills` commit `6de5d21`. Checked on 2026-12-26: preflight READY and self-test 90/90.
 
 | Material | Skill |
 |---|---|
