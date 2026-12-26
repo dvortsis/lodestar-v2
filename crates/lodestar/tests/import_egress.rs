@@ -176,8 +176,30 @@ fn assert_no_secret(what: &str, bytes: &[u8]) {
     }
 }
 
+/// Whether Linux keeps from this process which program is the first one's:
+/// as root in a container that hides it. It can't tell there whose child a
+/// listener is, so the listener reads `Unverified`, as it should. Says so for
+/// a test that needs the answer, which then ends early; never in CI.
+#[cfg(target_os = "linux")]
+fn hidden_first_program() -> bool {
+    let root = rustix::process::geteuid().is_root();
+    let hidden = root && std::fs::read_link("/proc/1/exe").is_err();
+    if hidden {
+        assert!(std::env::var_os("CI").is_none(), "this must run in CI");
+        println!(
+            "skipped: as root, and the first process hides its program. Run it with \
+             `unshare --pid --fork --mount-proc setsid -w cargo test ...`"
+        );
+    }
+    hidden
+}
+
 #[test]
 fn an_import_signs_in_with_the_saved_login_and_nothing_shows_it() {
+    #[cfg(target_os = "linux")]
+    if hidden_first_program() {
+        return;
+    }
     let data = Data::new();
     let (port, seen) = fake_proxy(PASS);
     let route = ["socks5", "127.0.0.1", &port.to_string(), "proxy"].map(str::to_owned);
