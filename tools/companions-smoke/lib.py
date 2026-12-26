@@ -79,6 +79,22 @@ def denied_lines(lines: list[str], limit: int = 20) -> list[str]:
     return out[:limit]
 
 
+def start_failed(status: int, code: str) -> bool:
+    """Whether an install failed at the companion's start, and not by a
+    refusal that a stage may be looking for."""
+    return status >= 500 or code.startswith("start_")
+
+
+def state_mounts(mountinfo: str, under: str = "/var/lib/") -> list[str]:
+    """Each mount below `under`, with its options: `noexec` is one."""
+    out = []
+    for line in mountinfo.splitlines():
+        f = line.split(" ")
+        if len(f) > 5 and (f[4] + "/").startswith(under):
+            out.append(f"{f[4]}: {f[5]}")
+    return out
+
+
 def scrub(line: str) -> str:
     """A line of a program's own output without network addresses, keys and
     setup tokens. Paths and the program's words stay."""

@@ -29,7 +29,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lib import (  # noqa: E402
     CouldntRun, Lodestar, Report, StageFailed, Web, connects, denied_lines, fetch_refused, listeners,
-    loopback_only, own_address, readable_by, rejected, scrub, seal, setup_token, temporary_password, told, wait,
+    loopback_only, own_address, readable_by, rejected, scrub, seal, setup_token, start_failed, state_mounts,
+    temporary_password, told, wait,
 )
 from calls import Trace, processes  # noqa: E402
 
@@ -109,6 +110,14 @@ class Service:
 
     def journal(self) -> str:
         return run("journalctl", "-u", "lodestar", "-o", "cat", "--no-pager")
+
+    def mounts(self) -> list[str]:
+        """How the service sees its own folders."""
+        pid = run("systemctl", "show", "-p", "MainPID", "--value", "lodestar").strip()
+        try:
+            return state_mounts(Path(f"/proc/{int(pid)}/mountinfo").read_text())
+        except (OSError, ValueError):
+            return []
 
     def install(self, binary: Path) -> None:
         shutil.copy(binary, "/usr/local/bin/lodestar")
@@ -196,15 +205,18 @@ class Smoke:
         self.report.need(f"{companion}: its page is back, {when}", bool(wait(lambda: self.ready(companion), START)))
         self.healthy(companion, f"{companion}: it's healthy after its restart, {when}")
 
-    def logs(self, companion: str) -> None:
-        """What the system refused it, by the companion's own words. Lodestar
-        keeps them only until the next start, so this comes before each."""
+    def logs(self, companion: str, last: int = 0) -> None:
+        """What the system refused it, by the companion's own words, and the
+        `last` lines whatever they say. Lodestar keeps them only until the
+        next start, so this comes before each."""
         said = self.api.call("GET", f"/companions/{companion}/logs").json().get("lines", [])
         lines = [x if isinstance(x, str) else json.dumps(x) for x in said]
         refused = denied_lines(lines)
         self.report.note(f"{companion}: lines that name a refusal", str(len(refused)))
         for line in refused:
             self.report.note(companion, scrub(line))
+        for line in lines[-last:] if last else []:
+            self.report.note(f"{companion}, its last lines", scrub(line))
 
     def traced(self, companion: str, body: dict) -> None:
         """The same install once more, with the service's own calls recorded:
@@ -247,7 +259,8 @@ class Smoke:
             journal = self.service.journal()[before:]
             if fetch_refused(journal):
                 raise CouldntRun("a companion's download was refused or cut off")
-            if r.status >= 500:
+            if start_failed(r.status, r.code):
+                self.logs(companion, last=30)
                 self.why(companion, journal, watching, self.fence.refused() - refused)
                 self.traced(companion, body)
         return r
@@ -256,6 +269,8 @@ class Smoke:
         """What's to be read of an install that failed, for the report."""
         for line in told(journal)[:40]:
             self.report.note("lodestar said", scrub(line))
+        for line in self.service.mounts():
+            self.report.note("how its folders are mounted", line)
         kernel = [x for x in run("journalctl", "-k", "-o", "cat", "--no-pager").splitlines() if re.search(r"DENIED|SECCOMP|segfault|oom-kill", x)]
         for line in kernel[-10:]:
             self.report.note("the kernel said", scrub(line))
@@ -300,6 +315,7 @@ class Smoke:
     def set_up(self, binary: Path) -> None:
         self.fence.add("61184-65519")
         self.service.install(binary)
+        self.report.note("systemd", (run("systemctl", "--version").splitlines() or [""])[0])
         self.report.check("The unit is the shipped one", INSTALLED_UNIT.read_bytes() == UNIT.read_bytes())
         self.first_sign_in()
 

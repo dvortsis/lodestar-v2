@@ -35,6 +35,21 @@ class Parsers(unittest.TestCase):
         self.assertEqual(lib.setup_token(journal), "2714-7A68-74D0-73EA")
         self.assertIsNone(lib.setup_token("no setup token here"))
 
+    def test_a_failed_start_is_told_from_a_refusal(self):
+        self.assertTrue(lib.start_failed(409, "start_not_made"))
+        self.assertTrue(lib.start_failed(500, "internal"))
+        self.assertFalse(lib.start_failed(409, "downloads_not_writable"))
+
+    def test_the_services_own_mounts_are_read(self):
+        info = (
+            "75 74 254:0 / /var/lib ro,relatime shared:2 - ext4 /dev/vda rw\n"
+            "122 120 254:0 /a /var/lib/private/lodestar rw,nosuid,noexec shared:4 - ext4 /dev/vda rw\n"
+            "123 120 0:5 / /tmp rw - tmpfs none rw\n"
+        )
+        self.assertEqual(
+            lib.state_mounts(info), ["/var/lib: ro,relatime", "/var/lib/private/lodestar: rw,nosuid,noexec"]
+        )
+
     def test_the_temporary_password_is_read(self):
         said = "The WebUI administrator username is: admin\nA temporary password is provided for this session: aB3dE\n"
         self.assertEqual(lib.temporary_password(said), "aB3dE")
