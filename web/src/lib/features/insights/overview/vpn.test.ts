@@ -72,6 +72,17 @@ describe('crawlerChanged', () => {
 		expect(crawlerChanged(up, frame(false))).toBe(false);
 	});
 
+	it('refetches when the first crawl waits or starts, not on every waiting frame', () => {
+		const waits = { paused: true, vpn_down: null, waiting: 'answer' as const };
+		expect(crawlerChanged(status(), waits)).toBe(true);
+		expect(crawlerChanged(status({ state: 'waiting', waiting: 'answer' }), waits)).toBe(false);
+		expect(crawlerChanged(status({ state: 'waiting', waiting: 'answer' }), frame(false))).toBe(
+			true
+		);
+		// Answered, and now for the restart.
+		expect(crawlerChanged(status({ state: 'waiting', waiting: 'restart' }), waits)).toBe(true);
+	});
+
 	it("still follows the person's own pause outside the hold", () => {
 		expect(crawlerChanged(status(), frame(true))).toBe(true);
 		expect(crawlerChanged(status({ paused: true, state: 'paused' }), frame(true))).toBe(false);

@@ -185,6 +185,28 @@ def cmd_setup(args):
     # The password is not needed again by the smoke; keep nothing to leak.
     del password
     print(f"setup done: accepted Legal Notice version {notice}, signed in")
+    start_crawling(args.url, read_session(args.state))
+
+
+def start_crawling(url, session):
+    """Answers "Do you use a VPN?", which the first crawl waits for. Nothing has crawled before:
+    `/crawler/start` still says so. Versions up to 0.6.1 don't ask, and answer 404."""
+    try:
+        asked = get_json(url, API + "/crawler/start", session)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            print("crawler: this version doesn't ask about a VPN")
+            return
+        raise
+    if asked["waiting"] is not True:
+        fail(f"a new instance doesn't wait for its answer: {asked}")
+    if get_json(url, API + "/stats", session).get("paused") is not True:
+        fail("the crawler runs before the answer")
+    with request(url, API + "/crawler/start", body={"vpn": False}, session=session) as r:
+        after = json.load(r)
+    if after["waiting"] or after["restart_required"]:
+        fail(f"the answer wasn't taken: {after}")
+    print("crawler: held until the answer about a VPN, then started")
 
 
 def cmd_crawler(args):

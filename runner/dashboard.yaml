@@ -496,6 +496,7 @@ placement:
   - X-va-results-list-b
   - X-flake-notify-dispatch
   - X-healthz-store-writes
+  - X-healthz-sources
   - X-plugin-panic-status
   - X-flake-insights-vpn-pill
   - X-stop-clean-on-save-fail
@@ -719,6 +720,7 @@ placement:
   - X-dr-small-b
   - X-guide-shots-refresh
   - X-row-actions-room
+  - X-setup-vpn-first
   - X-requeue-size-v10
   - X-release-publish-needs
   - X-release-publish-job

@@ -178,8 +178,9 @@ pub(crate) const STORE_WRITES_FAILING: &str = "store_writes_failing";
 /// `/healthz`'s separator between reasons.
 pub(crate) const REASONS: &str = "; ";
 
-/// Healthy while every enabled source plugin is running (a disabled one
-/// isn't started, B14) and the store takes writes; otherwise 503, with
+/// Healthy while the crawler runs, unless it's turned off, and the store
+/// takes writes. What any other source meets isn't Lodestar's own health
+/// ([`lodestar_pipeline::SourceStatus::is_down`]). Otherwise 503, with
 /// one line naming every reason: `stopped: <plugins>`, then
 /// [`STORE_WRITES_FAILING`], joined by [`REASONS`].
 async fn healthz(State(s): State<AppState>) -> Response {
@@ -187,7 +188,7 @@ async fn healthz(State(s): State<AppState>) -> Response {
         .monitor
         .sources()
         .iter()
-        .filter(|src| src.enabled && !src.running)
+        .filter(|src| src.is_down())
         .map(|src| src.plugin)
         .collect();
     let failing = s
@@ -430,10 +431,7 @@ mod tests {
     #[test]
     fn healthz_names_every_reason_on_one_line() {
         assert_eq!(unhealthy(&[], false), None);
-        assert_eq!(
-            unhealthy(&["dht", "rss"], false).as_deref(),
-            Some("stopped: dht, rss")
-        );
+        assert_eq!(unhealthy(&["dht"], false).as_deref(), Some("stopped: dht"));
         assert_eq!(
             unhealthy(&[], true).as_deref(),
             Some("store_writes_failing")

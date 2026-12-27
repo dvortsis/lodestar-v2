@@ -17,13 +17,13 @@
 	import DetailLinks from './DetailLinks.svelte';
 	import Exceptions from './Exceptions.svelte';
 	import Hatch from './Hatch.svelte';
-	import { healthNow, healthSentence } from './health';
+	import { healthNow, healthSentence, type HealthNow } from './health';
 	import { resolve } from '$app/paths';
 	import type { Loaded } from '$lib/features/shell/privacy/door';
 	import type { Route } from './href';
 	import Lazy from './Lazy.svelte';
 	import { csvHref } from './links';
-	import { isFirstHour, type Overview } from './model';
+	import { isFirstHour } from './model';
 	import { needsCanonical, parseQuery, searchFor, type InsightsQuery } from './query';
 	import Skeleton from './Skeleton.svelte';
 	import StatusRow from './StatusRow.svelte';
@@ -38,7 +38,7 @@
 			rangeText: string;
 			compare: boolean;
 			tz: string;
-			health: Overview['kpi']['health'];
+			health: HealthNow;
 		}>
 	>();
 	$effect(() => {
@@ -167,8 +167,14 @@
 	);
 	const now = $derived(overview && healthNow(overview.kpi.health, insights.crawler));
 	const vpnDown = $derived(insights.crawler?.state === 'vpn_down');
+	const waiting = $derived(insights.crawler?.state === 'waiting');
 	const staleText: Record<string, () => string> = {
-		paused: () => (vpnDown ? m.insights_overview_stale_vpn() : m.insights_overview_stale_paused()),
+		paused: () =>
+			waiting
+				? m.insights_health_waiting()
+				: vpnDown
+					? m.insights_overview_stale_vpn()
+					: m.insights_overview_stale_paused(),
 		writer_stalled: () => m.insights_overview_stale_writer()
 	};
 	const staleReason = $derived(
@@ -188,7 +194,8 @@
 			stalled,
 			rangeText,
 			locale,
-			vpnDown
+			vpnDown,
+			waiting
 		})
 	);
 </script>
@@ -302,13 +309,13 @@
 					</Banner>
 				{/if}
 
-				<!-- Held by the VPN guard (X-vpn-bind-ui): the context bar says why, and there's nothing to
-				     Resume, so the paused scene (which says to) stays out. -->
-				{#if (paused && !vpnDown) || insights.startup === 'yes'}
+				<!-- Held by the VPN guard (X-vpn-bind-ui), or waiting for the first crawl's answer: the
+				     context bar says why, and there's nothing to Resume, so the paused scene (which says to) stays out. -->
+				{#if (paused && !vpnDown && !waiting) || insights.startup === 'yes'}
 					<Lazy
 						load={() => import('./States.svelte')}
 						props={{
-							kind: paused && !vpnDown ? ('paused' as const) : ('starting' as const),
+							kind: paused && !vpnDown && !waiting ? ('paused' as const) : ('starting' as const),
 							live: insights.live
 						}}
 						height="ins-sk-panel"

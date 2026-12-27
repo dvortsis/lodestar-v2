@@ -251,6 +251,10 @@ if ($Msi) {
   $claimed = Invoke-RestMethod -UseBasicParsing -Method Post -Uri "$api/setup" -ContentType 'application/json' -Body $claim -SessionVariable session
   # A session needs the cookie, which $session keeps, and the value setup answered with.
   $session.Headers['X-Lodestar-Page'] = $claimed.page_value
+  # "Do you use a VPN?": the first crawl waits for the answer.
+  Assert (Invoke-RestMethod -UseBasicParsing -Uri "$api/crawler/start" -WebSession $session).waiting 'a new install does not wait for the answer about a VPN'
+  $started = Invoke-RestMethod -UseBasicParsing -Method Post -Uri "$api/crawler/start" -ContentType 'application/json' -Body '{"vpn":false}' -WebSession $session
+  Assert (-not $started.waiting) 'the answer about a VPN was not taken'
   $restart = (Invoke-RestMethod -UseBasicParsing -Uri "$api/system" -WebSession $session).restart
   Assert ($restart.available -and $restart.method -eq 'service') "Restart now is not offered on the service: $($restart | ConvertTo-Json -Compress)"
   Assert ($restart.estimated_seconds -gt 60) "Restart now says $($restart.estimated_seconds) s; the SCM waits 60 s before starting it again"

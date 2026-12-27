@@ -174,6 +174,10 @@ describe('every number is a response field through a formatter', () => {
 		}
 		expect(healthNow(paused, on)).toEqual(running);
 		expect(healthNow(paused, held)).toBe(paused);
+		// A first crawl that hasn't started is neither.
+		const waits = { paused: false, state: 'waiting' } as const;
+		for (const h of [running, behind, paused])
+			expect(healthWords(healthNow(h, waits))).toEqual({ state: 'Not started' });
 	});
 
 	it('gives a reason only where it adds to the state', () => {

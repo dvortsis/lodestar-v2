@@ -376,5 +376,11 @@
 	"insights_overview_tile_time_p95": "95th percentile",
 	"insights_overview_tile_new": "new in this range",
 	"insights_overview_kpi_yield": "End-to-end yield",
-	"insights_overview_tile_goto": "Go to {section}"
+	"insights_overview_tile_goto": "Go to {section}",
+	"insights_overview_waiting": "Crawling hasn't started. Lodestar waits for your answer: do you use a VPN?",
+	"insights_overview_waiting_answer": "Answer",
+	"insights_overview_waiting_restart": "Crawling hasn't started. It starts when Lodestar restarts.",
+	"insights_overview_health_waiting": "Not started",
+	"insights_health_waiting": "Nothing is counted until crawling starts.",
+	"insights_overview_waiting_how": "How to restart"
 }

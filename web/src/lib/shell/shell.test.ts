@@ -94,6 +94,22 @@ describe('pillState', () => {
 		).toBe('paused');
 	});
 
+	it('says it waits for the person while the first crawl does, not "paused" or "stalled"', () => {
+		const at = (waiting: 'answer' | 'restart', over: object) =>
+			pillState({
+				stream: 'live',
+				crawler: crawler({ paused: true, waiting, stored: 0, dht_nodes: 0 }),
+				rebuild: null,
+				...over
+			});
+		for (const kind of ['starting', 'warming', 'settled'] as const)
+			for (const restartNeeded of [false, true]) {
+				const over = { progress: { kind }, restartNeeded };
+				expect(at('answer', over)).toMatchObject({ kind: 'waiting', waits: 'answer' });
+				expect(at('restart', over)).toMatchObject({ kind: 'waiting', waits: 'restart' });
+			}
+	});
+
 	it('shows the rebuild while it runs, the failure once, and ignores a finished one', () => {
 		for (const phase of ['building', 'finishing', 'swapping'] as const) {
 			expect(

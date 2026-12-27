@@ -511,6 +511,9 @@ pub struct SourceStatus {
     /// Its stored state allowed it to run at this start (§18.1): a
     /// disabled, paused or purged source isn't started at all.
     pub enabled: bool,
+    /// It was stopped on purpose since: turned off, purged, or without what
+    /// it needs to be on. One turned on again waits for the next start.
+    pub turned_off: bool,
     /// Keys the plugin dropped because the pipeline was full.
     pub dropped: u64,
     pub manifest: Manifest,
@@ -535,6 +538,16 @@ pub struct SourceStatus {
     pub plugin_health: lodestar_sources::PluginHealth,
 }
 
+impl SourceStatus {
+    /// Whether Lodestar itself isn't healthy because of this source: it's
+    /// the crawler (the DHT), it should be running, and it isn't. Any other
+    /// source is an extra: a wrong key or address, or a service that's
+    /// down, is that source's trouble, and its status says so.
+    pub fn is_down(&self) -> bool {
+        self.plugin == dht::MANIFEST.id && self.enabled && !self.turned_off && !self.running
+    }
+}
+
 /// A running plugin's egress: its kill switch's view, the route it was
 /// built with (`None` when it couldn't be: a proxy name that didn't
 /// resolve, an unreadable setting), and the saved setting it was built
@@ -552,6 +565,8 @@ struct SourceEntry {
     emitter: Emitter,
     running: Arc<AtomicBool>,
     enabled: bool,
+    /// Set by [`Monitor::stop_source`].
+    turned_off: AtomicBool,
     priority: Priority,
     error: Arc<Mutex<Option<String>>>,
     egress: Option<egress::Built>,
@@ -625,6 +640,8 @@ impl Monitor {
     /// monitor ends with it.
     pub async fn stop_source(&self, id: SourceId) -> usize {
         if let Some(s) = self.sources.iter().find(|s| s.id == id) {
+            // Before it stops, so it never reads as stopped by itself.
+            s.turned_off.store(true, Ordering::Relaxed);
             if let Some(stop) = &s.stop {
                 let _ = stop.send(true);
             }
@@ -750,6 +767,7 @@ impl Monitor {
                 name: s.plugin.manifest().name,
                 running: s.running.load(Ordering::Relaxed),
                 enabled: s.enabled,
+                turned_off: s.turned_off.load(Ordering::Relaxed),
                 dropped: s.emitter.dropped(),
                 manifest: s.plugin.manifest().clone(),
                 priority: s.priority,
@@ -1231,6 +1249,7 @@ impl Pipeline {
                     emitter,
                     running: Arc::new(AtomicBool::new(false)),
                     enabled,
+                    turned_off: AtomicBool::new(false),
                     priority,
                     error,
                     egress: None,
@@ -1356,6 +1375,7 @@ impl Pipeline {
                 emitter,
                 running,
                 enabled,
+                turned_off: AtomicBool::new(false),
                 priority,
                 error,
                 egress,

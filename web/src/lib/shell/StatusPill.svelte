@@ -38,6 +38,7 @@
 		idle: IconReady,
 		paused: IconPause,
 		vpn_down: IconPause,
+		waiting: IconPause,
 		rebuilding: IconRebuild,
 		failed: IconWarning,
 		starting: IconStarting,
@@ -54,6 +55,7 @@
 		idle: () => m.shell_status_idle(),
 		paused: () => m.shell_status_paused(),
 		vpn_down: () => m.shell_status_vpn_down(),
+		waiting: () => m.shell_status_waiting(),
 		rebuilding: () => m.shell_status_rebuilding(),
 		failed: () => m.shell_status_failed(),
 		starting: () => m.shell_status_starting(),
@@ -66,6 +68,10 @@
 	const help: Partial<Record<PillKind, () => string>> = {
 		restart: () => m.shell_status_restart_help(),
 		vpn_down: () => m.shell_status_vpn_down_help(),
+		waiting: () =>
+			state.waits === 'restart'
+				? m.shell_status_waiting_restart_help()
+				: m.shell_status_waiting_help(),
 		starting: () => m.shell_status_starting_help(),
 		warming: () => m.shell_status_warming_help(),
 		stalled: () =>
@@ -119,7 +125,13 @@
 		<a
 			bind:this={link}
 			{...props}
-			href={resolve((state.kind === 'restart' ? '/settings' : href) as Route)}
+			href={resolve(
+				(state.kind === 'restart'
+					? '/settings'
+					: state.kind === 'waiting'
+						? '/welcome?next=/'
+						: href) as Route
+			)}
 			data-testid="status-pill"
 			data-state={state.kind}
 			data-reason={state.reason}

@@ -10,6 +10,7 @@ The setup illustration uses labels from `web/src/lib/features/auth/messages/en.j
 | 2.3 | PUID 99 and PGID 100 in Advanced View | Owner | Pending host capture; `unraid-puid-pgid-illustration.svg` (its source stamp is `lodestar.xml:28-31` since the unused Hot path and Cold path fields were removed) |
 | 2.5 | Container log with setup token redacted | Owner | Pending host capture |
 | 2.5 | Setup: the Legal Notice step with its summary | Mock fixtures | Present (`setup-notice.png`, Figure 2.3, from `npm run docs:shots`); newer than v0.6.1 |
+| 2.5 | Setup: the question about a VPN, and its list of connections | Mock fixtures | Present (`setup-vpn.png`, Figure 2.5, and `setup-vpn-interface.png`, Figure 2.6, from `npm run docs:shots`); newer than v0.6.1 |
 | 2.5 | Setup: the token step | Mock fixtures | Present (`setup-screen.png`, Figure 2.4, from `npm run docs:shots`) |
 | 3.3 | Settings → Crawler, VPN interface with `wg0` typed in and its note | Mock fixtures | Present (`settings-vpn-interface.png`, from `npm run docs:shots`); newer than v0.5.1 |
 | 3.3 | Insights and the status pill showing VPN down, with the reason | Mock fixtures | Present (`insights-vpn-down.png`, from `npm run docs:shots`); newer than v0.5.1 |

@@ -135,7 +135,7 @@ docker compose logs lodestar
 docker compose port lodestar 8090
 ```
 
-Read the Legal Notice and confirm that you've read it, enter the setup token, then create your admin password. Sampling starts within minutes, and the index grows over days.
+Read the Legal Notice and confirm that you've read it, enter the setup token, then create your admin password. Newer than v0.6.1, Lodestar then asks whether you use a VPN, and starts crawling when you answer. Sampling starts within minutes, and the index grows over days.
 
 See [Chapter 2](docs/user/02-install-lodestar-on-unraid-and-docker.md) for the Unraid template, bind-mount permissions (`PUID` and `PGID`) and first-run setup.
 

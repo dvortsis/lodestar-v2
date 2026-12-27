@@ -61,6 +61,7 @@ const NOT_READS: &[&str] = &[
     "/companions/{id}/template",
     "/crawler/pause",
     "/crawler/resume",
+    "/crawler/start",
     "/download-ticket",
     "/filters/apply",
     "/filters/preview/jobs/{id}/cancel",
