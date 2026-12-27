@@ -33,6 +33,7 @@
 //! goes down mid-request is noticed while the request is in flight;
 //! without it the check before each request still refuses new ones.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -42,8 +43,8 @@ use std::time::Duration;
 
 pub use lodestar_integrations::net::SocksDns;
 use lodestar_integrations::net::{
-    self, AddrClass, Exchange, GuardedClient, KillSwitch, NetError, NetPolicy, Resolve, Route,
-    Socks5Route, SocksAuth, SystemResolver, TcpRouteError,
+    self, AddrClass, Exchange, GuardedClient, KillSwitch, ListenerRefusal, NetError, NetPolicy,
+    Resolve, Route, Socks5Route, SocksAuth, SystemResolver, TcpRouteError,
 };
 use lodestar_network_policy::host_model::{HostModel, IpInterface};
 use lodestar_network_policy::iface::{self, Down, Interface, Link};
@@ -572,7 +573,13 @@ impl EgressFactory {
     /// The client for `plugin`. It never fails: a route that can't be used
     /// gives a client whose kill switch is down for good, so the reason is
     /// visible in its status and every request is refused.
-    pub async fn build(&self, plugin: &str, egress: &Egress, endpoints: Endpoints) -> PluginEgress {
+    pub async fn build(
+        &self,
+        plugin: impl Into<Cow<'static, str>>,
+        egress: &Egress,
+        endpoints: Endpoints,
+    ) -> PluginEgress {
+        let plugin = plugin.into();
         let routed;
         let egress = match egress {
             Egress::Socks5 { proxy, dns } => {
@@ -602,7 +609,7 @@ impl EgressFactory {
             Egress::Socks5 { proxy, .. } => Probe::Socks(*proxy),
         };
         let policy = endpoints.policy;
-        let route = self.route(plugin, egress).await;
+        let route = self.route(&plugin, egress).await;
         let client = route
             .as_ref()
             .map_err(|r| *r)
@@ -628,7 +635,7 @@ impl EgressFactory {
     /// built, for the plugin's status.
     pub async fn build_socks5(
         &self,
-        plugin: &str,
+        plugin: impl Into<Cow<'static, str>>,
         spec: &ProxySpec,
         endpoints: Endpoints,
     ) -> (PluginEgress, Option<Egress>) {
@@ -661,7 +668,7 @@ impl EgressFactory {
     /// with `reason`, so every request is refused.
     pub fn unavailable(
         &self,
-        plugin: &str,
+        plugin: impl Into<Cow<'static, str>>,
         route: RouteKind,
         reason: DownReason,
         endpoints: Endpoints,
@@ -881,7 +888,8 @@ impl Counters {
 /// It's the plugin's [`Fetch`]; put it in the plugin's
 /// [`Kit`](crate::Kit).
 pub struct PluginEgress {
-    plugin: String,
+    /// The plugin's id, or a companion's name made at run time.
+    plugin: Cow<'static, str>,
     route: RouteKind,
     client: Result<GuardedClient, DownReason>,
     probe: Arc<dyn RouteProbe>,
@@ -899,6 +907,9 @@ pub struct PluginEgress {
     /// Refusals by the loopback gate since a request was last answered,
     /// for [`down_delay`].
     not_ready_streak: AtomicU32,
+    /// Why the listener at the plugin's address was last refused, since a
+    /// request was last answered: each start of it is logged once.
+    listener_refused: Mutex<Option<ListenerRefusal>>,
     /// Where the source's stored state is read before each request
     /// ([`EgressCredentials::source_enabled`]); set by the factory.
     states: Option<Arc<dyn EgressCredentials>>,
@@ -921,14 +932,14 @@ impl fmt::Debug for PluginEgress {
 
 impl PluginEgress {
     fn new(
-        plugin: &str,
+        plugin: impl Into<Cow<'static, str>>,
         route: RouteKind,
         client: Result<GuardedClient, DownReason>,
         probe: Arc<dyn RouteProbe>,
         endpoints: Endpoints,
     ) -> PluginEgress {
         let egress = PluginEgress {
-            plugin: plugin.to_owned(),
+            plugin: plugin.into(),
             route,
             client,
             probe,
@@ -940,6 +951,7 @@ impl PluginEgress {
             counters: Arc::default(),
             down_streak: Default::default(),
             not_ready_streak: Default::default(),
+            listener_refused: Mutex::default(),
             states: None,
             tcp: None,
             tls: OnceLock::new(),
@@ -955,7 +967,7 @@ impl PluginEgress {
 
     pub fn status(&self) -> EgressStatus {
         EgressStatus {
-            plugin: self.plugin.clone(),
+            plugin: self.plugin.to_string(),
             route: self.route,
             state: *self.state.borrow(),
             counters: self.counters.snapshot(),
@@ -1135,7 +1147,7 @@ impl PluginEgress {
                 body,
             }) => {
                 Counters::bump(&self.counters.answered);
-                self.not_ready_streak.store(0, Ordering::Relaxed);
+                self.answered();
                 Ok(Response {
                     status,
                     headers,
@@ -1144,6 +1156,35 @@ impl PluginEgress {
             }
             Err(e) => Err(self.failed(e, None).await),
         }
+    }
+
+    /// A request got through: the refusals before it are over.
+    fn answered(&self) {
+        self.not_ready_streak.store(0, Ordering::Relaxed);
+        *self.refused() = None;
+    }
+
+    fn refused(&self) -> std::sync::MutexGuard<'_, Option<ListenerRefusal>> {
+        // Every update is a single assignment.
+        self.listener_refused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The listener at the plugin's address was refused, so nothing was
+    /// sent. Logged when it starts, or the reason changes, not at each try.
+    fn listener(&self, why: ListenerRefusal) -> HttpError {
+        Counters::bump(&self.counters.policy_refusals);
+        let before = self.refused().replace(why);
+        if before != Some(why) {
+            // A log label is one of the code's own words: a plugin's id is.
+            let plugin = match self.plugin {
+                Cow::Borrowed(id) => id,
+                Cow::Owned(_) => "companion",
+            };
+            lodestar_integrations::log_events::source_listener_refused(plugin, why);
+        }
+        HttpError::Listener(why)
     }
 
     /// What a failed exchange means. A refusal by the policy is the
@@ -1169,6 +1210,9 @@ impl PluginEgress {
                 tokio::time::sleep_until(pace_by.map_or(paced, |by| by.min(paced))).await;
                 HttpError::NotReady(lodestar_integrations::net::NOT_READY.into())
             }
+            // On a SOCKS5 route the refused listener is the proxy, not the
+            // source: it stays a failure of the connection.
+            NetError::Listener(why) if self.route != RouteKind::Socks5 => self.listener(why),
             e => {
                 if matches!(
                     e,
@@ -1235,7 +1279,7 @@ impl PluginEgress {
                 body,
             }) => {
                 Counters::bump(&self.counters.answered);
-                self.not_ready_streak.store(0, Ordering::Relaxed);
+                self.answered();
                 Ok(StreamResponse {
                     status,
                     headers,
@@ -1488,7 +1532,7 @@ impl PluginEgress {
         };
         let ws = opened?;
         Counters::bump(&self.counters.answered);
-        self.not_ready_streak.store(0, Ordering::Relaxed);
+        self.answered();
         Ok(Box::new(ws::Socket::new(ws, limits, Box::new(watch))))
     }
 

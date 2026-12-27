@@ -3,10 +3,15 @@
 //! `listener_untrusted` refusal, and what `POST /settings/listener/approve`
 //! approves.
 //!
+//! - **For** a download client, the Torznab endpoint, or the indexer
+//!   manager (Prowlarr or Jackett) the source of that kind polls
+//!   (X-source-says-listener).
 //! - **Naming:** a test of a download client or Torznab endpoint whose
 //!   address is on this computer, refused as `listener_untrusted`, names
 //!   the one listener there that isn't trusted (`lodestar_companions::
-//!   loopback::judge`). The port is then one an approval takes, for
+//!   loopback::judge`). The source has no test: its own last check refused
+//!   the same way names it, on request (`POST /sources/{id}/listener`), at
+//!   its saved address. The port is then one an approval takes, for
 //!   [`NAMED_FOR`].
 //! - **Approving:** the port is read again, and the listener approved
 //!   only while it's the one named and the only one there that isn't
@@ -16,12 +21,13 @@
 //!   with the companion manager), per port. An approval by account is kept
 //!   in the settings row `integrations.listener.<port>` and read back at
 //!   start, after the companion manager's guided path reads back its own,
-//!   only for a port a saved download client or the Torznab endpoint names
-//!   and the guided path holds no other approval for. One by program
+//!   only for a port a saved download client, the Torznab endpoint or the
+//!   source's saved address names and the guided path holds no other
+//!   approval for. One by program
 //!   (Windows) lasts for that run of the program and isn't kept.
-//! - **Taking back:** on request, and when the integrations settings are
-//!   saved without a download client or the Torznab endpoint that names
-//!   the port. Only an approval made here is taken back; one the companion
+//! - **Taking back:** on request, and when the integrations settings or
+//!   the source's are saved, or the source is purged, and none of them
+//!   names the port any more. Only an approval made here is taken back; one the companion
 //!   manager's guided path made for a port is its own. When the guided path
 //!   approves a port or takes its approval back, it removes the port's row
 //!   here in its own write, then puts its change in force through
@@ -39,7 +45,8 @@ use lodestar_api::dto::companions_guided::CompanionListener;
 use lodestar_api::settings::ListenerRefusal;
 use lodestar_companions::guided::StoredListener;
 use lodestar_companions::loopback::{self, Account, Approved, Listener, Listening, Verdict};
-use lodestar_store::Store;
+use lodestar_sources_plugins::prowlarr;
+use lodestar_store::{SourceSetting, Store};
 use reqwest::Url;
 
 use super::integrations::Integrations;
@@ -85,19 +92,29 @@ impl std::fmt::Debug for Listeners {
     }
 }
 
-/// The ports the integrations settings name: each download client's
-/// address and the Torznab endpoint's.
-pub(crate) fn saved_ports(s: &Integrations) -> Vec<u16> {
+/// The ports an approval is kept for: each download client's address, the
+/// Torznab endpoint's, and `source`'s, the indexer manager's saved settings
+/// ([`source_config`]).
+pub(crate) fn saved_ports(s: &Integrations, source: Option<&str>) -> Vec<u16> {
+    // As a start would build it: settings it refuses name no address.
+    let source = source.and_then(|json| prowlarr::Config::from_json(json).ok());
     let mut ports: Vec<u16> = s
         .clients
         .iter()
         .map(|c| c.url.as_str())
         .chain(std::iter::once(s.torznab_url.as_str()))
+        .chain(source.as_ref().map(|c| c.address()))
         .filter_map(|u| Url::parse(u).ok()?.port_or_known_default())
         .collect();
     ports.sort_unstable();
     ports.dedup();
     ports
+}
+
+/// The indexer manager source's saved settings; `None` when none are saved
+/// or it was purged.
+pub(crate) fn source_config(store: &Store) -> Result<Option<String>, lodestar_store::Error> {
+    store.source_setting(prowlarr::ID, SourceSetting::Config)
 }
 
 /// The approval an integrations row keeps, when it counts at a start: by
@@ -170,6 +187,13 @@ impl Listeners {
         self.host = Arc::new(host);
         self.names = Arc::new(names);
         self
+    }
+
+    /// The ports an approval is kept for now, under `s`; `None` when the
+    /// source's settings can't be read, so nothing is taken back for that.
+    pub(crate) fn ports(&self, s: &Integrations) -> Option<Vec<u16>> {
+        let source = source_config(&lock(&self.store)).ok()?;
+        Some(saved_ports(s, source.as_deref()))
     }
 
     /// The addresses on this computer `url` reaches, and its port.
@@ -336,8 +360,8 @@ impl Listeners {
         lock(&self.ours).remove(&port);
     }
 
-    /// After the integrations settings change: an approval made here for a
-    /// port none of them names is taken back.
+    /// After the integrations settings or the source's change: an approval
+    /// made here for a port none of them names is taken back.
     pub(crate) fn sweep(&self, saved: &[u16]) {
         let ports: Vec<u16> = lock(&self.ours).keys().copied().collect();
         for port in ports.into_iter().filter(|p| !saved.contains(p)) {

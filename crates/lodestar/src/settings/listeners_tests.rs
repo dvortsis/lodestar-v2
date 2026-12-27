@@ -410,3 +410,60 @@ fn the_guided_path_waits_for_an_approval_here_part_way_through() {
     assert!(l.list().is_empty());
     assert!(rows(&db).is_empty());
 }
+
+/// The indexer manager source's saved address keeps an approval as a
+/// download client's does: read back at a start, taken back when the
+/// address moves to another port or the source is purged. A port it
+/// doesn't name isn't covered, and settings a start would refuse name none.
+#[test]
+fn the_sources_saved_port_keeps_its_approval_alone() {
+    use super::{saved_ports, source_config};
+    use crate::settings::integrations::Integrations;
+    use lodestar_sources_plugins::prowlarr;
+    use lodestar_store::SourceSetting;
+    let dir = tempfile::tempdir().unwrap();
+    let (approved, db) = (Arc::new(Approved::new()), store(&dir));
+    let source = db
+        .lock()
+        .unwrap()
+        .register_source(prowlarr::ID, "0", 1)
+        .unwrap();
+    let save = |url: Option<&str>| {
+        let json = url.map(|u| format!(r#"{{"url":"{u}","manager":"prowlarr"}}"#));
+        db.lock()
+            .unwrap()
+            .set_source_settings(source, &[(SourceSetting::Config, json.as_deref())])
+            .unwrap();
+    };
+    let none = Integrations::default();
+    let id = Listener::Account(Account::Uid(1001)).id();
+    let l = listeners(approved.clone(), db.clone(), held(account(1001)));
+    assert_eq!(l.ports(&none), Some(vec![]));
+    save(Some("http://127.0.0.1:9696"));
+    assert_eq!(l.ports(&none), Some(vec![9696]));
+    for port in [9696, 9117] {
+        l.named(&format!("http://127.0.0.1:{port}/")).unwrap();
+        l.approve(port, &id).unwrap();
+    }
+    // Only the saved port's stays, now and at the next start.
+    l.sweep(&l.ports(&none).unwrap());
+    assert!(approved.get(9696).is_some());
+    assert_eq!(approved.get(9117), None);
+    let fresh = Arc::new(Approved::new());
+    let next = listeners(fresh.clone(), db.clone(), held(None));
+    next.restore(&next.ports(&none).unwrap());
+    assert_eq!(fresh.get(9696), Some(Listener::Account(Account::Uid(1001))));
+    // Another port, then no settings at all (a purge drops them).
+    l.remove(9696);
+    for moved in [Some("http://127.0.0.1:9697"), None] {
+        save(Some("http://127.0.0.1:9696"));
+        l.named("http://127.0.0.1:9696/").unwrap();
+        l.approve(9696, &id).unwrap();
+        save(moved);
+        l.sweep(&l.ports(&none).unwrap());
+        assert_eq!(approved.get(9696), None, "{moved:?}");
+        assert!(rows(&db).is_empty(), "{moved:?}");
+    }
+    assert_eq!(source_config(&db.lock().unwrap()).unwrap(), None);
+    assert!(saved_ports(&none, Some("not json")).is_empty());
+}

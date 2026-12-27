@@ -71,6 +71,16 @@ lodestar_log::catalogue! {
         message: "Some certificate roots for routed connections couldn't be read or used, or none is usable",
         fields: { found: Size, load_errors: Size, unusable: Size, duplicates: Size, disallowed: Size, kept: Size, store: Label, disallowed_list: Label },
     }
+    /// A source sent nothing: the program listening at its address on this
+    /// computer isn't one Lodestar trusts. Logged when it starts, not at
+    /// each try.
+    SOURCE_LISTENER_REFUSED {
+        id: "integrations.source_listener_refused",
+        component: Integrations,
+        level: Warn,
+        message: "A source sent nothing: the program at its address on this computer isn't approved, or can't be told",
+        fields: { plugin: Label, reason: Label },
+    }
     /// One delivery attempt of a notification.
     NOTIFY_ATTEMPT {
         id: "integrations.notify_attempt",
@@ -111,6 +121,15 @@ lodestar_log::catalogue! {
         message: "Couldn't re-apply the secrets key's restricted ACL",
         fields: { path: Path, error: Error },
     }
+}
+
+/// Logs that the source `plugin` sent nothing, and why.
+pub fn source_listener_refused(plugin: &'static str, why: crate::net::ListenerRefusal) {
+    lodestar_log::log_event!(
+        SOURCE_LISTENER_REFUSED,
+        plugin = plugin,
+        reason = why.code()
+    );
 }
 
 /// A channel's name in a line.

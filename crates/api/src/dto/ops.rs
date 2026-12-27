@@ -339,7 +339,11 @@ pub struct SourceHealth {
     /// `blocked`: the source refused it (401, 403, or a `Retry-After`), so
     /// nothing was sent. `transport`: no answer. `egress`: its egress is
     /// down. `setup`: nothing was sent because it can't reach the source
-    /// yet (an address it can't use, a companion not ready). `no_items`: a
+    /// yet (an address it can't use, a companion not ready).
+    /// `listener_untrusted`: nothing was sent, because another account on
+    /// this computer, or a companion Lodestar runs, listens at its address
+    /// (`POST /sources/{id}/listener` names it). `listener_unverified`: the
+    /// same, where who listens can't be told. `no_items`: a
     /// page whose every item was skipped. `not_a_feed`: an answer that
     /// isn't a feed (an HTML challenge or login page, a body cut short).
     /// `api_error`:
@@ -376,6 +380,17 @@ pub struct SourceHealth {
     pub stored_24h: i64,
     /// BitTorrent keys it found with claims and no metadata yet, held now.
     pub unverified: i64,
+}
+
+/// `POST /sources/{id}/listener`: who listens where the source was refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SourceListener {
+    /// The one listener on this computer at the source's address that
+    /// isn't trusted, which `POST /settings/listener/approve` can approve
+    /// for its port. Absent when there's none to name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub listener: Option<super::companions_guided::CompanionListener>,
 }
 
 /// A source's last parsed page: counts only.
