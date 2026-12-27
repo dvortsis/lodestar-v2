@@ -58,16 +58,17 @@ impl Loaded {
         matches!(self, Loaded::Damaged(_))
     }
 
-    /// The state raised by the key statements in `carried`: each list as
-    /// far as the recovery key signed it
-    /// ([`lodestar_update::Chain::extend_signed`]), so one that doesn't fit
+    /// The state raised by the key statements in `carried`, as far as the
+    /// recovery key signed them and their time has come
+    /// ([`lodestar_update::Chain::extend_signed`]): a list that doesn't fit
     /// changes nothing. They give no mark. A damaged state stays damaged.
-    pub fn raised_by(self, embedded: &Embedded, carried: &[Vec<SignedStatement>]) -> Loaded {
+    // Windows has no overlays.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub fn raised_by(self, embedded: &Embedded, carried: &[SignedStatement], now: u64) -> Loaded {
         let Ok(mut chain) = self.state().chain(embedded) else {
             return self;
         };
-        let new: usize = carried.iter().map(|s| chain.extend_signed(s)).sum();
-        if new == 0 {
+        if chain.extend_signed(carried, now) == 0 {
             return self;
         }
         let state = self.state().advance(&chain);
@@ -333,6 +334,7 @@ mod tests {
     /// nothing.
     #[test]
     fn statements_signed_by_the_recovery_key_raise_the_state() {
+        const NOW: u64 = 1_000;
         let (t, e) = trust();
         let k5 = TestKey::new(5);
         let signed = statement(&t.recovery, 1, Role::Release, &k5.public(), 1);
@@ -346,7 +348,7 @@ mod tests {
         ] {
             let from = wrap(state.clone());
             let damaged = from.damaged();
-            let raised = from.raised_by(&e, &[vec![signed.clone(), other.clone()]]);
+            let raised = from.raised_by(&e, &[signed.clone(), other.clone()], NOW);
             assert_eq!(raised.damaged(), damaged);
             assert_eq!(raised.state().seq, 1);
             let kept: Vec<_> = raised.state().statements.iter().map(|s| &s.body).collect();
@@ -354,17 +356,24 @@ mod tests {
             assert_eq!(raised.state().marks(Channel::Stable).hwm_ts, 1);
             // Again, and with nothing it can take: as it was.
             let again = raised.state().clone();
-            let none = raised.raised_by(&e, &[vec![], vec![signed.clone()], vec![other.clone()]]);
-            assert_eq!(none.state(), &again);
+            let ahead = NOW + lodestar_update::MAX_AHEAD + 1;
+            let next = TestKey::new(7).public();
+            let ahead = statement(&t.recovery, 2, Role::Release, &next, ahead);
+            let mut raised = raised;
+            for none in [
+                vec![],
+                vec![signed.clone()],
+                vec![other.clone()],
+                vec![ahead],
+            ] {
+                raised = raised.raised_by(&e, &none, NOW);
+                assert_eq!(raised.state(), &again);
+            }
         }
-        assert!(matches!(
-            Loaded::Found(state.clone()).raised_by(&e, &[vec![signed.clone()]]),
-            Loaded::Raised(_)
-        ));
-        assert!(matches!(
-            Loaded::Found(state).raised_by(&e, &[vec![other]]),
-            Loaded::Found(_)
-        ));
+        let found = Loaded::Found(state.clone()).raised_by(&e, &[signed], NOW);
+        assert!(matches!(found, Loaded::Raised(_)));
+        let found = Loaded::Found(state).raised_by(&e, &[other], NOW);
+        assert!(matches!(found, Loaded::Found(_)));
     }
 
     /// A kept state behind the file still gives its marks, and changes

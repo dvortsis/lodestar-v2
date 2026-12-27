@@ -255,21 +255,6 @@ fn installed_overlays(bin: &Bin) -> Vec<lodestar_update::Overlay> {
     .collect()
 }
 
-/// The key statements in the manifests of the overlays in `bin`, besides
-/// those of `verified`, which its marks give ([`super::overlay::carried`]).
-fn carried(
-    bin: &Bin,
-    verified: &[lodestar_update::Overlay],
-) -> Vec<Vec<lodestar_update::SignedStatement>> {
-    // What can't be read is logged by `installed_overlays`.
-    bin.overlays_skipping(|_| ())
-        .unwrap_or_default()
-        .iter()
-        .filter(|v| verified.iter().all(|o| o.version != **v))
-        .map(|v| super::overlay::carried(bin, v))
-        .collect()
-}
-
 /// What [`Engine::verify`] found.
 struct Verified {
     checked: Result<Checked, lodestar_update::Error>,
@@ -1951,11 +1936,20 @@ fn load_trust(
             mark
         })
         .collect();
-    let loaded = trust_file::load(bin.dir(), embedded, &marks);
+    let mut loaded = trust_file::load(bin.dir(), embedded, &marks);
     // Then by the key statements in the installed versions' manifests, each
     // signed by the recovery key. Nothing else in such a folder counts, so a
-    // planted one can't block updates.
-    let loaded = loaded.raised_by(embedded, &carried(bin, &verified));
+    // planted one can't block updates. One folder at a time, so its list is
+    // dropped before the next is read. What can't be read is logged by
+    // `installed_overlays`.
+    for v in bin.overlays_skipping(|_| ()).unwrap_or_default() {
+        // Its marks gave these already.
+        if verified.iter().any(|o| o.version == v) {
+            continue;
+        }
+        let carried = super::overlay::carried(bin, &v);
+        loaded = loaded.raised_by(embedded, &carried, now.max(0) as u64);
+    }
     (verified, loaded)
 }
 

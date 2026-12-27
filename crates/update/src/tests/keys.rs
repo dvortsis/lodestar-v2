@@ -50,7 +50,8 @@ fn a_lists_signer_is_named_current_or_not() {
 }
 
 /// Statements are taken in order, up to the first that the recovery key
-/// didn't sign or that doesn't follow; those already known count as none.
+/// didn't sign, that doesn't follow or that's ahead of the clock; those
+/// already known count as none.
 #[test]
 fn statements_count_as_far_as_the_recovery_key_signed_them() {
     let t = trust();
@@ -60,23 +61,28 @@ fn statements_count_as_far_as_the_recovery_key_signed_them() {
     let (one, two) = (by(&t.recovery, 1, 5), by(&t.recovery, 2, 6));
     let forged = by(&TestKey::new(7), 2, 8);
     let gap = by(&t.recovery, 3, 9);
+    let at = |time| statement(&t.recovery, 2, Role::Release, &key(6), time);
+    let (day, later) = (at(T + crate::MAX_AHEAD), at(T + crate::MAX_AHEAD + 1));
     for (list, seq) in [
         (vec![], 0),
         (vec![one.clone()], 1),
         (vec![one.clone(), two.clone()], 2),
         (vec![one.clone(), forged.clone(), two.clone()], 1),
         (vec![one.clone(), gap.clone()], 1),
+        (vec![one.clone(), later], 1),
         (vec![two.clone(), one.clone()], 0),
         (vec![forged], 0),
     ] {
         let mut chain = Chain::embedded(&emb).unwrap();
-        assert_eq!(chain.extend_signed(&list) as u64, seq);
+        assert_eq!(chain.extend_signed(&list, T) as u64, seq);
         assert_eq!(chain.seq(), seq);
-        assert_eq!(chain.extend_signed(&list), 0);
+        assert_eq!(chain.extend_signed(&list, T), 0);
         // The rest can still follow.
-        chain.extend_signed(&[one.clone(), two.clone()]);
+        chain.extend_signed(&[one.clone(), two.clone()], T);
         assert_eq!(chain.seq(), 2);
     }
+    let mut chain = Chain::embedded(&emb).unwrap();
+    assert_eq!(chain.extend_signed(&[one, day], T), 2);
 }
 
 #[test]
