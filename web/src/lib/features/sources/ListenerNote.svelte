@@ -28,13 +28,19 @@
 		busy = true;
 		said = '';
 		approved = false;
+		// The step from before goes, so one named again starts clear.
+		steps?.take(null, () => {});
 		try {
 			const { listener } = await api.post('/sources/{id}/listener', { path: { id: s.id } });
-			steps?.take(
-				{ ok: false, version: null, api_version: null, error: null, listener },
-				() => (approved = true)
-			);
-			if (!listener) {
+			steps?.take({ ok: false, version: null, api_version: null, error: null, listener }, () => {
+				approved = true;
+				said = '';
+			});
+			if (listener)
+				said = m.sources_listener_found({
+					port: String(listener.port)
+				});
+			else {
 				// Nobody left to approve there: the approval in force covers who listens now.
 				await approvals.refresh();
 				if (inForce) approved = true;
@@ -66,8 +72,15 @@
 		{/if}
 	{/if}
 	{#if url !== undefined}
-		<ListenerSteps bind:this={steps} {url} label={m.sources_listener_approve()} />
 		<!-- Always in the page, so what it says is announced. -->
-		<p role="status">{untrusted && approved && inForce ? m.sources_listener_retry() : said}</p>
+		<p class="wrap-anywhere" role="status">
+			{untrusted && approved && inForce ? m.sources_listener_retry() : said}
+		</p>
+		<ListenerSteps
+			bind:this={steps}
+			{url}
+			label={m.sources_listener_approve()}
+			expired={m.sources_listener_expired()}
+		/>
 	{/if}
 </div>

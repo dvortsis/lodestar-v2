@@ -14,8 +14,10 @@
 		url: string;
 		/** What the approval's button says where approving doesn't test again. */
 		label?: string;
+		/** What it says when the listener isn't the one named any more, or was named too long ago. */
+		expired?: string;
 	}
-	let { url, label }: Props = $props();
+	let { url, label, expired }: Props = $props();
 
 	let named = $state<NamedListener>();
 	let again = $state<() => void>();
@@ -23,8 +25,14 @@
 	let problem = $state('');
 	let line = $state<HTMLElement>();
 	// The approval step, loaded only when a test names a listener.
-	let Approval =
-		$state<Component<{ listener: NamedListener; onapproved: () => void; label?: string }>>();
+	let Approval = $state<
+		Component<{
+			listener: NamedListener;
+			onapproved: () => void;
+			label?: string;
+			expired?: string;
+		}>
+	>();
 
 	$effect(() => {
 		void approvals.load();
@@ -56,6 +64,7 @@
 		<Approval
 			listener={named}
 			{label}
+			{expired}
 			onapproved={async () => {
 				named = undefined;
 				again?.();
@@ -68,7 +77,12 @@
 {/if}
 {#if approved}
 	<div class="flex flex-wrap items-center gap-3" data-testid="listener-approved">
-		<p class="text-small text-muted-text" role="status" tabindex="-1" bind:this={line}>
+		<p
+			class="text-small text-muted-text wrap-anywhere"
+			role="status"
+			tabindex="-1"
+			bind:this={line}
+		>
 			{m.settings_screen_listener_approved({
 				account: approved.name ?? approved.id,
 				port: String(approved.port)

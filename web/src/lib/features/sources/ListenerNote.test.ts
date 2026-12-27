@@ -80,6 +80,10 @@ describe('a source refused at its address on this computer', () => {
 		expect(n.textContent).toContain("so Lodestar won't send its key there");
 		await fireEvent.click(within(n).getByRole('button', see));
 		const panel = await screen.findByTestId('listener-approval');
+		// Announced: the step opens below.
+		expect(within(n).getAllByRole('status')[0]?.textContent).toContain(
+			'Found who listens on port 9696.'
+		);
 		expect(panel.textContent).toContain(
 			'Another account on this computer, prowlarr, is listening on port 9696.'
 		);
@@ -100,12 +104,38 @@ describe('a source refused at its address on this computer', () => {
 		});
 	});
 
+	it.each([
+		[409, 'listener_changed'],
+		[422, 'bad_body']
+	])('points back to See who runs it on %i %s, and starts clear', async (status, code) => {
+		answers['POST /sources/5/listener'] = { status: 200, body: { listener: PROWLARR } };
+		answers['POST /settings/listener/approve'] = {
+			status,
+			body: { error: { code, message: 'Test the connection again.' } }
+		};
+		row('listener_untrusted');
+		const n = await note();
+		await fireEvent.click(within(n).getByRole('button', see));
+		const panel = await screen.findByTestId('listener-approval');
+		await fireEvent.click(within(panel).getByRole('checkbox'));
+		await fireEvent.input(within(panel).getByLabelText('Your Lodestar password'), {
+			target: { value: 'correct horse' }
+		});
+		await fireEvent.click(within(panel).getByRole('button', { name: 'Approve' }));
+		await waitFor(() => expect(panel.textContent).toContain('Select See who runs it again.'));
+		expect(panel.textContent).not.toContain('Test the connection');
+		await fireEvent.click(within(n).getByRole('button', see));
+		await waitFor(() => expect(screen.queryByText(/Select See who runs it again/)).toBeNull());
+		const again = await screen.findByTestId('listener-approval');
+		expect(within(again).getByRole('checkbox')).toHaveProperty('checked', false);
+	});
+
 	it('says so when there is no one program to name, or the server refuses', async () => {
 		answers['POST /sources/5/listener'] = { status: 200, body: {} };
 		row('listener_untrusted');
 		const n = await note();
 		await fireEvent.click(within(n).getByRole('button', see));
-		await waitFor(() => expect(n.textContent).toContain("can't name one program"));
+		await waitFor(() => expect(n.textContent).toContain("can't tell which program to approve"));
 		expect(screen.queryByTestId('listener-approval')).toBeNull();
 		answers['POST /sources/5/listener'] = {
 			status: 429,

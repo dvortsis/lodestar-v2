@@ -5,6 +5,7 @@
 //! Every number is read from the counters `/metrics` and the status page
 //! read (`metrics::render`): nothing is counted a second time.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -149,11 +150,24 @@ impl Ops {
         self
     }
 
-    /// Tells it, off the async runtime.
-    async fn tell_saved(&self) {
-        if let Some(told) = self.source_saved.clone() {
-            let _ = tokio::task::spawn_blocking(move || told()).await;
-        }
+    /// Runs `save` and then tells [`Ops::on_source_saved`], in a task of
+    /// their own: a caller that goes away during the save (a browser that
+    /// disconnects) stops neither. Told whatever came of it, as an error
+    /// can follow a save that landed.
+    async fn saving<T: Send + 'static>(
+        &self,
+        save: impl Future<Output = Result<T, OpsError>> + Send + 'static,
+    ) -> Result<T, OpsError> {
+        let told = self.source_saved.clone();
+        tokio::spawn(async move {
+            let saved = save.await;
+            if let Some(told) = told {
+                let _ = tokio::task::spawn_blocking(move || told()).await;
+            }
+            saved
+        })
+        .await
+        .map_err(internal)?
     }
 
     /// The DHT's reports, for `sampling_blocked`.
@@ -837,18 +851,14 @@ impl OpsApi for Ops {
                 agents: patch.agents,
                 config: patch.config.map(|v| v.to_string()),
             };
-            let moved = change.config.is_some();
-            let saved = self
-                .control
-                .update_source(id, change)
-                .await
-                .map(|v| self.source(v))
-                .map_err(source_error);
-            // Whatever came after: an error can follow a save that landed.
-            if moved {
-                self.tell_saved().await;
-            }
-            saved
+            let control = self.control.clone();
+            let save = async move {
+                control
+                    .update_source(id, change)
+                    .await
+                    .map_err(source_error)
+            };
+            self.saving(save).await.map(|v| self.source(v))
         })
     }
 
@@ -878,15 +888,14 @@ impl OpsApi for Ops {
     ) -> BoxFuture<'_, Result<bool, OpsError>> {
         Box::pin(async move {
             let id = SourceId::new(id).ok_or(OpsError::UnknownSource)?;
-            let handed = self
-                .control
-                .hand_over_source(id, &self.credentials, expected, config, credential, row)
-                .await
-                .map_err(source_error);
-            if handed == Ok(true) {
-                self.tell_saved().await;
-            }
-            handed
+            let (control, credentials) = (self.control.clone(), self.credentials.clone());
+            self.saving(async move {
+                control
+                    .hand_over_source(id, &credentials, expected, config, credential, row)
+                    .await
+                    .map_err(source_error)
+            })
+            .await
         })
     }
 
@@ -983,14 +992,9 @@ impl OpsApi for Ops {
     fn finish_purge(&self, id: u8) -> BoxFuture<'_, Result<(u64, u64), OpsError>> {
         Box::pin(async move {
             let source = SourceId::new(id).ok_or(OpsError::UnknownSource)?;
-            let purged = self
-                .control
-                .finish_purge(source)
+            let control = self.control.clone();
+            self.saving(async move { control.finish_purge(source).await.map_err(source_error) })
                 .await
-                .map_err(source_error);
-            // Also when a step after the purge itself failed.
-            self.tell_saved().await;
-            purged
         })
     }
 

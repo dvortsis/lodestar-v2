@@ -17,8 +17,15 @@
 		onapproved: () => void;
 		/** What the button says where approving doesn't test again. */
 		label?: string;
+		/** What it says when the listener isn't the one named any more, or was named too long ago. */
+		expired?: string;
 	}
-	let { listener, onapproved, label = m.settings_screen_listener_approve() }: Props = $props();
+	let {
+		listener,
+		onapproved,
+		label = m.settings_screen_listener_approve(),
+		expired
+	}: Props = $props();
 
 	const program = $derived(listener.kind === 'program');
 	// The account's name where the system has one, else its id; a program's path.
@@ -45,14 +52,17 @@
 			password = '';
 			onapproved();
 		} catch (e) {
+			const code = e instanceof ApiError ? e.code : '';
 			problem =
-				e instanceof ApiError && e.code === 'listener_changed'
-					? m.settings_screen_listener_changed()
-					: e instanceof ApiError && e.code === 'listener_unverified'
-						? m.settings_screen_listener_unverified()
-						: e instanceof Error && e.message
-							? e.message
-							: m.settings_screen_test_unreachable();
+				expired && (code === 'listener_changed' || code === 'bad_body')
+					? expired
+					: code === 'listener_changed'
+						? m.settings_screen_listener_changed()
+						: code === 'listener_unverified'
+							? m.settings_screen_listener_unverified()
+							: e instanceof Error && e.message
+								? e.message
+								: m.settings_screen_test_unreachable();
 		} finally {
 			busy = false;
 		}
@@ -60,7 +70,7 @@
 </script>
 
 <section
-	class="flex flex-col gap-3 rounded-box border border-warning p-4"
+	class="flex max-w-full flex-col gap-3 rounded-box border border-warning p-4 wrap-anywhere"
 	aria-labelledby="listener-title-{listener.port}"
 	data-testid="listener-approval"
 >

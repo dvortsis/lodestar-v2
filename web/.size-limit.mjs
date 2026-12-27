@@ -1867,8 +1867,8 @@ export default [
 				[...settingsSectionView, ...settingsConnectionsLazy]
 			)
 		),
-		// X-source-says-listener (runner grant, 2026-12-27: measured + 100 B): 2.97 KB → 5,440 B, measured 5.34 kB: with the listener steps' chunk, from the connection screens above.
-		'5440 B'
+		// X-source-says-listener (runner grant, 2026-12-27: measured + 100 B): 2.97 KB → 5,518 B, measured 5,418 B: with the listener steps' chunk, from the connection screens above.
+		'5518 B'
 	),
 	// Security's password dialog, lock-out banner and navigation icon: measured + 10%.
 	entry('Settings security parts (on demand)', settingsSecurityLazy, '26 KB'),
@@ -2222,8 +2222,8 @@ export default [
 	// why a start failed once it's closed.
 	// X-cmp-service-folder (runner grant, 2026-12-25): 31,972 → 32,083 B, measured 32,071 B: the same dialog.
 	// 32,083 → 32,265 B, measured 32,253 B: its line when it can't load.
-	// X-source-says-listener: limit = measured 19.5 kB + 100 B. It counts the screen's own chunk.
-	entry('Sources listener and approval (on demand)', sourcesListenerLazy, '19600 B'),
+	// X-source-says-listener: limit = measured 19,801 B + 100 B. It counts the screen's own chunk.
+	entry('Sources listener and approval (on demand)', sourcesListenerLazy, '19901 B'),
 	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '32265 B'),
 	// S-filters-2c: the flows' one door, `flows-door.ts`: the root's preload list (~0.5 KB), fetched
 	// before the flows on the first change from Filters, a result's menu, the drawer or /t, as Save

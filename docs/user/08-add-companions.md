@@ -576,11 +576,13 @@ If Lodestar installed qBittorrent for you, you don't need this section. Lodestar
 
 **On the same computer.** Prowlarr's own Windows service and its Linux instructions run Prowlarr under an account of its own. Lodestar sends the API key there only once you approve that account. Until then, the source's row says that another account is listening on its address, and nothing is sent.
 
-1. On the row, select **See who runs it**.
+1. In **Settings → Sources**, on the source's row, select **See who runs it**.
    **Result:** Lodestar names the account and the port, such as `prowlarr` on port `9696`.
 2. Check that this is the account you run Prowlarr or Jackett under. If you don't know the account, don't approve it: find out which program uses that port first.
 3. Tick **I run this app under …**, enter **Your Lodestar password** and select **Approve**.
-   **Result:** The row names the account you approved and says **Lodestar tries again within 15 minutes.** The message goes once it gets through.
+   **Result:** The row names the account you approved and says **Lodestar tries again within 15 minutes.**
+4. After 15 minutes, open **Settings → Sources** again.
+   **Result:** The message is gone once Lodestar gets through.
 
 On Windows, Lodestar sometimes can't read the account and names the program instead. That approval lasts until the program restarts.
 

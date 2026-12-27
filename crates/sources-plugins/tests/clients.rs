@@ -511,11 +511,11 @@ fn the_fuzz_export_seed_reaches_the_export_branch() {
     assert_eq!(f.strategy, STRATEGY_EXPORT);
 }
 
-/// A qBittorrent that logs in and lists two torrents, behind a loopback
-/// gate that refuses every export as not ready. It records the path of
-/// each request (and an export's hash).
-#[derive(Default)]
+/// A qBittorrent that logs in and lists two torrents, with every export
+/// refused before it's sent, as `refusal`. It records the path of each
+/// request (and an export's hash).
 struct ExportsNotReady {
+    refusal: HttpError,
     seen: Mutex<Vec<String>>,
 }
 
@@ -549,10 +549,7 @@ impl Fetch for ExportsNotReady {
             let json = ("Content-Type".into(), "application/json".into());
             ("list".to_owned(), ok(vec![json], &list))
         } else if let Some((_, hash)) = url.split_once("/api/v2/torrents/export?hash=") {
-            (
-                format!("export {hash}"),
-                Err(HttpError::NotReady("not ready".into())),
-            )
+            (format!("export {hash}"), Err(self.refusal.clone()))
         } else if url.ends_with("/api/v2/auth/logout") {
             ("logout".to_owned(), ok(Vec::new(), ""))
         } else {
@@ -570,8 +567,22 @@ impl Fetch for ExportsNotReady {
 /// torrent's export is still asked for.
 #[tokio::test(start_paused = true)]
 async fn an_export_refused_as_not_ready_is_not_a_try() {
+    a_refused_export_is_not_a_try(HttpError::NotReady("not ready".into())).await;
+}
+
+/// X-source-says-listener: the same for one refused at its listener.
+#[tokio::test(start_paused = true)]
+async fn an_export_refused_at_its_listener_is_not_a_try() {
+    let why = lodestar_integrations::net::ListenerRefusal::Untrusted;
+    a_refused_export_is_not_a_try(HttpError::Listener(why)).await;
+}
+
+async fn a_refused_export_is_not_a_try(refusal: HttpError) {
     let p = qbittorrent();
-    let fetch = Arc::new(ExportsNotReady::default());
+    let fetch = Arc::new(ExportsNotReady {
+        refusal,
+        seen: Mutex::default(),
+    });
     let mut ctx = FakeCtx::with_fetch(&*p, SourceId::new(7).unwrap(), fetch.clone());
     let running = ctx.start(p.clone());
     let polls = MAX_EXPORT_TRIES as usize + 2;

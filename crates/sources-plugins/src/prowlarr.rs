@@ -1799,6 +1799,11 @@ mod usenet_poll_tests {
         // A companion that isn't ready: refused before sending.
         let not_ready = Err(HttpError::NotReady("not ready".into()));
         assert_eq!(answer(not_ready), Err(Failure::NotSent));
+        // Nor to a listener that's refused.
+        let refused = Err(HttpError::Listener(
+            lodestar_integrations::net::ListenerRefusal::Untrusted,
+        ));
+        assert_eq!(answer(refused), Err(Failure::NotSent));
         let timeout = Err(HttpError::Transport("timeout".into()));
         assert_eq!(answer(timeout), Err(Failure::Other));
         // Blocked for half a day: every round is due and answered
