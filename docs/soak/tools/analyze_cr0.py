@@ -653,16 +653,17 @@ def ols_fit(fit, xy, from_hour, to_hour):
     return fit
 
 
-def measured_window_fit(points, ws_seconds, hours=24, hour_seconds=3600.0):
+def measured_window_fit(points, ws_seconds, hours=24, hour_seconds=3600.0, tail_hours=0):
     """Round 1's memory statistic (revised path to 100, §5.2 item 6 and §6.4): the `anon`
     slope over measured-window hours 12-24, `ws + 12 h` to `ws + 24 h`, not from the first
     baseline sample. `points` are (elapsed seconds, anon bytes or None) from one process;
     a missing `anon` anywhere in the fitted span refuses the fit, so `meets_bar` stays unset
-    (not judged, never a pass). A rehearsal's shorter window fits its second half."""
+    (not judged, never a pass). A rehearsal's shorter window fits its second half. With
+    `tail_hours`, a qualification run's (X-cr-balanced-rate), the fit goes on to the tail's end."""
     f = MEMORY_FIT
     # Real hours from ws, so the slope is per hour and the gap limit in seconds holds
     # for a rehearsal's shorter hour too.
-    lo, hi = hours / 2 * hour_seconds / 3600, hours * hour_seconds / 3600
+    lo, hi = hours / 2 * hour_seconds / 3600, (hours + tail_hours) * hour_seconds / 3600
     fit = {"series": "anon", "from_hour": lo, "to_hour": hi, "clock": "ws",
            "bar_upper_ci_mib_per_hour": f["bar_mib_per_hour"], "samples": 0,
            "slope_mib_per_hour": None, "standard_error": None, "ci95_mib_per_hour": None,
@@ -873,6 +874,13 @@ def memory_context(rows):
     out.update(commit_slope(window))
     pts = [(h, r["values"]["writer_stored_total"] / 1000, r[f["field"]] / 2**20)
            for h, r in window if number(r.get(f["field"])) and number(r["values"].get("writer_stored_total"))]
+    return stored_fit(out, pts)
+
+
+def stored_fit(out, pts):
+    """Memory against stored torrents over (hour, thousands stored, MiB) points, into `out`:
+    alone, and with the hours beside them."""
+    f = MEMORY_FIT
     out["samples"] = n = len(pts)
     if not pts:
         out["reason"] = "no_stored_torrent_data"

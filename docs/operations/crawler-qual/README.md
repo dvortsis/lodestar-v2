@@ -1,6 +1,6 @@
 # The crawler qualification run (G-cr-qual)
 
-**What it decides:** whether round 1's faster crawl settings become 1.0's defaults (`docs/owner-decisions.md` §2.123 item 1). One 24 h crawl on testerbox, through the VPN, from an empty library.
+**What it decides:** whether round 1's faster crawl settings become 1.0's defaults (`docs/owner-decisions.md` §2.123 item 1). One crawl of 36 hours on testerbox, through the VPN, from an empty library.
 
 **Who runs it:** testerbox's session, at testerbox's console, one step at a time, under a run entry from the runner. The owner does one step: the VPN login (step 4). Nothing here starts without the entry.
 
@@ -12,7 +12,9 @@
 | New searchable torrents, every hour | at least 70 a minute |
 | Discovery to searchable, in a backlog | half within 120 s |
 | Discovery to searchable, without a backlog | 95 % within 600 s |
-| Memory slope over hours 12 to 24 | upper 95 % bound at most 2.0 MiB/h |
+| Memory slope over hours 12 to 36 | upper 95 % bound at most 2.0 MiB/h |
+
+**The rate and the latency are judged on hours 0 to 24,** and only memory needs the 12 hours after them. Twelve hours of memory can't tell a slope of 1.55 from 2.0. The verdict also shows the slope over hours 12 to 24 and the growth for each 1,000 stored torrents, and judges neither (`docs/decisions/2026-12-27-X-cr-balanced-rate-36h.md`).
 
 **The files** are in `docs/soak/tools/cr_qual/`:
 - `qual.sh`: the dry run and the run;
@@ -37,7 +39,7 @@
 |---|---|
 | The day before, steps 1 to 3: checks, clone, image build, dry run | 1 to 2 h, then testerbox goes back to its other work |
 | Step 4: the owner's login | a few minutes. Step 5 starts within 30 minutes of it |
-| Step 5: leak test, 60 min of warm-up, 24 h, leak test, verdict | about 26 h |
+| Step 5: leak test, 60 min of warm-up, 36 h, leak test, verdict | about 38 h |
 | Step 6: the clean-up | 10 min |
 
 **Disk:** 60 GiB free on `/opt`'s disk at the start. The run stops below 10 GiB.
@@ -193,13 +195,13 @@ stat -c '%U %a %s' "$S/secrets/wg0.conf"                                        
 
 ## Step 5: the run
 
-Set the backstop again, for 30 hours, then start, within 30 minutes of the login:
+Set the backstop again, for 42 hours, then start, within 30 minutes of the login:
 
 ```sh
 . /opt/lodestar-qual-report/names && echo loaded                                  # loaded
 Q="$S/src/docs/soak/tools/cr_qual/qual.sh"
 test ! -e "$R/backstop-fired" && echo "not fired"                                  # not fired
-sh "$R/pause.sh" 30
+sh "$R/pause.sh" 42
 systemd-run --collect --unit=cr-qual -p TimeoutStopSec=600 -p ExecStopPost="-/bin/sh -c '$(command -v docker) stop -t 60 lodestar >/dev/null 2>&1'" -p StandardOutput=append:"$R/qual.log" \
   bash "$Q" "$S" "$R" "$ENTRY" "$PRESET" "$(cat "$R/image-id")" "$SHA" "$NOTICE"
 ```
@@ -212,7 +214,7 @@ cat "$R/qual.log"      # ok preflight, ok leak1, ok guard_held, ok lodestar_heal
 
 - **`ExecStopPost`** stops Lodestar even if the script itself is killed.
 - **Look in every few hours:** `systemctl is-active cr-qual` reads `active`. Change nothing, and don't read rates.
-- **To stop early:** `touch "$R/run/stop.request"`. The end still runs, and the result is NO VERDICT.
+- **To stop early:** `touch "$R/run/stop.request"`. The end still runs, and the result is NO VERDICT, also in the last 12 hours.
 - **When it ends,** `cat "$R/qual.log"`: `ok lodestar_stopped`, `ok guard_released`, `ok leak2`, then the verdict.
 
 - **Read the verdict's own words, not the exit code:** the first line of `verdict.md` and `next` in `verdict.json`. A PASS can still wait for the runner: `next` is then `runner_confirms`, for example when Lodestar had to be killed at the end.

@@ -11,6 +11,8 @@ The slice lands as one pull request in two parts, each reviewed on its own:
 - **The figures are the analyzer's.** The net rates, §2.115's latency split and the memory fit over hours 12 to 24 come from `analyze_cr.py`, unchanged. The limits are read from it, and a test pins them to the owner's numbers.
 - **The declaration entry is built in code.** The analyzer's declaration schema needs round 1's 8 vCPUs, comparator and registry digest. testerbox has none of these, so the tool builds the one arm entry and checks the image by its id.
 
+**Since 2026-12-27 a qualification run lasts 36 hours,** and its memory line is read over hours 12 to 36 (`2026-12-27-X-cr-balanced-rate-36h.md`). Everything else here stands.
+
 ## The order of judgement
 1. Lodestar itself failed: FAIL.
 2. The run is invalid: NO VERDICT. Its figures are shown as "not judged".
@@ -140,7 +142,7 @@ The runner asked for every field (2026-12-22), after its review found some that 
 | | `settings.intensity`, `config.unknown_switch_env` | Judged: the preset the collector took its own limits from, and no crawler variable it doesn't know |
 | | `effective_switches`, `switches`, `switch_sources`, `settings_api`, `config.config_file`, `config.env_preset`, `config.witness` with `configured`, `host_mounted` and `outside_data_dir` | Judged by the analyzer: the settings in effect |
 | | `config.switch_env` | Not used for a qualification: what the environment said. The switches in effect decide. For a release candidate (an entry `G-v1-crawl-<n>`) it's judged: nothing may set a switch from outside (X-vs-bitmagnet-testerbox) |
-| | `settings.mode`, `run_kind`, `rehearsal`, `baseline_hours`, `warmup_minutes`, `hour_seconds`, `spec_commit` | Judged by the analyzer: the kind of run and its window |
+| | `settings.mode`, `run_kind`, `rehearsal`, `baseline_hours`, `warmup_minutes`, `hour_seconds`, `spec_commit`, `tail_hours` | Judged by the analyzer: the kind of run, its window and the 12 h after it |
 | | `leg`, `treatment`, `sample_seconds`, `spec`, `storage_guardrails`, `start_free_bytes`, `warn_free_bytes`, `stop_free_bytes`, `check_seconds`, `stop_instance_at_end`, `memory_stop_basis` | Not used: how the collector was set up. Gaps between readings are judged themselves |
 | | `effective_switches_read_at_elapsed`, `settings.round1`, `settings_api.restart_pending` | Not used: the hourly readings check the settings again, and the limits follow from the preset |
 | | `logical_cpus` | Reported |

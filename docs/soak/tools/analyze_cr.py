@@ -495,6 +495,7 @@ def analyze_segment(root, winners=None, declaration=None):
     result = read_json(root / "result.json") if (root / "result.json").exists() else None
     rows = load_rows(root, kind)
     hours, hour_s, warm = window_params(kind, settings)
+    tail = tail_hours(settings)
     rehearsal = settings.get("rehearsal") is True
     report = {"schema": 1, "spec": SPEC, "kind": kind, "treatment": treatment, "rehearsal": rehearsal,
               "window_hours": hours, "hour_seconds": hour_s}
@@ -690,6 +691,12 @@ def analyze_segment(root, winners=None, declaration=None):
             if entry is not None:
                 switches = entry["switches"]  # checked equal to the effective ones above
             report.update(measure(kind, ok, bounds, t_open, span_ok, p_e, switches, checks, run, treatment, entry))
+            if entry is not None:  # the window above stays as it is, with a tail or without
+                if tail:
+                    report["memory_with_tail"] = analyze_cr0.measured_window_fit(
+                        [(r["e"], r["row"].get("private_bytes")) for r in ok if r["e"] >= bounds[0]["e"]],
+                        bounds[0]["e"], hours, hour_s, tail)
+                report["memory_growth"] = memory_growth(ok, bounds[0], hours, hour_s, tail)
         except KeyError as error:  # a series absent at one end of a delta
             checks.add("6.10", "series_present_at_both_ends", False, "missing", {"series": str(error).strip("'")})
     return finish(report, checks)
@@ -953,6 +960,30 @@ def memory_window(ok, t_s, hours, bounds):
     hour_s = (bounds[-1]["e"] - t_s["e"]) / hours if hours else HOUR
     points = [(r["e"], r["row"].get("private_bytes")) for r in ok if r["e"] >= t_s["e"]]
     return analyze_cr0.measured_window_fit(points, t_s["e"], hours, hour_s)
+
+
+def memory_growth(ok, t_s, hours, hour_s, tail):
+    """What memory did beside its line, never judged: the slope for each 1,000 stored torrents and
+    what's left with time alone, over the hours the line is judged on. Rows of another process are
+    refused, not fitted across."""
+    lo, hi = hours / 2 * hour_s / 3600, (hours + tail) * hour_s / 3600
+    span = [((r["e"] - t_s["e"]) / 3600, r) for r in ok]
+    span = [(h, r) for h, r in span if lo <= h <= hi]
+    out = {"from_hour": lo, "to_hour": hi, "available": False, "reason": None}
+    if len({(r["row"].get("process_identity"), r["values"].get("start_time_seconds")) for _, r in span}) > 1:
+        out["reason"] = "identity_change"
+        return out
+    return analyze_cr0.stored_fit(out, [
+        (h, get(r["snap"], "writer_stored_total") / 1000, r["row"]["private_bytes"] / 2**20) for h, r in span
+        if number(get(r["snap"], "writer_stored_total")) and number(r["row"].get("private_bytes"))])
+
+
+def tail_hours(settings):
+    """The hours a qualification run went on for after its window, 0 for every other run."""
+    tail = settings.get("tail_hours", 0)
+    if type(tail) is not int or tail < 0 or tail and settings.get("rehearsal") is not True and tail != collect.TAIL_HOURS:
+        raise ValueError("Invalid tail")
+    return tail
 
 
 def comparator_checks(checks, run, ok, bounds, complete):

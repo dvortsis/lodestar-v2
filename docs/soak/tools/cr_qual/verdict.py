@@ -13,6 +13,11 @@ evidence (the leak tests, the watch, the build and the exit) and the order of ju
   4. a line couldn't be measured            NO VERDICT
   5. otherwise                              PASS
 
+A qualification run goes on for 12 h after its 24 h window (X-cr-balanced-rate). The rate and
+the latency are judged on the 24 h alone; the memory slope on hours 12 to 36, because twelve
+hours can't tell 1.55 from 2.0. The slope over hours 12 to 24 is reported beside it. A run
+without the 12 h (an older one, or the candidate's) is judged on hours 12 to 24 as before.
+
 The release candidate's run (an entry called G-v1-crawl-<n>) is judged by the same rules and
 lines. It runs as shipped: no crawler setting may come from outside, and the preset and the
 switches it shows must be those of the qualification that passed, which qual.json names.
@@ -154,7 +159,7 @@ INVALID = {
     "watch_record_unusable": "the watch's record is missing or malformed",
     "evidence_unreadable": "the collector's evidence can't be read",
     "evidence_unforeseen": "the evidence has a shape this tool doesn't expect, so none of it was judged",
-    "window_incomplete": "the 24 hours didn't finish",
+    "window_incomplete": "the run didn't reach its full length",
     "rehearsal": "this was a rehearsal",
     "folder_not_fresh": "the data folder wasn't empty at the start",
     "end_record_unusable": "the record of how the run ended is missing or malformed",
@@ -164,6 +169,8 @@ INVALID = {
     "settings_from_outside": "a crawler setting was given from outside, so the candidate didn't run as shipped",
     "settings_not_confirmed": "the evidence doesn't show the settings under test were in effect",
     "store_not_shown_fresh": "the first count of torrents is missing, or too high for a new library",
+    "other_version": "its lookup slots or its question rate aren't what these tools know for its preset: judge it "
+                     "with the tools of its commit",
     "wrong_image": "another image ran",
     "wrong_commit": "another commit ran",
     "first_leak_test_not_passed": "the first leak test didn't pass",
@@ -181,7 +188,7 @@ FINDINGS = {
     "exit_is_the_uplink": "security: traffic left by the machine's own connection",
 }
 # The run wasn't of the candidate, so not even a crash counts against it.
-NOT_THE_CANDIDATE = {"run_record_unusable", "records_dont_match", "wrong_image", "wrong_commit", "rehearsal",
+NOT_THE_CANDIDATE = {"other_version", "run_record_unusable", "records_dont_match", "wrong_image", "wrong_commit", "rehearsal",
                      "segment_void", "settings_not_confirmed", "settings_from_outside"}
 # Each of these must be there and ok before anything counts for or against the candidate.
 SETTINGS_SHOWN = {"declared_preset", "declared_switches", "safe_restart_on"}
@@ -192,7 +199,7 @@ NOTES = {
     "first_reading_after_first_torrents": "torrents were stored before the first reading; the folder was "
                                           "checked empty before the start",
     "first_reading_late": "the first count of torrents came late; the folder was checked empty before the start",
-    "killed_after_the_window": "Lodestar finished the 24 hours but didn't stop in time and was killed",
+    "killed_after_the_window": "Lodestar finished the whole run but didn't stop in time and was killed",
     "ended_by_the_signal": "Lodestar ended on the stop signal without a clean exit",
     "network_counts_missing": "the collector couldn't read the network's byte counts, so a silent VPN shows only in the watch",
     "health_checks_failed": "Lodestar failed some of its health checks",
@@ -211,6 +218,7 @@ NEXT = {
     "fix_then_qualify": "a fix, then a fresh qualification; Aggressive isn't run",
     "owner_choice": "the owner chooses, with both presets' figures",
     "new_entry": "a new entry from the runner, and a new VPN login; nothing is retried by itself",
+    "own_tools": "judge this run again with the tools of its commit; if these are its tools, the runner looks into it",
     "new_run": "a new entry from the runner; nothing is retried by itself",
     "runner_diagnosis": "the runner diagnoses the cause; until then there's no verdict",
 }
@@ -219,7 +227,7 @@ LINES = {
     "worst_hour": "lowest hour, new searchable torrents a minute",
     "p50_backlog": "p50 discovery to searchable, in a backlog",
     "p95_clear": "p95 discovery to searchable, without a backlog",
-    "memory_slope": "memory slope over hours 12 to 24, upper bound, MiB an hour",
+    "memory_slope": "memory slope over hours 12 to {}, upper bound, MiB an hour",
 }
 SHORT = {"p50_backlog": "p50 line", "p95_clear": "p95 line"}
 
@@ -470,6 +478,22 @@ def settings_as_declared(run, preset):
             and not (run.get("config") or {}).get("unknown_switch_env"))
 
 
+def other_version(run, rows, preset, segment):
+    """Whether the run's own numbers are another version's: a slots gauge that isn't the preset's
+    here, or an interval that asked more than the preset does here. The gauge is read from every
+    row, so it shows for a run that was cut short too. Another preset in effect explains both, and
+    has its own check."""
+    if ((run.get("config") or {}).get("settings_api") or {}).get("intensity") not in (None, preset):
+        return False
+    on = ((run.get("config") or {}).get("effective_switches") or {}).get("preset_slots")
+    want = analyze_cr.PRESET_SLOTS[preset] if on is True else collect.BASE_SLOTS
+    seen = {analyze_cr.get(r["snap"], analyze_cr.LEDGER["cap"]) for r in rows if r["snap"]} - {None}
+    caps = ((segment or {}).get("bundle") or {}).get("caps") or {}
+    asked = caps.get("peak_queries_per_second")  # and not only an interval that couldn't be read
+    return (isinstance(on, bool) and bool(seen - {want})
+            or bool(caps.get("intervals_over_rate")) and number(asked) and asked > caps["queries_per_second_cap"])
+
+
 def as_shipped(run):
     """Whether nothing outside set the preset or a switch: every one is the program's default."""
     config = run.get("config") or {}
@@ -611,6 +635,21 @@ def memory_line(fit):
     return line("missed", ci[1], SLOPE_MAX, label="straddles" if ci[0] <= SLOPE_MAX else "clearly_over", **more)
 
 
+def memory_context(segment, zero_memory=False):
+    """What memory did beside its line, never judged: the slope over hours 12 to 24 when the line
+    is read from a longer one, and the growth for each 1,000 stored torrents."""
+    tail = "memory_with_tail" in segment
+    window = memory_line(None if zero_memory else segment.get("memory")) if tail else {}
+    grown = segment.get("memory_growth") or {}
+    use = grown.get("available") is True and not zero_memory
+    return {"hours_to": 24 + analyze_cr.collect.TAIL_HOURS if tail else 24,
+            "hours_12_to_24": {"slope": window.get("slope"), "lower_bound": window.get("lower_bound"), "upper_bound": window["value"]} if tail else None,
+            "mib_per_1000_stored": grown.get("mib_per_1000_stored") if use else None,
+            "mib_per_1000_stored_ci95": grown.get("mib_per_1000_stored_ci95") if use else None,
+            "stored_per_hour": grown.get("stored_per_hour") if use else None,
+            "slope_from_time_alone": grown.get("time_only_slope_mib_per_hour") if use else None}
+
+
 def judge_lines(segment, zero_memory=False):
     num = segment.get("numerator") or {}
     hours = [h.get("net_per_min") for h in num.get("hourly") or []]
@@ -619,7 +658,7 @@ def judge_lines(segment, zero_memory=False):
     out = {"mean": at_least((num.get("window") or {}).get("mean_net_per_min"), MEAN_MIN),
            "worst_hour": at_least(min(hours) if whole else None, HOUR_MIN),
            "p50_backlog": latency_line(regimes, "backlog"), "p95_clear": latency_line(regimes, "clear"),
-           "memory_slope": memory_line(None if zero_memory else segment.get("memory"))}
+           "memory_slope": memory_line(None if zero_memory else segment.get("memory_with_tail", segment.get("memory")))}
     out["worst_hour"]["hours_under"] = sum(h < HOUR_MIN for h in hours) if whole else None
     if out["p50_backlog"]["status"] == out["p95_clear"]["status"] == "not_exercised":
         for name in ("p50_backlog", "p95_clear"):  # nothing says how fast torrents became searchable
@@ -647,6 +686,8 @@ def next_step(verdict, preset, failed, invalid, lines, candidate=False):
         return "gates_met" if verdict == PASS else "new_candidate"
     if verdict == PASS:
         return f"promote_{preset}"
+    if verdict == NO_VERDICT and "other_version" in invalid:
+        return "own_tools"
     if verdict == NO_VERDICT:
         # A candidate's run keeps the VPN connection, so another needs no login.
         return "runner_diagnosis" if "cause_unclear" in invalid else "new_run" if candidate else "new_entry"
@@ -725,6 +766,8 @@ def judge(evidence, diagnosed=None):
         invalid.add("end_record_unusable")
     if evidence["received_nothing"]:
         invalid.add("vpn_silent")
+    if evidence["other_version"]:
+        invalid.add("other_version")
     candidate = qual is not None and qual["entry_id"].startswith(CANDIDATE)
     if candidate and not as_shipped(evidence["run"] or {}):
         invalid.add("settings_from_outside")
@@ -817,6 +860,7 @@ def judge(evidence, diagnosed=None):
         **{k: qual[k] if qual else None for k in ("entry_id", "commit", "image_id", "tools_commit", "notice_version")},
         "window_start_utc": timeline.get("window_start_utc"), "window_end_utc": timeline.get("window_end_utc"),
         "lines_judged": step >= 3, "lines": lines,
+        "memory_context": memory_context(segment, evidence["zero_memory"]) if lines else None,
         "hourly_net_per_min": [h.get("net_per_min") for h in segment["numerator"].get("hourly") or []] if lines else None,
         "lodestar_failure": {"what": failure, "cause": cause, "diagnosed": diagnosed if settled != cause else None}
         if failure else None,
@@ -887,7 +931,7 @@ def nothing():
     """The evidence of a run nothing can be read of."""
     return {**dict.fromkeys(("qual", "run", "result", "watch", "leak1", "leak2", "leak2_retest", "segment", "last_anon",
                              "host", "end", "vpn_container", "health", "settings_as_declared", "first_torrents", "network_counts")), "unforeseen": False,
-            "received_nothing": False, "outage_noted": False, "mismatched": False, "zero_memory": False, "exit": ["exit_not_checked"]}
+            "received_nothing": False, "outage_noted": False, "mismatched": False, "zero_memory": False, "other_version": False, "exit": ["exit_not_checked"]}
 
 
 def load(root):
@@ -921,6 +965,11 @@ def load(root):
     except Exception:  # noqa: BLE001: malformed evidence of any shape is unreadable, never a verdict
         out["segment"] = None
         return out
+    finally:  # a segment that can't be read leaves the slots, which can
+        try:
+            out["other_version"] = other_version(run, rows, qual["preset"], out["segment"])
+        except Exception:  # noqa: BLE001: unreadable, and `segment` says so already
+            pass
     timeline = out["segment"].get("timeline") or {}
     try:
         out["host"] = host_figures(read_text(root / "host.jsonl"), utc(timeline.get("window_start_utc")),
@@ -983,8 +1032,23 @@ def markdown(report):
             status = l["status"].replace("_", " ")
             if l.get("label"):
                 status += f" ({l['label'].replace('_', ' ')})"
-            out.append(f"| {LINES[name]} | {value} | {limit} | {status} |")
+            title = LINES[name].format(report["memory_context"]["hours_to"])
+            out.append(f"| {title} | {value} | {limit} | {status} |")
+        m = report["memory_context"]
+        out += ["", "Memory, reported and not judged:"]
+        if m["hours_12_to_24"]:
+            old = m["hours_12_to_24"]
+            out.append(f"- Over hours 12 to 24 alone: {plain(old['slope'])} MiB an hour, 95 % interval "
+                       f"{plain(old['lower_bound'])} to {plain(old['upper_bound'])}.")
+        low, high = m["mib_per_1000_stored_ci95"] or (None, None)
+        out += [f"- For each 1,000 torrents stored in hours 12 to {m['hours_to']}: {plain(m['mib_per_1000_stored'])} MiB, "
+                f"95 % interval {plain(low)} to {plain(high)}, at {plain(m['stored_per_hour'])} stored an hour.",
+                f"- With time alone, what's stored set aside: {plain(m['slope_from_time_alone'])} MiB an hour."]
     return "\n".join(out) + "\n"
+
+
+def plain(value):
+    return "—" if value is None else f"{value:.2f}"
 
 
 def main(argv=None):
