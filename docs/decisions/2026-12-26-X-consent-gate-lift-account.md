@@ -15,6 +15,9 @@ Prowlarr and Jackett can be turned on. They are the only Account source this bui
 - **Without a saved address the dialog can't be confirmed** (runner). It says so and leads to the source's settings, instead of taking a key and then refusing.
 - **After details were saved, no message says that nothing was changed,** in either language.
 - **An address changed together with turning it on is refused whole** when the saved key was for the address before: the old address and its key stay.
+- **The owner approved the Account dialog's corrected words on 2026-12-27.** The old ones promised more than Lodestar does: what Prowlarr's or Jackett's public indexers list is treated as public. The line about Account sources on the same screen is corrected with it ("results from private indexers stay on this server"), and both say the same in Chinese.
+  - Before: "Results found only through your account stay on this server: Lodestar never shares them through Torznab, Stremio, exports or public peer finding, because private trackers usually forbid it. If a public source reports the same torrent, it's treated as public."
+  - After: "Results from private indexers stay on this server: Lodestar never shares them through Torznab, Stremio, exports or public peer finding, because private trackers usually forbid it. Results from public indexers are treated as public, and so is a private one that a public source also reports."
 - **It runs from the next start,** as every source does.
 - **The release line's copy** of the notice has a first line of its own, naming v1.0.0 (approved with the rest), so its fingerprint there differs.
 

@@ -114,7 +114,7 @@ test.describe('keyboard: Sources account and purge', () => {
 		});
 		await expect(dialog).toBeVisible();
 		await expect(dialog).toContainText(
-			'Results found only through your account stay on this server'
+			'Results from private indexers stay on this server'
 		);
 		const key = dialog.getByLabel('API key');
 		await expect(key).toHaveAttribute('type', 'password');
