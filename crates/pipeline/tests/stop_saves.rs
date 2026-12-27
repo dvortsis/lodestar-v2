@@ -114,6 +114,50 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// Only the crawler that stopped by itself says Lodestar isn't healthy: no
+/// other source does, however it ends, nor one turned off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_crawler_that_stopped_by_itself_is_down() {
+    for (how, down) in [
+        (Fails::AtOnce, true),
+        (Fails::Panics, true),
+        (Fails::Never, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("t.db"), StoreConfig::default()).unwrap();
+        let plugins = vec![
+            failing("dht", how),
+            failing("prowlarr", Fails::AtOnce),
+            failing("arr_webhooks", Fails::Panics),
+        ];
+        let pipeline =
+            Pipeline::start_with(PipelineConfig::default(), store, plugins, Arc::new(NoFetch))
+                .await
+                .unwrap();
+        let find = |id: &str| {
+            let all = pipeline.sources();
+            all.into_iter().find(|s| s.plugin == id).unwrap()
+        };
+        until("the others end", || {
+            ["prowlarr", "arr_webhooks"]
+                .iter()
+                .all(|id| find(id).last_error.is_some() && !find(id).running)
+        })
+        .await;
+        until("the crawler is as expected", || find("dht").running != down).await;
+        assert_eq!(find("dht").is_down(), down);
+        assert!(!find("prowlarr").is_down() && !find("arr_webhooks").is_down());
+        // Turned off, it's stopped and not down.
+        if !down {
+            pipeline.monitor().stop_source(find("dht").id).await;
+            let dht = find("dht");
+            assert!(dht.enabled && dht.turned_off && !dht.running, "{dht:?}");
+            assert!(!dht.is_down());
+        }
+        pipeline.stop().await.unwrap();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_a_source_that_fails_at_the_stop_makes_it_unclean() {
     let dir = tempfile::tempdir().unwrap();

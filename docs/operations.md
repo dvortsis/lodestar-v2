@@ -526,7 +526,9 @@ If you can't run magneticod again, write the changes in on a copy with the `sqli
 
 **Check health.** `lodestar healthcheck` exits 0 when the local instance
 answers `/healthz`, and 1 with the reason otherwise:
-- `stopped: dht`: a source that should be running isn't.
+- `stopped: dht`: the crawler should be running and isn't. Turned off, it
+  doesn't count. Nor does any other source: when one can't reach its service,
+  or its key or address is wrong, **Settings → Sources** says so.
 - `store_writes_failing`: saving to the database has
   kept failing for a minute, most often because the disk is full. See below.
 
