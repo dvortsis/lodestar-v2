@@ -516,6 +516,8 @@ To create the admin password:
    - **Yes** shows what to do next. In a container, that's a VPN container such as gluetun: set it up first, as in [section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional). Outside a container, choose your VPN's connection, then select **Start crawling**. Lodestar restarts once, and crawls only through that connection.
    - **Not yet** leaves crawling off. Lodestar asks again each time you sign in.
 
+   The question holds Lodestar's own crawling only. A [companion](glossary.md#companion) you start by hand, such as qBittorrent, connects on its own.
+
    **Result:** Lodestar opens **Finish setting up**, a short wizard of optional steps.
 8. Go through the steps, or skip any of them. You can change them later in **Settings**. The exception is a value set in the Unraid template or the Compose file, such as **Intensity** on Unraid: change it there.
 

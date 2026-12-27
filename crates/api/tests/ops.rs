@@ -732,6 +732,35 @@ async fn the_first_crawl_waits_for_its_answer() {
     assert!(!f.ops.values.lock().unwrap().contains_key("interface"));
 }
 
+/// A client that goes away while its answer is written changes nothing for
+/// the next one: an answer with an interface is never a success while the
+/// crawl runs without it.
+#[tokio::test]
+async fn an_answer_whose_client_left_still_ends_before_the_next() {
+    for round in 0..60 {
+        let f = fixture();
+        let cookie = new_instance(&f).await;
+        let start = |body: &str| {
+            let mut r = req("POST", "/api/v1/crawler/start", Some(&cookie), Some(body));
+            r.extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([10, 9, 0, 1], 1))));
+            r
+        };
+        let left = tokio::spawn(f.app.clone().oneshot(start(r#"{"vpn":false}"#)));
+        for _ in 0..round {
+            tokio::task::yield_now().await;
+        }
+        left.abort();
+        let _ = left.await;
+        let (status, text) = send(&f, start(r#"{"vpn":true,"interface":"wg0"}"#)).await;
+        let crawls = *f.auth.watch_may_crawl().borrow();
+        assert!(
+            (status == 200 && !crawls) || (status == 409 && crawls),
+            "round {round}: {status}, crawls: {crawls}, {text}"
+        );
+    }
+}
+
 /// A chosen interface is saved before the answer, and the crawl waits for
 /// the start that applies it. So does one saved in Settings before.
 #[tokio::test]

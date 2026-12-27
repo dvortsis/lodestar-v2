@@ -568,26 +568,43 @@ pub(crate) async fn answer_crawl_start(
             "An interface goes with \"vpn\": true. Leave it out to crawl over any connection.",
         ));
     }
+    // In a task of its own, so a client that goes away can't leave an
+    // answer half given: it runs to its end and keeps its turn until then.
+    tokio::spawn(answer(s, hub, ops, body.vpn, chosen))
+        .await
+        .map_err(internal)?
+        .map(Json)
+}
+
+async fn answer(
+    s: ApiState,
+    hub: Hub,
+    ops: Arc<dyn OpsApi>,
+    vpn: bool,
+    chosen: Option<String>,
+) -> ApiResult<CrawlStart> {
     // One answer at a time: another's interface mustn't be saved between
     // this one's look at it and its release of the crawl.
     let _turn = s.auth.answering.lock().await;
     let running = ops.crawler_interface().map(|i| i.interface);
+    let mut mine = false;
     if s.auth.crawl_question_open() {
         // The interface first: an answer without it could crawl over the
         // usual route.
-        if let Some(name) = chosen {
-            save(&s, hub, "interface", Value::String(name)).await?;
+        if let Some(name) = &chosen {
+            save(&s, hub, "interface", Value::String(name.clone())).await?;
         }
         // One saved now, or in Settings before the answer, applies at the
         // next start: until then this process would crawl without it.
         let now = saved_interface(&s).await? == running;
         let auth = s.auth.clone();
-        tokio::task::spawn_blocking(move || auth.answer_first_crawl(body.vpn, now))
+        mine = tokio::task::spawn_blocking(move || auth.answer_first_crawl(vpn, now))
             .await
             .map_err(internal)?
             .map_err(|e| auth::auth_error(e, "vpn"))?;
         ops.sync_crawler().await;
-    } else if chosen.is_some() {
+    }
+    if !mine && chosen.is_some() {
         // Answered before. Never a success for an interface the crawl isn't
         // limited to, now or from the restart it waits for.
         let limited = if s.auth.crawl_waits_for_restart() {
@@ -599,12 +616,12 @@ pub(crate) async fn answer_crawl_start(
             return Err(ApiError::new(
                 StatusCode::CONFLICT,
                 "already_answered",
-                "This was answered before, so the interface wasn't changed. Choose it in \
-                 Settings, under Crawler, then restart Lodestar.",
+                "This was answered before, and the crawl isn't limited to that interface. Choose \
+                 it in Settings, under Crawler, then restart Lodestar.",
             ));
         }
     }
-    start_view(&s).await.map(Json)
+    start_view(&s).await
 }
 
 /// The registry's `crawler.interface`; `None` for any route.

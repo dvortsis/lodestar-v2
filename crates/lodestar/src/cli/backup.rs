@@ -151,6 +151,17 @@ pub fn backup(
 
     let mut files = Vec::new();
     let [db_name, config_name, seal_name, auth_name] = BACKUP_FILES;
+    // `auth.json` first: an answer to the first crawl's question that lands
+    // while this runs saves its interface in the store before itself in
+    // `auth.json`. So the copies can hold the interface without the answer,
+    // and a restore asks again, but never the answer without the interface.
+    let auth_bytes = Some(data.join(auth_name))
+        .filter(|p| p.is_file())
+        .map(|p| {
+            copy_new_private(&p, &dir.join(auth_name))
+                .map_err(failed(format!("copying {}", p.display())))
+        })
+        .transpose()?;
     let copy = dir.join(db_name);
     vacuum_into(&conn, &copy)?;
     drop(conn);
@@ -180,7 +191,6 @@ pub fn backup(
     let extra = [
         (config_name, config_file.map(Path::to_path_buf)),
         (seal_name, Some(data.join(seal_name))),
-        (auth_name, Some(data.join(auth_name))),
     ];
     for (name, source) in extra {
         let Some(source) = source.filter(|p| p.is_file()) else {
@@ -190,6 +200,7 @@ pub fn backup(
             .map_err(failed(format!("copying {}", source.display())))?;
         files.push((name.to_string(), n));
     }
+    files.extend(auth_bytes.map(|n| (auth_name.to_string(), n)));
     write_readme(&dir, &files, now)?;
     sync_dir(&dir);
     held.finish(&partial, &name).map_err(|e| {

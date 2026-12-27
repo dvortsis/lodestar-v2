@@ -190,7 +190,7 @@
 	"wizard_vpn_none": "未找到 VPN 连接。请先连接 VPN，然后重新查找。",
 	"wizard_vpn_others": "显示其他连接",
 	"wizard_vpn_restart_title": "重启一次后开始爬取",
-	"wizard_vpn_restart": "你的选择已保存：Lodestar 只通过你的 VPN 爬取。重启后生效，在此之前不会爬取。",
+	"wizard_vpn_restart": "设置中已指定 VPN 接口，因此 Lodestar 只通过它爬取。重启后生效，在此之前不会爬取。",
 	"wizard_vpn_restart_by_hand": "Lodestar 无法在这里自行重启，请你手动重启：",
 	"wizard_vpn_restart_now": "立即重启",
 	"wizard_vpn_go_on": "暂不爬取，继续",

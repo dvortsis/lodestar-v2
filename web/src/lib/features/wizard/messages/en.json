@@ -190,7 +190,7 @@
 	"wizard_vpn_none": "No VPN connection found. Connect your VPN, then look again.",
 	"wizard_vpn_others": "Show other connections",
 	"wizard_vpn_restart_title": "One restart before crawling starts",
-	"wizard_vpn_restart": "Your choice is saved: Lodestar crawls only through your VPN. It applies when Lodestar restarts, and nothing crawls until then.",
+	"wizard_vpn_restart": "A VPN interface is set in Settings, so Lodestar crawls only through it. This applies when Lodestar restarts, and nothing crawls until then.",
 	"wizard_vpn_restart_by_hand": "Lodestar can't restart itself here, so restart it yourself:",
 	"wizard_vpn_restart_now": "Restart now",
 	"wizard_vpn_go_on": "Continue without crawling",

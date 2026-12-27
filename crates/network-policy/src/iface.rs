@@ -526,8 +526,10 @@ pub struct Found {
     pub tunnel: bool,
 }
 
-/// The interfaces that are up with a usable address, loopback left out, by
-/// name. Empty where the system won't say, or where the crawl can't be
+/// The interfaces the crawl could be limited to now, loopback left out, by
+/// name: [`Interface::parse`] takes the name, so no address label such as
+/// `eth0:1`, and [`check`] doesn't call it missing, down or without an
+/// address. Empty where the system won't say, or where the crawl can't be
 /// limited to one ([`check`]).
 pub fn list() -> Vec<Found> {
     list_os()
@@ -544,15 +546,13 @@ fn list_os() -> Vec<Found> {
     }
     by_name
         .into_iter()
-        .filter(|(_, mine)| {
-            // Linux reports a tunnel's state as unknown.
-            !mine
-                .iter()
-                .all(|i| i.oper_status == if_addrs::IfOperStatus::Down)
-        })
         .filter_map(|(name, mine)| {
+            let iface = Interface::parse(&name).ok()?;
+            if let Err(Down::Missing | Down::Down | Down::NoAddress) = check(&iface) {
+                return None;
+            }
             let addr = *usable_addrs(&mine).first()?;
-            let tunnel = mine.iter().any(|i| i.is_p2p) || named_like_a_tunnel(&name);
+            let tunnel = looks_like_a_vpn(&name, mine.iter().any(|i| i.is_p2p));
             Some(Found { name, addr, tunnel })
         })
         .collect()
@@ -561,6 +561,15 @@ fn list_os() -> Vec<Found> {
 #[cfg(not(any(target_os = "linux", windows)))]
 fn list_os() -> Vec<Found> {
     Vec::new()
+}
+
+/// Whether it's likely a VPN's. A `ppp` device is as often the home's own
+/// broadband, dialled from this computer, so it isn't one. Nor is Windows'
+/// point-to-point kind by itself: that has dial-up in it, and Teredo.
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+fn looks_like_a_vpn(name: &str, point_to_point: bool) -> bool {
+    let dialled = cfg!(windows) || name.starts_with("ppp");
+    named_like_a_tunnel(name) || (point_to_point && !dialled)
 }
 
 /// VPN programs that make something other than a point-to-point device: a
@@ -990,6 +999,16 @@ mod tests {
     }
 
     #[test]
+    fn dialled_broadband_isnt_offered_as_a_vpn() {
+        for home in ["ppp0", "ppp1"] {
+            assert!(!looks_like_a_vpn(home, true), "{home}");
+        }
+        assert!(looks_like_a_vpn("wg0", true) && looks_like_a_vpn("wg0", false));
+        assert_eq!(looks_like_a_vpn("mullvad", true), !cfg!(windows));
+        assert!(!looks_like_a_vpn("eth0", false));
+    }
+
+    #[test]
     fn the_list_leaves_out_loopback_and_names_each_once() {
         let found = list();
         assert!(
@@ -997,6 +1016,13 @@ mod tests {
                 .iter()
                 .all(|i| !i.addr.is_loopback() && !i.name.is_empty())
         );
+        for i in &found {
+            let usable = check(&Interface::parse(&i.name).unwrap());
+            assert!(
+                !matches!(usable, Err(Down::Missing | Down::Down | Down::NoAddress)),
+                "{i:?}"
+            );
+        }
         let mut names: Vec<_> = found.iter().map(|i| &i.name).collect();
         names.dedup();
         assert_eq!(names.len(), found.len());
