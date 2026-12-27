@@ -1,6 +1,10 @@
 # What red checks taught us
 The runner's running list: one line per cause, newest first, with the rule that prevents a repeat. A cause that comes back a second time gets a fix in the tests or the workflow, not another re-run.
 
+## 2026-12-27T02:00Z to 2026-12-27T03:40Z
+- **A file that wasn't formatted got pushed, because the session's own filter hid the warning.** The approved sentence was shorter, so the formatter wanted one line instead of three; the session searched the check's output for errors only. Rule: judge a check by its exit code, and read its output unfiltered when the code isn't 0.
+- **A new first page met three browser tests that build a server of their own** (`web/e2e/session.fixture.test.ts`). The shared fixture had been given the answer to the new question; these three hadn't, so they landed on the question. Rule: a change that puts a page in front of others searches the tests for every place that answers for the server itself, not only the shared fixture.
+
 ## 2026-12-26T18:40Z to 2026-12-27T02:00Z
 - **One of about 4,800 crash-simulation cases failed in the first weekly long run** (switching workers off). The test took the store as final once nothing had changed for 200 ms; a disk that stalls between two of the writer's steps breaks that. The same case then passed 656 times in a row, and only stalling single writes on purpose brought the failure back (29 of 300; none of 252 with the repair). No switched-off worker got anything in any of them. Repair and record: X-gates-keep-cause. Rules: "nothing changed for a while" isn't "finished": wait for a mark that the writer sets last. A check that hides its output keeps it encrypted, so a rare failure can be explained the first time.
 
