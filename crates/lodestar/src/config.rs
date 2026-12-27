@@ -262,7 +262,7 @@ pub struct Dht {
     /// UI.
     pub soft_timeout: bool,
     /// CR-1c: the DHT runs up to the intensity preset's count of peer
-    /// lookups at once (32, 80 or 256 for Low, Balanced, Aggressive) instead
+    /// lookups at once (32, 128 or 256 for Low, Balanced, Aggressive) instead
     /// of 32, for the intensity it starts with. Off by default
     /// (docs/decisions/2026-11-21-CR-1c.md); not in the Settings UI.
     pub preset_slots: bool,
