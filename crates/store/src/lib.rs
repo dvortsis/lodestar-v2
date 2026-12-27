@@ -51,6 +51,7 @@ mod schema;
 mod schema_check;
 mod settings;
 mod settings_class;
+pub mod size_drops;
 pub mod snapshots;
 mod sources;
 pub mod space;
@@ -781,7 +782,7 @@ pub struct WriteBatch<'a> {
     /// its name is purged. Only the writer's own judgement of a file list
     /// this node verified gives one; a hold written without one keeps the
     /// signature its row already has, and takes none from what's stored.
-    pub hold_sigs: &'a [([u8; 20], u64)],
+    pub hold_sigs: &'a [([u8; 20], hold_sig::Payload)],
 }
 
 /// A stored torrent seen again: its swarm hash, the sources (a bitset)
@@ -2463,7 +2464,7 @@ fn is_held(tx: &Connection, hashes: impl Iterator<Item = InfoHash>) -> Result<bo
 pub(crate) fn write_holds(
     tx: &rusqlite::Transaction<'_>,
     filtered: &[Filtered<'_>],
-    sigs: &[([u8; 20], u64)],
+    sigs: &[([u8; 20], hold_sig::Payload)],
 ) -> Result<Vec<i64>> {
     filter::write_with_sigs(tx, filtered, sigs)?;
     let mut ids = Vec::new();

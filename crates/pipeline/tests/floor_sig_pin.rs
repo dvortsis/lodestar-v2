@@ -169,7 +169,7 @@ proptest! {
         let layout = lodestar_classify::payload::Layout::new(piece_len, pure_v2);
         let infos = lodestar_classify::file_infos(&files, lodestar_metainfo::TextEncoding::UTF8, layout);
         prop_assert_eq!(
-            lodestar_store::hold_sig::of_files(&files, layout),
+            lodestar_store::hold_sig::of_files(&files, layout).map(|p| p.sig),
             filter_key(&infos)
         );
     }

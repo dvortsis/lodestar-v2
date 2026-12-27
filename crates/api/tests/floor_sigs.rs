@@ -305,7 +305,7 @@ async fn a_confirmed_holds_renamed_repost_is_refused() {
                 expires_at: now() + 86_400,
                 adult_hold: false,
             }],
-            hold_sigs: &[(held, sig.sig)],
+            hold_sigs: &[(held, sig.sig.into())],
             ..WriteBatch::default()
         })
         .unwrap();
@@ -315,6 +315,44 @@ async fn a_confirmed_holds_renamed_repost_is_refused() {
     apply(&f, &c, json!({ "op": "confirm", "hash": hex(&held) })).await;
     assert_eq!(repost_rule(&f.api.engine, 0x62).as_deref(), Some("CS-8a"));
     assert_eq!(repost_rule(&reloaded(&f), 0x63).as_deref(), Some("CS-8a"));
+
+    // Taken back: intake stops refusing it, with no restart.
+    assert!(f.api.held.contains(&held));
+    apply(
+        &f,
+        &c,
+        json!({ "op": "remove_cs1", "hashes": [hex(&held)] }),
+    )
+    .await;
+    assert!(!f.api.held.contains(&held));
+}
+
+/// The engine keeps what the store does: an entry a file lists too.
+#[tokio::test]
+async fn a_file_that_lists_it_too_keeps_a_torrent_refused() {
+    let f = fixture();
+    let c = logged_in(&f).await;
+    let own = store_one(&f, "Synthetic.Listed");
+    apply(
+        &f,
+        &c,
+        json!({ "op": "report_abuse", "hashes": [hex(&own)] }),
+    )
+    .await;
+    f.api
+        .store
+        .lock()
+        .unwrap()
+        .sync_floor_file("/config/blocked.txt", &[own], now())
+        .unwrap();
+    let undo = json!({ "op": "remove_cs1", "hashes": [hex(&own)] });
+    let done = apply(&f, &c, undo).await;
+    assert_eq!(done["removed"], json!(1));
+    for engine in [&f.api.engine, &reloaded(&f)] {
+        let d = engine.current().blocked_hash(&[own]).expect("refused");
+        assert_eq!(d.rule.id(), "CS-1b");
+        assert_eq!(repost_rule(engine, 0x73), None);
+    }
 }
 
 #[tokio::test]
@@ -352,4 +390,135 @@ async fn a_payload_two_entries_give_stays_refused_until_both_are_removed() {
     )
     .await;
     assert_eq!(repost_rule(&f.api.engine, 0x71), None);
+}
+
+fn get(uri: &str, cookie: &str) -> Request<Body> {
+    Request::get(uri)
+        .header(header::COOKIE, cookie)
+        .body(Body::empty())
+        .unwrap()
+}
+
+/// Drops `hash` as ingest does, by today's decision on these files.
+fn drop_repost(f: &Fixture, hash: [u8; 20]) {
+    let files = files("dropped-");
+    let d = f
+        .api
+        .engine
+        .current()
+        .judge(
+            &Item {
+                hashes: &[hash],
+                name: "Synthetic.Renamed.Copy",
+                files: &files,
+                content_type: ContentType::Other,
+            },
+            None,
+            now(),
+        )
+        .decision
+        .expect("refused");
+    assert_eq!(d.rule.id(), "CS-8a");
+    f.api
+        .store
+        .lock()
+        .unwrap()
+        .write(&WriteBatch {
+            filtered: &[Filtered {
+                hashes: &[hash],
+                rule: &d.rule.id(),
+                action: d.action.code(),
+                held: Some(Held::Tombstone),
+                sealed: None,
+                evidence: &d.evidence_codes(),
+                at: now(),
+                expires_at: now() + 86_400,
+                adult_hold: false,
+            }],
+            ..WriteBatch::default()
+        })
+        .unwrap();
+    f.api.held.insert(hash);
+}
+
+/// From the warning to taking it back: the preview says what the sizes
+/// block, the list shows it, the undo needs the password, and what only
+/// the sizes dropped can be fetched again.
+#[tokio::test]
+async fn a_confirmation_can_be_taken_back_with_what_its_sizes_dropped() {
+    let f = fixture();
+    let c = logged_in(&f).await;
+    let own = store_one(&f, "Synthetic.Marked");
+    let report = json!({ "op": "report_abuse", "hashes": [hex(&own)] });
+    let (_, _, a) = call(
+        &f.app,
+        post(
+            "/api/v1/filters/preview",
+            Some(&c),
+            json!({ "change": report }),
+        ),
+    )
+    .await;
+    let total: u64 = SIZES.iter().sum();
+    assert_eq!(a["blocks_sizes"], json!({ "bytes": total, "files": 2 }));
+    assert_eq!(a["confirm"], json!(false), "it only blocks more");
+    // Without an index nobody can say how many are stored.
+    let uri = format!("/api/v1/filters/same-sizes?hash={}", hex(&own));
+    let (status, _, body) = call(&f.app, get(&uri, &c)).await;
+    assert_eq!((status, body), (StatusCode::OK, json!({ "stored": null })));
+    // One nobody holds blocks only itself.
+    let lone = json!({ "op": "report_abuse", "hashes": [hex(&[0x44; 20])] });
+    let (_, _, a) = call(
+        &f.app,
+        post(
+            "/api/v1/filters/preview",
+            Some(&c),
+            json!({ "change": lone }),
+        ),
+    )
+    .await;
+    assert!(a.get("blocks_sizes").is_none(), "{a}");
+
+    apply(&f, &c, report).await;
+    let copy = [0x71; 20];
+    drop_repost(&f, copy);
+    let (status, _, body) = call(&f.app, get("/api/v1/filters/confirmed", &c)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let entry = &body["entries"][0];
+    assert_eq!(entry["hashes"], json!([hex(&own)]));
+    assert_eq!(entry["reported"], json!(true));
+    assert_eq!(
+        entry["by_sizes"],
+        json!([{ "bytes": total, "dropped": 1, "files": 2, "shared": false }])
+    );
+    assert!(!body.to_string().contains("Synthetic"), "no name is kept");
+
+    let undo = json!({ "op": "remove_cs1", "hashes": [hex(&own)] });
+    let (status, _, _) = call(
+        &f.app,
+        post("/api/v1/filters/apply", Some(&c), json!({ "change": undo })),
+    )
+    .await;
+    assert!(!status.is_success(), "it needs the password");
+    assert!(f.api.held.contains(&copy));
+    let done = apply(&f, &c, undo).await;
+    assert_eq!(
+        (&done["removed"], &done["released"]),
+        (&json!(1), &json!(1))
+    );
+    assert!(!f.api.held.contains(&copy), "it can be fetched again");
+    assert_eq!(repost_rule(&f.api.engine, 0x72), None);
+    let (_, _, body) = call(&f.app, get("/api/v1/filters/confirmed", &c)).await;
+    assert_eq!(body["entries"], json!([]));
+}
+
+#[tokio::test]
+async fn the_list_of_confirmed_torrents_needs_a_session() {
+    let f = fixture();
+    let _ = logged_in(&f).await;
+    for uri in ["confirmed", "same-sizes?hash=00"] {
+        let uri = format!("/api/v1/filters/{uri}");
+        let (status, _, _) = call(&f.app, get(&uri, "")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+    }
 }

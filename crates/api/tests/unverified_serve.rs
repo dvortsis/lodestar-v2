@@ -254,6 +254,10 @@ async fn read_all(f: &Fixture, c: &Callers, word: &str, hash: &str) -> Vec<(Stri
                     out.push((path.clone(), f.get(&uri, headers).await));
                 }
             }
+            if path == "/filters/same-sizes" {
+                let uri = format!("/api/v1{p}?hash={hash}");
+                out.push((path.clone(), f.get(&uri, &as_you).await));
+            }
             // As it's asked with nothing else.
             out.push((path.clone(), f.get(&format!("/api/v1{p}"), &as_you).await));
         }

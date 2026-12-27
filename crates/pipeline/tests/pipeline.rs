@@ -925,6 +925,17 @@ async fn filtered_torrents_are_held_and_never_fetched_again() {
     let mut rules: Vec<&str> = hits.iter().map(|h| h.rule.as_str()).collect();
     rules.sort();
     assert_eq!(rules, ["CS-2a", "CS-8a"]);
+    // The drop records which payload signature it stands for.
+    let cause: i64 = store
+        .connection()
+        .query_row(
+            "SELECT d.sig FROM cs_sig_drops d JOIN tombstones t ON t.hash = d.hash
+             WHERE t.rule = 'CS-8a'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(cause as u64, sig.sig);
 
     // After a restart, both are refused at intake: no fetch loop.
     let (feed, feed_tx) = scripted("feed");
