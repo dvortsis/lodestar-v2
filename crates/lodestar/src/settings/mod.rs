@@ -1806,7 +1806,8 @@ impl Registry {
 
     /// Keeps the listeners approved for integrations' ports in `approved`,
     /// the approvals every guarded client's peer check reads: the kept
-    /// ones are read back here, for the ports the saved integrations name,
+    /// ones are read back here, for the ports the saved integrations and
+    /// the indexer manager source name,
     /// and an approval for a port none of them names is taken back each
     /// time they change. Called once the companion manager's guided path
     /// has read back its own approvals into `approved`, so a port it holds
@@ -1818,18 +1819,40 @@ impl Registry {
         }
         let l = Arc::new(listeners::Listeners::new(approved, self.store.clone()));
         let mut rx = self.subscribe::<integrations::Integrations>();
-        let saved = listeners::saved_ports(&rx.borrow_and_update());
-        l.restore(&saved);
+        let saved = l.ports(&rx.borrow_and_update());
+        if let Some(saved) = saved {
+            l.restore(&saved);
+        }
         if self.listeners.set(l.clone()).is_err() {
             return;
         }
         tokio::spawn(async move {
             while rx.changed().await.is_ok() {
-                let saved = listeners::saved_ports(&rx.borrow_and_update());
+                let s = rx.borrow_and_update().clone();
                 let l = l.clone();
-                let _ = tokio::task::spawn_blocking(move || l.sweep(&saved)).await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Some(saved) = l.ports(&s) {
+                        l.sweep(&saved);
+                    }
+                })
+                .await;
             }
         });
+    }
+
+    /// A source's settings were saved, or it was purged: an approval for a
+    /// port nothing saved names any more is taken back, as when the
+    /// integrations change. Blocking.
+    pub fn source_saved(&self) {
+        if let Some(l) = self.listeners.get() {
+            let s = self
+                .subscribe::<integrations::Integrations>()
+                .borrow()
+                .clone();
+            if let Some(saved) = l.ports(&s) {
+                l.sweep(&saved);
+            }
+        }
     }
 
     /// The companion manager's guided path approved `next` for `port`, or

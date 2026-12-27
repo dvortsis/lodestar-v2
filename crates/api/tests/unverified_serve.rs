@@ -87,6 +87,7 @@ const NOT_READS: &[&str] = &[
     "/settings/test",
     "/setup",
     "/setup/token",
+    "/sources/{id}/listener",
     "/sources/{id}/purge",
     "/system/address/keep",
     "/system/address/revert",

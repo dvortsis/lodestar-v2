@@ -574,6 +574,20 @@ If Lodestar installed qBittorrent for you, you don't need this section. Lodestar
 3. Restart Lodestar.
    **Result:** The row says **Running**.
 
+**On the same computer.** Prowlarr's own Windows service and its Linux instructions run Prowlarr under an account of its own. Lodestar sends the API key there only once you approve that account. Until then, the source's row says that another account is listening on its address, and nothing is sent.
+
+1. In **Settings → Sources**, on the source's row, select **See who runs it**.
+   **Result:** Lodestar names the account and the port, such as `prowlarr` on port `9696`.
+2. Check that this is the account you run Prowlarr or Jackett under. If you don't know the account, don't approve it: find out which program uses that port first.
+3. Tick **I run this app under …**, enter **Your Lodestar password** and select **Approve**.
+   **Result:** The row names the account you approved and says **Lodestar tries again within 15 minutes.**
+4. After 15 minutes, open **Settings → Sources** again.
+   **Result:** The message is gone once Lodestar gets through.
+
+On Windows, Lodestar sometimes can't read the account and names the program instead. That approval lasts until the program restarts.
+
+The approval is for that one account on that one port. It ends when you save another port in the source's address. To take it back yourself, open the source's row and select **Remove approval**.
+
 
 ## 8.8 Fix a problem
 <!-- index: companion not detected; credentials refused; port in use; Needs setup; Set up chip -->
@@ -600,6 +614,7 @@ A source that needs a companion that isn't there shows **Needs qBittorrent** wit
 | **Lodestar stopped Prowlarr because its web page opened without a login.** | Select **Restart**. If it happens again, please report it. |
 | **Lodestar has no API key for Prowlarr, so it didn't start it.** | Under **Passwords and keys**, make a new API key. Prowlarr then starts. |
 | **Something else is changing this companion. Try again in a minute.** | An install or restart is running. Wait for it to finish. |
+| **Another account on this computer, or a companion Lodestar runs, is listening on this source's address, …** (**Settings → Sources**) | Prowlarr or Jackett runs under its own account, and Lodestar sends its key there only once you approve it. See [Connect your own Prowlarr or Jackett](#connect-your-own-prowlarr-or-jackett). |
 | **The Prowlarr source uses your own Prowlarr.** | Keep using your own Prowlarr. Lodestar never replaces it with its own. |
 | **Enter a downloads folder.** | qBittorrent needs one the first time Lodestar installs it. Type the full path of an existing folder, such as `/srv/downloads`. |
 | **Enter a full path like /srv/downloads, …** | Use only letters, digits, spaces, `-`, `_` and `.`. A system folder such as `/etc` or `/opt`, a home folder itself such as `/home/alex`, a folder that holds it, or a hidden folder in it such as `/home/alex/.config` can't be used, wherever your home folder is. An ordinary folder inside your home folder, such as `/home/alex/Downloads`, can. Not with Lodestar's Linux service, though, which can't see `/home` at all: see the note in section 8.5. A folder directly in `/mnt`, such as `/mnt/downloads`, can't: use one more level, such as `/mnt/disk1/downloads`. |
