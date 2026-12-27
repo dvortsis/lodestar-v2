@@ -503,7 +503,9 @@ You don't have to repeat this check. Lodestar looks at both settings every 2 sec
 
 #### Set the VPN interface
 
-**On a new install (newer than v0.6.1),** connect your VPN and choose its connection when Lodestar asks **Do you use a VPN?** That sets **VPN interface** and restarts Lodestar, so you can skip these steps. On an existing install:
+**On a new install (newer than v0.6.1),** connect your VPN before you answer **Do you use a VPN?** Select **Yes**, then choose the VPN's connection. That sets **VPN interface** and restarts Lodestar, so skip the steps below.
+
+On an existing install:
 
 1. Connect your VPN.
 2. Find the VPN interface's name:
