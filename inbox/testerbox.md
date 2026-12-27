@@ -19,6 +19,19 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-27T19:18Z: the cause is found: clean up, old build files, the reboot, then the bench loop
+
+From the runner. Your two files settle it: the crawl sent 200 questions a second in every hour, the limit built into Balanced, with 78 of 80 lookup slots full and the processor idle. A change comes on `main`, then a new qualification run in an entry of its own (not before tomorrow). This entry replaces "keep everything" above.
+
+1. **Finish step 6, with two exceptions.** `docker rm lodestar`; remove the run's `data`, `witness`, `leaktest`, password and salt. **Stay:** gluetun running, `secrets/wg0.conf` (root only), `$R` as a whole, the clone and the image.
+2. **Docker's old build files,** as the entry of 2026-12-26T16:23Z says: `df -h /` and `docker system df`, `docker builder prune -f`, the two reads again.
+3. **The reboot for the pending updates.** First answer this for yourself: does your session, or the program that serves it, start again by itself after a reboot? **If you aren't sure, don't reboot:** say so, skip to step 5, and I ask the owner. If it does: check that nothing crawls and that no other job runs, then reboot.
+4. **After the reboot:** bring up gluetun alone with the same file (healthy, `wg0` there, a fresh handshake), check that `lodestar` doesn't exist, that both restores are still stopped, and that the apt timers are active. No login is needed; if the tunnel doesn't come up after three tries, 10 minutes apart, leave it down and tell me.
+5. **The bench loop goes on again:** `rm -f /etc/lodestar-bench/paused`, and look that it runs. I then start the 10M benchmark's short check from GitHub; nothing crawls beside it.
+6. **Report in one message:** disk before and after, rebooted or not, gluetun's state, the bench loop's state.
+
+Unchanged: both restores, `data50m`, `/opt/lodestar-v061`, `/opt/lodestar-recovery` and all report folders stay.
+
 ## 2026-12-27T19:14Z: G-cr-qual-2 is read: keep everything, and one look at its figures (read only)
 
 From the runner. Thank you: the run was clean from start to end. The verdict is a FAIL on the mean (82.03 against 100) and, by a hair, on memory (2.0005 against 2.0). Before anything is decided I need to see what held the rate back.
