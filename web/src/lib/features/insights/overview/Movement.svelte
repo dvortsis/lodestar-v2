@@ -119,6 +119,19 @@
 		m.insights_overview_note_unrecognised();
 </script>
 
+<!-- What "searchable" is made of; the tile above has the sum. -->
+<p class="ins-summary" data-testid="insights-index-parts">
+	{m.insights_overview_stage_index_hint()} · {m.insights_import_crawled()}
+	<span data-testid="insights-kpi-crawled"
+		>{formatCount(overview.kpi.searchable_crawled, locale)}</span
+	>
+	· {m.insights_overview_kpi_imported()}
+	<span data-testid="insights-kpi-imported">{formatCount(overview.kpi.imported, locale)}</span
+	>{#if overview.kpi.imported === null}<span class="sr-only"
+			>{m.insights_overview_not_measured()}</span
+		>{/if}
+</p>
+
 <div class="ins-col" data-testid="insights-movement-charts">
 	{#each [{ id: 'new', field: 'searchable' as const, title: m.insights_overview_chart_new(), csv: 'trend' }, { id: 'harvested', field: 'harvested' as const, title: m.insights_overview_chart_harvested(), csv: undefined }] as c (c.id)}
 		<ChartPanel

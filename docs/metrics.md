@@ -74,12 +74,12 @@ together. `timeZone` in the examples is `UTC`; the date is
 | Formatter | Options | en | zh |
 |---|---|---|---|
 | `formatCount` | `Intl.NumberFormat(locale, { maximumFractionDigits: 0 })`. Exact integers with grouping. | `0`, `1,284`, `84,210` | `0`, `1,284`, `84,210` |
-| `formatCompact` | `Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1, useGrouping: Math.abs(n) < 10_000 })`. Only where this file says so (KPIs, stage strip, status pill, headline stats, axis ticks); tables and tooltips use `formatCount`. zh compacts only from 万 (10⁴), and groups what's below it. | `950`, `1.2K`, `84.2K`, `2.4M`, `12.4M` | `950`, `1,200`, `8.4万`, `240万`, `1240万` |
+| `formatCompact` | `Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1, useGrouping: Math.abs(n) < 10_000 })`. Only where this file says so (KPIs, the Insights status row, status pill, headline stats, axis ticks); tables and tooltips use `formatCount`. zh compacts only from 万 (10⁴), and groups what's below it. | `950`, `1.2K`, `84.2K`, `2.4M`, `12.4M` | `950`, `1,200`, `8.4万`, `240万`, `1240万` |
 | `formatBytes` | **IEC, base 1024**: B, KiB, MiB, GiB, TiB, PiB. Unit = the largest whose value is ≥ 1. Digits `d` = 0 for B; otherwise 2 if the value is < 10, 1 if < 100, else 0. Number via `Intl.NumberFormat(locale, { minimumFractionDigits: d, maximumFractionDigits: d })` (fixed digits, so tabular columns align), then U+00A0 and the unit symbol. If rounding reaches 1024, step up a unit. Unit symbols are the same in every locale. Never SI (`kB`, `GB`). | `512 B`, `4.37 GiB`, `38.2 MiB`, `912 KiB`, `1.00 MiB` (never `1024 KiB`) | same as en |
 | `formatPercent` | Input is a **ratio 0–1** from the server. `Intl.NumberFormat(locale, { style: 'percent', minimumFractionDigits: f, maximumFractionDigits: f })`, `f = 1` for rates (conversion, yield, zero-result rate, reply ratio, coverage), `f = 0` for distribution shares (category mix, loss-reason share). Edges: a non-zero value that would round to 0 shows `<` + the smallest step (`<0.1%`, `<1%`); a value < 1 that would round to 100% shows `>99.9%` / `>99%`. | `37.4%`, `82%`, `0.0%`, `<0.1%`, `>99.9%` | same as en |
 | `formatShare` | Composition only. Input is the server's **whole percent** (integer 0–100; any non-zero share is ≥ 1 and only a complete one is 100, `classify::Composition::pct_bytes`). `Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 0 }).format(pct / 100)`; the division is a unit change, not a computation. The dominant-share label is the message `dominant_share` ("{share} {group}"). | `82%`, `1%`, `100%`; label `82% video` | `82%`; label TBD |
 | `formatRate` | `formatCompact(value)` inside the message `rate_per_hour` = `{n}/h` (en; zh TBD). Per-day uses `rate_per_day` = `{n}/d`. | `1.2K/h`, `0/h` | TBD |
-| `formatDelta` | The metric's own number options plus `signDisplay: 'exceptZero'`, then every U+002D hyphen-minus in the result is replaced with U+2212 (minus). A value that rounds to zero prints unsigned. Always paired with an up/down icon and the period text ("vs previous 7 days"); never colour alone. | `+1,240`, `−3`, `0`; percent (f = 1): `−3.2%`, `0.0%` | same as en |
+| `formatDelta` | The metric's own number options plus `signDisplay: 'exceptZero'`, then every U+002D hyphen-minus in the result is replaced with U+2212 (minus). A value that rounds to zero prints unsigned. Always paired with an up/down icon and the period text ("vs previous 7 days"); never colour alone. | `+1,240`, `−3`, `0`; the change of a ratio is in points, f = 1, without "%", and the text beside it says "points": `−3.2`, `0.0` | same as en, with "百分点" beside points |
 | `formatLatency` | Input milliseconds. Below 1,000 ms: `Intl.NumberFormat(locale, { style: 'unit', unit: 'millisecond', unitDisplay: 'short', maximumFractionDigits: v < 1 ? 1 : 0 })`. From 1,000 ms: unit `second`, `maximumFractionDigits: 1`. Percentiles from histograms are **always ≈**. | `0.8 ms`, `12 ms`, `1.4 sec` | `0.8毫秒`, `12毫秒`, `1.4秒` |
 | `formatSpan` | Durations (time to searchable, queue age, index lag, days until full). Input seconds. Unit: `second` below 60 s, `minute` below 3,600 s, `hour` below 172,800 s (48 h), else `day`. `Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'short', maximumFractionDigits: v < 10 ? 1 : 0 })` where `v` is the value in that unit. | `45 sec`, `12 min`, `5.2 hr`, `3.1 days` | `45秒`, `12分钟`, `5.2小时`, `3.1天` |
 | `formatRelative` | Rows only. `Intl.RelativeTimeFormat(locale, { numeric: 'auto', style: 'long' })`; unit = the largest of second/minute/hour/day/week/month/year with \|Δ\| ≥ 1, value truncated toward zero. \|Δ\| < 45 s → message `just_now`. Re-rendered at most once a minute. Always paired with `formatDateTime` in a tooltip (the RelativeTime primitive, §10.11). | `3 hours ago`, `yesterday`, `in 5 minutes` | `3小时前`, `昨天`, `5分钟后` |
@@ -139,7 +139,7 @@ illustrative; the outputs above are the contract.
 
 ## 6. Insights metrics (§10.9)
 
-### 6.1 Stage strip (§10.9.1)
+### 6.1 Status row: the stage numbers (§10.9.1)
 
 | Stage | Headline number | Formatter | ≈ | Time base |
 |---|---|---|---|---|
@@ -151,7 +151,17 @@ illustrative; the outputs above are the contract.
 
 The text-equivalent ordered list uses `formatCount`.
 
-### 6.2 Overview KPIs (§10.9.2, level 1)
+Fetch and Understand differ from the funnel's Metadata fetched and Stored bars
+because the tiles count what happened in the range (event time), and the funnel
+follows the hashes first harvested in it (discovery cohort). Discover equals the
+funnel's Harvested, Index the total that Movement splits into crawled and
+imported, and Serve the Serve section's searches.
+
+### 6.2 Status row: the figures beside them (§10.9.1)
+
+Yield is in the Discover tile, time to searchable in Fetch, new searchable and
+the change of the total in Index. The crawled and imported totals open Movement,
+and Health is beside Pause.
 
 | KPI | Definition | Formatter | Null / ≈ | Time base |
 |---|---|---|---|---|
@@ -346,11 +356,11 @@ keeps; none from `torrents` or the index.
 |---|---|---|---|---|
 | `range` | `{bucket: "hour"\|"day", from: integer, to: integer, tz: "UTC"}` | no | Context bar; `bucket` is the trend's and funnel's: `day` past 7 days, and for any range reaching a compacted day (B11b); with Compare, both periods share it | — |
 | `updated_at` | integer | no | "Last updated" | — |
-| `stages.discover` | integer | no | Stage strip: first harvests in range (cohort harvested counts). Always ≈ | Event time (= cohort hour) |
-| `stages.fetch` | integer | **yes: null when the range starts before fetches were counted by event time** (`insights_state.funnel_events_since_hour`, the first whole hour after the V11 upgrade): unknown, never 0 | Stage strip: metadata fetched in range (`metric::FUNNEL_EVENTS`, dim `Fetched`; B11b) | Event time (the writer's flush, within 5 s) |
-| `stages.understand` | integer | no | Stage strip: newly stored (`metric::STORED`) | Event time |
-| `stages.index` | integer | yes: null when search is off | Stage strip (= `kpi.searchable`) | Snapshot |
-| `stages.serve` | integer | nullable in the schema; filled since X-crfix-api-insights (0 with no searches) | Stage strip: `serve.searches` | Event time |
+| `stages.discover` | integer | no | Status row: first harvests in range (cohort harvested counts). Always ≈ | Event time (= cohort hour) |
+| `stages.fetch` | integer | **yes: null when the range starts before fetches were counted by event time** (`insights_state.funnel_events_since_hour`, the first whole hour after the V11 upgrade): unknown, never 0 | Status row: metadata fetched in range (`metric::FUNNEL_EVENTS`, dim `Fetched`; B11b) | Event time (the writer's flush, within 5 s) |
+| `stages.understand` | integer | no | Status row: newly stored (`metric::STORED`) | Event time |
+| `stages.index` | integer | yes: null when search is off | Status row (= `kpi.searchable`) | Snapshot |
+| `stages.serve` | integer | nullable in the schema; filled since X-crfix-api-insights (0 with no searches) | Status row: `serve.searches` | Event time |
 | `kpi.searchable` | integer | yes: null when search is off | Searchable torrents (`/stats`'s `searchable_torrents`) | Snapshot |
 | `kpi.searchable_delta` | integer | yes: null without Compare, for `all`, with search off, or with no snapshot from the previous period's end | Δ: `kpi.searchable` less `previous.kpi.searchable` (removals included) | Snapshot |
 | `kpi.imported` | integer | yes: null until the recorder's first read at start | Imported total: searchable torrents that were imported (`insights_state.imported`, kept exact by the store since B11b) | Snapshot |
@@ -614,7 +624,7 @@ filename="lodestar-insights-<panel>-<from>-<to>.csv"`, `no-store`,
 #### `event: insights`
 
 Every 30 s while anyone subscribes: `{stages, updated_at}`, the default
-`7d` overview's stage strip; `stages.fetch`, `.index` and `.serve` are
+`7d` overview's stage numbers; `stages.fetch`, `.index` and `.serve` are
 nullable as in §7.5. A client showing another range refetches its own on
 each event. The overview is built only while a stream with the topic (or
 with no `topics`, which means all) is open.
@@ -650,7 +660,7 @@ What the digest prints, from the overview and nothing else (no sums, rates,
 | Searchable torrents | `kpi.searchable`, Δ `kpi.searchable_delta` | `formatCount`, `formatDelta` | `—` |
 | New searchable | `kpi.new_searchable`, Δ `kpi.new_searchable_delta` | `formatCount`, `formatDelta` | (never null) |
 | + N imported | `kpi.new_searchable_imported` | `formatCount`, as "+ N imported" on a line under New searchable, never added into it or its Δ (B-refetch-funnel) | 0: the line is left out |
-| Yield | `kpi.yield`, Δ `kpi.yield_delta` | `formatPercent` f = 1, `formatDelta` percent | `— (No completed cohorts yet)` |
+| Yield | `kpi.yield`, Δ `kpi.yield_delta` | `formatPercent` f = 1, `formatDelta` points ("−3.2 points") | `— (No completed cohorts yet)` |
 | Time to searchable | `kpi.time_to_searchable_p50_s` and `_p95_s`, Δs `…_delta_s` | `≈` + `formatSpan`, `formatDelta` in `formatSpan`'s unit | `— (No completed cohorts yet)` |
 | Health | `kpi.health.{state, reason}` | text | no reason: the state alone |
 | Funnel | `funnel_total.{cohorts, final_cohorts, stages, conversion}` | `formatCount` (Harvested `≈`), `formatPercent` f = 1 | a null conversion prints `—` |

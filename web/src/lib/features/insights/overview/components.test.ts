@@ -21,23 +21,27 @@ import {
 	portsException
 } from './fixtures';
 import ImportMarkers from './ImportMarkers.svelte';
+import { healthNow, healthWords } from './health';
 import { importText } from './imports';
 import Movement from './Movement.svelte';
-import KpiRow from './KpiRow.svelte';
+import PrintReport from '../print/PrintReport.svelte';
+import ContextBar from './ContextBar.svelte';
 import Segments from './Segments.svelte';
 import ServePanel from './ServePanel.svelte';
-import StageStrip from './StageStrip.svelte';
+import StatusRow from './StatusRow.svelte';
 import type { InsightsQuery } from './query';
 
 const q: InsightsQuery = { range: '7d', compare: false };
 const o = overviewFixture();
 const withDeltas = { ...o.kpi, ...COMPARE_KPI };
+const row = (over: Partial<typeof o> = {}) =>
+	render(StatusRow, { overview: { ...o, ...over }, onjump: () => {} });
 const text = (id: string) => screen.getByTestId(id).textContent?.trim();
 const approx = (s: string) => `≈\u00a0${s}`;
 
 describe('every number is a response field through a formatter', () => {
-	it('stage strip', () => {
-		render(StageStrip, { stages: o.stages, onjump: () => {} });
+	it('the five tiles', () => {
+		row();
 		expect(text('insights-stage-discover-value')).toBe(approx(formatCompact(o.stages.discover)));
 		expect(text('insights-stage-fetch-value')).toBe(formatCompact(o.stages.fetch));
 		expect(text('insights-stage-index-exact')).toBe(formatCount(o.stages.index));
@@ -47,39 +51,46 @@ describe('every number is a response field through a formatter', () => {
 		expect(screen.getByTestId('insights-stage-serve').textContent).toContain('Not measured yet');
 	});
 
-	it('each tile labels its time base, and the Index tile agrees with the Searchable KPI', () => {
-		const { unmount } = render(StageStrip, { stages: o.stages, onjump: () => {} });
+	it('each tile labels its time base', () => {
+		row();
 		expect(text('insights-stage-index-base')).toBe('Right now');
 		expect(text('insights-stage-discover-base')).toBe('By first harvest');
 		expect(text('insights-stage-fetch-base')).toBe('In this range');
-		const index = text('insights-stage-index-exact');
-		unmount();
-		render(KpiRow, { kpi: o.kpi });
-		// Both are the same response number ("Right now" on the tile, "a snapshot of now" on the KPI).
-		expect(o.stages.index).toBe(o.kpi.searchable);
-		expect(index).toBe(formatCount(o.kpi.searchable));
+	});
+
+	it('a tile is a link whose name says what it shows and where it goes', () => {
+		row();
+		const names = screen
+			.getAllByRole('link')
+			.map((a) => a.textContent!.replace(/\s+/g, ' ').trim());
+		expect(names).toHaveLength(5);
+		expect(names[0]).toMatch(
+			/^Discover .*91,234 Unique keys harvested .*Go to Where torrents are lost$/
+		);
+		expect(names[1]).toMatch(/^Fetch .*Go to Where torrents are lost$/);
+		expect(names[3]).toMatch(/^Index .*1,234,567 Searchable torrents .*Go to Movement$/);
 	});
 
 	it('names why search is off', () => {
-		render(StageStrip, { stages: { ...o.stages, index: null }, onjump: () => {} });
+		row({ stages: { ...o.stages, index: null } });
 		expect(screen.getByTestId('insights-stage-index').textContent).toContain('Search is off');
 	});
 
-	it('KPI row', () => {
-		render(KpiRow, { kpi: withDeltas });
+	it('the figures that go with a stage', () => {
+		row({ kpi: withDeltas });
 		const k = withDeltas;
-		expect(text('insights-kpi-searchable-value')).toBe(formatCompact(k.searchable));
 		expect(text('insights-kpi-searchable-delta')).toContain(
 			formatDelta(k.searchable_delta, 'en', 'compact')
 		);
-		expect(text('insights-kpi-imported')).toBe(formatCount(k.imported));
 		expect(text('insights-kpi-new-value')).toBe(formatCompact(k.new_searchable));
 		expect(text('insights-kpi-yield-value')).toBe(formatPercent(k.yield, 'en', 1));
-		expect(text('insights-kpi-yield-delta')).toContain(formatDelta(k.yield_delta, 'en', 'percent'));
+		expect(text('insights-kpi-yield-delta')).toBe(
+			`${formatDelta(k.yield_delta, 'en', 'points')} points vs previous period`
+		);
 		expect(text('insights-kpi-time-value')).toBe(
 			formatSpan({ value: k.time_to_searchable_p50_s, approx: true })
 		);
-		expect(text('insights-kpi-time-p95')).toBe(
+		expect(text('insights-kpi-time-p95-value')).toBe(
 			formatSpan({ value: k.time_to_searchable_p95_s, approx: true })
 		);
 	});
@@ -94,7 +105,7 @@ describe('every number is a response field through a formatter', () => {
 			searchable_delta: null,
 			new_searchable_delta: null
 		};
-		render(KpiRow, { kpi });
+		row({ kpi });
 		expect(text('insights-kpi-yield-value')).toBe('—');
 		expect(text('insights-kpi-yield-none')).toBe('No completed cohorts yet');
 		expect(text('insights-kpi-time-value')).toBe('—');
@@ -103,18 +114,72 @@ describe('every number is a response field through a formatter', () => {
 		expect(screen.queryByTestId('insights-kpi-new-delta')).toBeNull();
 	});
 
-	it('keeps a real zero and shows search-off as a dash', () => {
-		render(KpiRow, { kpi: { ...o.kpi, new_searchable: 0, searchable: null, imported: null } });
+	it('keeps a real zero', () => {
+		row({ kpi: { ...o.kpi, new_searchable: 0 } });
 		expect(text('insights-kpi-new-value')).toBe('0');
-		expect(text('insights-kpi-searchable-value')).toBe('—');
-		expect(text('insights-kpi-imported')).toBe('—');
 	});
 
-	it('shows health as icon and text', () => {
-		render(KpiRow, { kpi: { ...o.kpi, health: { state: 'degraded', reason: 'index_lag' } } });
-		expect(text('insights-kpi-health-state')).toBe('Degraded');
-		expect(text('insights-kpi-health-reason')).toBe('The search index is behind.');
-		expect(screen.getByTestId('insights-kpi-health-state').querySelector('svg')).not.toBeNull();
+	it('shows health as icon and text beside Pause, and in words on the printed page', () => {
+		vi.stubGlobal(
+			'ResizeObserver',
+			class {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			}
+		);
+		vi.stubGlobal('matchMedia', () => ({
+			matches: false,
+			addEventListener() {},
+			removeEventListener() {}
+		}));
+		const health = { state: 'degraded', reason: 'index_lag' } as const;
+		const none = () => {};
+		const { unmount } = render(ContextBar, {
+			query: q,
+			tz: 'UTC',
+			updatedAt: o.updated_at,
+			crawler: undefined,
+			health,
+			busy: undefined,
+			crawlerError: undefined,
+			fieldError: undefined,
+			onrange: none,
+			oncustom: none,
+			oncompare: none,
+			onpause: none,
+			onresume: none,
+			onintensity: none
+		});
+		expect(text('insights-health-state')).toBe('Degraded');
+		expect(text('insights-health-reason')).toBe('The search index is behind.');
+		expect(screen.getByTestId('insights-health').querySelector('svg')).not.toBeNull();
+		unmount();
+		render(PrintReport, { rangeText: 'the last 7 days', compare: false, tz: 'UTC', health });
+		expect(text('insights-print-health')).toBe('Health: Degraded · The search index is behind.');
+	});
+
+	it("lets the crawler's own answer decide whether it's paused", () => {
+		const running = { state: 'running', reason: null } as const;
+		const paused = { state: 'paused', reason: 'paused' } as const;
+		const behind = { state: 'degraded', reason: 'index_lag' } as const;
+		const on = { paused: false, state: 'running' } as const;
+		const off = { paused: true, state: 'paused' } as const;
+		const held = { paused: false, state: 'vpn_down' } as const;
+		for (const h of [running, behind]) {
+			expect(healthNow(h, off).state).toBe('paused');
+			expect(healthNow(h, held).state).toBe('paused');
+			expect(healthNow(h, on)).toBe(h);
+			expect(healthNow(h, undefined)).toBe(h);
+		}
+		expect(healthNow(paused, on)).toEqual(running);
+		expect(healthNow(paused, held)).toBe(paused);
+	});
+
+	it('gives a reason only where it adds to the state', () => {
+		expect(healthWords({ state: 'paused', reason: 'paused' })).toEqual({ state: 'Paused' });
+		// One this build doesn't know is shown as it came.
+		expect(healthWords({ state: 'degraded', reason: 'new_one' }).reason).toBe('new_one');
 	});
 
 	it('funnel: counts, the server conversion, cohort and loss figures', () => {
@@ -510,25 +575,33 @@ describe('Exceptions', () => {
 
 describe('imports (IMP-5)', () => {
 	it('splits the total into crawled and imported', () => {
-		render(KpiRow, { kpi: o.kpi });
+		vi.stubGlobal(
+			'ResizeObserver',
+			class {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			}
+		);
+		render(Movement, { overview: o, query: q, rangeText: 'the last 7 days' });
 		expect(text('insights-kpi-crawled')).toBe(formatCount(o.kpi.searchable_crawled));
 		expect(text('insights-kpi-imported')).toBe(formatCount(o.kpi.imported));
 	});
 	it('shows "+ N imported" under New searchable only above zero, apart from the headline', () => {
-		render(KpiRow, { kpi: { ...o.kpi, new_searchable_imported: 250_000 } });
+		row({ kpi: { ...o.kpi, new_searchable_imported: 250_000 } });
 		expect(text('insights-kpi-new-imported')).toBe('+ 250,000 imported');
 		expect(text('insights-kpi-new-value')).toBe(formatCompact(o.kpi.new_searchable));
 	});
 	it('shows no imported line for zero', () => {
-		render(KpiRow, { kpi: o.kpi });
+		row();
 		expect(screen.queryByTestId('insights-kpi-new-imported')).toBeNull();
 	});
 	it("notes an import in the total's change only with a finished marker and a delta", () => {
 		const kpi = { ...o.kpi, searchable_delta: 5 };
-		const { unmount } = render(KpiRow, { kpi, annotations: IMPORT_ANNOTATIONS });
+		const { unmount } = row({ kpi, annotations: IMPORT_ANNOTATIONS });
 		expect(text('insights-kpi-delta-import')).toBe('Includes an import');
 		unmount();
-		render(KpiRow, { kpi, annotations: [IMPORT_ANNOTATIONS[0]!] });
+		row({ kpi, annotations: [IMPORT_ANNOTATIONS[0]!] });
 		expect(screen.queryByTestId('insights-kpi-delta-import')).toBeNull();
 	});
 	it('words each marker with its counts', () => {
