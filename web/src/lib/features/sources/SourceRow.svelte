@@ -76,6 +76,10 @@
 	const healthNote = $derived(
 		s.health.running && (s.health.pacing.state !== 'ready' || s.health.last_failure !== null)
 	);
+	// Who listens at its address on this computer isn't trusted (X-source-says-listener).
+	const refused = $derived(
+		s.health.running && s.health.last_failure?.startsWith('listener_') === true
+	);
 	const consent = $derived(consentText(s.consent));
 	// What an acknowledgement covers, exactly as the server compares it: full addresses, so a
 	// per-user path (`/~me/`) is seen before it's accepted (SRC-13c).
@@ -103,6 +107,14 @@
 		if (!(await onpriority(el.value as Priority))) el.value = was;
 	}
 </script>
+
+{#snippet listener()}
+	{#await import('./ListenerNote.svelte') then { default: ListenerNote }}
+		<ListenerNote source={s} />
+	{:catch}
+		<p class="text-small">{m.sources_error_network()}</p>
+	{/await}
+{/snippet}
 
 <li class="flex flex-col rounded-box border border-field-border" data-testid={id}>
 	<div class="flex flex-wrap items-center gap-x-4 gap-y-2 p-3">
@@ -160,6 +172,7 @@
 				{/await}
 			</div>
 		{/if}
+		{#if refused}{@render listener()}{/if}
 	</div>
 	<div
 		id="{id}-detail"
@@ -197,6 +210,10 @@
 		{/if}
 		{#if healthNote}
 			<HealthNote health={s.health} testid={id} />
+		{/if}
+		{#if open && !refused && s.consent === 'account' && s.endpoints.length === 1}
+			<!-- An approval in force, to take back. -->
+			{@render listener()}
 		{/if}
 		{#if s.health.last_error}
 			<p class="text-small text-error" data-testid="{id}-last-error">

@@ -658,3 +658,55 @@ fn export_claims_padding_view() {
         "{names:?}"
     );
 }
+
+/// A download client on this computer under another account, until `open`.
+#[derive(Default)]
+struct OwnAccount {
+    open: std::sync::atomic::AtomicBool,
+    asked: Mutex<Vec<tokio::time::Instant>>,
+}
+
+impl Fetch for OwnAccount {
+    fn fetch<'a>(&'a self, _: &'a Request) -> BoxFuture<'a, Result<Response, HttpError>> {
+        self.asked.lock().unwrap().push(tokio::time::Instant::now());
+        let open = self.open.load(std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            if open {
+                Ok(Response {
+                    status: 500,
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                })
+            } else {
+                Err(HttpError::Listener(
+                    lodestar_integrations::net::ListenerRefusal::Unverified,
+                ))
+            }
+        })
+    }
+}
+
+/// X-source-says-listener: the source says why its client's listener is
+/// refused, asks once a poll, and stops saying so once it's answered.
+#[tokio::test(start_paused = true)]
+async fn a_refused_listener_shows_until_the_client_answers() {
+    use lodestar_sources::health::Failure;
+    let p = qbittorrent();
+    let fetch = Arc::new(OwnAccount::default());
+    let mut ctx = FakeCtx::with_fetch(&*p, SourceId::new(7).unwrap(), fetch.clone());
+    let probe = ctx.probe();
+    let running = ctx.start(p.clone());
+    wait_for("the refusal shown", || {
+        probe.health().last_failure == Some(Failure::ListenerUnverified)
+    })
+    .await;
+    wait_for("later polls", || fetch.asked.lock().unwrap().len() >= 4).await;
+    fetch.open.store(true, std::sync::atomic::Ordering::SeqCst);
+    wait_for("an answer", || probe.health().last_failure.is_none()).await;
+    assert!(!running.is_finished(), "the plugin ended on its own");
+    running.stop_within().await.unwrap();
+    let asked = fetch.asked.lock().unwrap().clone();
+    for w in asked[..4].windows(2) {
+        assert!(w[1] - w[0] >= Duration::from_secs(60), "{w:?}");
+    }
+}

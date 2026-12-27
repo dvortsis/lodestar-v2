@@ -38,6 +38,8 @@ use tower::ServiceExt;
 struct FakeSettings {
     values: Arc<Mutex<BTreeMap<String, Value>>>,
     intensity_env: Option<String>,
+    /// The addresses a listener was asked for at.
+    named: Arc<Mutex<Vec<String>>>,
 }
 
 impl SettingsApi for FakeSettings {
@@ -115,6 +117,22 @@ impl SettingsApi for FakeSettings {
     fn import(&self, _: SettingsImport, _: bool) -> Result<Imported, SettingsFailure> {
         unreachable!("these routes don't import")
     }
+
+    fn listener_named(
+        &self,
+        url: &str,
+    ) -> Option<lodestar_api::dto::companions_guided::CompanionListener> {
+        self.named.lock().unwrap().push(url.to_owned());
+        Some(listener())
+    }
+}
+
+/// Who `FakeSettings` names at any address.
+fn listener() -> lodestar_api::dto::companions_guided::CompanionListener {
+    serde_json::from_value(
+        json!({ "port": 9696, "kind": "account", "id": "1001", "name": "prowlarr" }),
+    )
+    .unwrap()
 }
 
 #[derive(Debug, Default)]
@@ -131,6 +149,8 @@ struct FakeOps {
     purge_wake: tokio::sync::Notify,
     /// X-vpn-bind: what `crawler_interface` answers.
     interface: Mutex<Option<CrawlerInterface>>,
+    /// The addresses `FakeSettings` was asked for a listener at.
+    named: Arc<Mutex<Vec<String>>>,
 }
 
 fn dht_source() -> Source {
@@ -528,6 +548,7 @@ fn fixture_with(ops: bool, intensity_env: Option<&str>) -> Fixture {
     let settings = FakeSettings {
         values: fake.values.clone(),
         intensity_env: intensity_env.map(String::from),
+        named: fake.named.clone(),
     };
     let app = Router::new().nest(
         "/api/v1",
@@ -625,7 +646,7 @@ fn req(method: &str, uri: &str, cookie: Option<&str>, body: Option<&str>) -> Req
 }
 
 /// Every route this module serves, with a body for the writes.
-const ROUTES: [(&str, &str, Option<&str>); 12] = [
+const ROUTES: [(&str, &str, Option<&str>); 13] = [
     ("GET", "/api/v1/stats", None),
     ("GET", "/api/v1/crawler", None),
     ("PATCH", "/api/v1/crawler", Some(r#"{"intensity":"low"}"#)),
@@ -636,6 +657,7 @@ const ROUTES: [(&str, &str, Option<&str>); 12] = [
     ("GET", "/api/v1/sources", None),
     ("GET", "/api/v1/sources/0", None),
     ("PATCH", "/api/v1/sources/0", Some(r#"{"priority":"high"}"#)),
+    ("POST", "/api/v1/sources/0/listener", Some("{}")),
     ("GET", "/api/v1/network/check", None),
     ("POST", "/api/v1/network/check", Some("{}")),
 ];
@@ -1729,4 +1751,66 @@ async fn purging_a_source_is_a_job() {
     let calls = f.ops.calls.lock().unwrap().clone();
     assert_eq!(calls.iter().filter(|c| *c == "begin_purge 0").count(), 2);
     assert!(calls.contains(&"finish_purge 0".to_string()));
+}
+
+/// `POST /sources/{id}/listener` names who listens at the source's saved
+/// address, only while its last check was refused there.
+#[tokio::test]
+async fn a_refused_source_names_its_listener_and_no_other_does() {
+    let f = fixture();
+    let cookie = session(&f).await;
+    let c = Some(cookie.as_str());
+    let path = "/api/v1/sources/2/listener";
+    let refused = || {
+        let mut s = dht_source();
+        s.id = 2;
+        s.endpoints = vec!["http://127.0.0.1:9696".into()];
+        s.health.last_failure = Some("listener_untrusted".into());
+        s
+    };
+    let set = |s: Source| *f.ops.sources.lock().unwrap() = vec![s];
+    set(refused());
+    // An address in the body is no part of it.
+    let body = r#"{"url":"http://127.0.0.1:1/"}"#;
+    let (status, got) = send(&f, req("POST", path, c, Some(body))).await;
+    assert_eq!(status, 200, "{got}");
+    let got: Value = serde_json::from_str(&got).unwrap();
+    assert_eq!(got, json!({ "listener": listener() }));
+    let asked = || f.ops.named.lock().unwrap().clone();
+    assert_eq!(asked(), ["http://127.0.0.1:9696"]);
+    // Not refused, refused another way, stopped, its saved address not yet
+    // in use, or more than one address: nothing is named, or looked at.
+    let with = |change: &dyn Fn(&mut Source)| {
+        let mut s = refused();
+        change(&mut s);
+        s
+    };
+    for s in [
+        with(&|s| s.health.last_failure = None),
+        with(&|s| s.health.last_failure = Some("transport".into())),
+        with(&|s| s.health.last_failure = Some("listener_unverified".into())),
+        with(&|s| s.health.running = false),
+        with(&|s| s.restart_required = true),
+        with(&|s| s.endpoints.push("http://127.0.0.1:9117".into())),
+        with(&|s| s.endpoints.clear()),
+    ] {
+        set(s);
+        let (status, got) = send(&f, req("POST", path, c, Some("{}"))).await;
+        assert_eq!((status, got.as_str()), (200, "{}"));
+    }
+    assert_eq!(asked().len(), 1);
+    // No such source, not JSON, and from another site.
+    set(refused());
+    let other = "/api/v1/sources/9/listener";
+    let (status, _) = send(&f, req("POST", other, c, Some("{}"))).await;
+    assert_eq!(status, 404);
+    let (status, _) = send(&f, req("POST", path, c, None)).await;
+    assert_eq!(status, 415);
+    let mut cross = req("POST", path, c, Some("{}"));
+    cross
+        .headers_mut()
+        .insert(header::ORIGIN, "https://evil.example".parse().unwrap());
+    let (status, _) = send(&f, cross).await;
+    assert_eq!(status, 403);
+    assert_eq!(asked().len(), 1);
 }

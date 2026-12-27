@@ -101,6 +101,9 @@ pub struct Ops {
     dht: Option<DhtReport>,
     /// The per-source credential store, over the install's key file.
     pub credentials: SourceCredentials,
+    /// Told each time a source's settings were saved or dropped
+    /// ([`Ops::on_source_saved`]).
+    source_saved: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl std::fmt::Debug for Ops {
@@ -135,6 +138,21 @@ impl Ops {
             data_dir,
             size: Arc::default(),
             dht: None,
+            source_saved: None,
+        }
+    }
+
+    /// Where a saved or dropped source's settings are told: the listeners
+    /// approved for its port. It may block.
+    pub fn on_source_saved(mut self, told: impl Fn() + Send + Sync + 'static) -> Ops {
+        self.source_saved = Some(Arc::new(told));
+        self
+    }
+
+    /// Tells it, off the async runtime.
+    async fn tell_saved(&self) {
+        if let Some(told) = self.source_saved.clone() {
+            let _ = tokio::task::spawn_blocking(move || told()).await;
         }
     }
 
@@ -819,11 +837,17 @@ impl OpsApi for Ops {
                 agents: patch.agents,
                 config: patch.config.map(|v| v.to_string()),
             };
-            self.control
+            let moved = change.config.is_some();
+            let saved = self
+                .control
                 .update_source(id, change)
                 .await
                 .map(|v| self.source(v))
-                .map_err(source_error)
+                .map_err(source_error);
+            if moved && saved.is_ok() {
+                self.tell_saved().await;
+            }
+            saved
         })
     }
 
@@ -853,10 +877,15 @@ impl OpsApi for Ops {
     ) -> BoxFuture<'_, Result<bool, OpsError>> {
         Box::pin(async move {
             let id = SourceId::new(id).ok_or(OpsError::UnknownSource)?;
-            self.control
+            let handed = self
+                .control
                 .hand_over_source(id, &self.credentials, expected, config, credential, row)
                 .await
-                .map_err(source_error)
+                .map_err(source_error);
+            if handed == Ok(true) {
+                self.tell_saved().await;
+            }
+            handed
         })
     }
 
@@ -953,10 +982,15 @@ impl OpsApi for Ops {
     fn finish_purge(&self, id: u8) -> BoxFuture<'_, Result<(u64, u64), OpsError>> {
         Box::pin(async move {
             let source = SourceId::new(id).ok_or(OpsError::UnknownSource)?;
-            self.control
+            let purged = self
+                .control
                 .finish_purge(source)
                 .await
-                .map_err(source_error)
+                .map_err(source_error);
+            if purged.is_ok() {
+                self.tell_saved().await;
+            }
+            purged
         })
     }
 

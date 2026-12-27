@@ -32,6 +32,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_integrations_tls_roots_degraded_n,
 		m.settings_logging_ev_integrations_tls_roots_degraded_h
 	],
+	'integrations.source_listener_refused': [
+		m.settings_logging_ev_integrations_source_listener_refused_n,
+		m.settings_logging_ev_integrations_source_listener_refused_h
+	],
 	'integrations.notify_attempt': [
 		m.settings_logging_ev_integrations_notify_attempt_n,
 		m.settings_logging_ev_integrations_notify_attempt_h

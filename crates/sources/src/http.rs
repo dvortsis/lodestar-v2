@@ -22,6 +22,7 @@ use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use lodestar_integrations::net::ListenerRefusal;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
 use crate::manifest::{Backoff, Limits};
@@ -219,6 +220,13 @@ pub enum HttpError {
     /// doesn't back it off; the egress paces it as it does
     /// [`EgressDown`](Self::EgressDown).
     NotReady(String),
+    /// The address is on this computer, and the program listening there
+    /// isn't one Lodestar trusts with a login or key
+    /// ([`lodestar_integrations::net::PeerCheck`]), so nothing was sent.
+    /// Not the host's fault, so it doesn't back it off: a person approves
+    /// the listener, or changes who listens. A plugin tries again at its
+    /// next poll, never in a loop.
+    Listener(ListenerRefusal),
 }
 
 impl std::fmt::Display for HttpError {
@@ -231,6 +239,7 @@ impl std::fmt::Display for HttpError {
             HttpError::NoEgress => f.write_str("no HTTP egress configured for this plugin"),
             HttpError::EgressDown(e) => write!(f, "egress down: {e}"),
             HttpError::NotReady(e) => f.write_str(e),
+            HttpError::Listener(why) => f.write_str(why.message()),
         }
     }
 }
@@ -1374,6 +1383,7 @@ impl<F: Fetch> Client<F> {
         let result = self.fetch.fetch(req).await;
         self.limiter
             .record_poll(&host, unit, &result, Instant::now());
+        self.report.heard(result.as_ref().err());
         result
     }
 
@@ -1430,9 +1440,11 @@ impl<F: Fetch> Client<F> {
             Err(e) => {
                 self.limiter
                     .record_poll(&host, unit, &Err(e.clone()), Instant::now());
+                self.report.heard(Some(&e));
                 return Err(e);
             }
         };
+        self.report.heard(None);
         let declared = res
             .header("content-length")
             .and_then(|v| v.trim().parse::<u64>().ok());
@@ -1580,6 +1592,7 @@ impl<F: Fetch> Client<F> {
         self.limiter.acquire(&host).await?;
         let result = self.fetch.fetch(req).await;
         self.limiter.record(&host, &result, Instant::now());
+        self.report.heard(result.as_ref().err());
         result
     }
 }
@@ -2619,6 +2632,7 @@ mod tests {
         for (err, backs_off) in [
             (HttpError::EgressDown("vpn".into()), false),
             (HttpError::NotReady("not ready".into()), false),
+            (HttpError::Listener(ListenerRefusal::Untrusted), false),
             (HttpError::Transport("reset".into()), true),
         ] {
             let mut s = Streamer::new(10, 100, Duration::ZERO);

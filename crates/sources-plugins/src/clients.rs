@@ -256,6 +256,8 @@ impl Wire for KitWire {
                 }
                 // Refused before sending: its own error, not "unreachable".
                 Err(HttpError::NotReady(_)) => Err(ClientError::NotReady),
+                // Told by name; the client itself reports it to the row.
+                Err(HttpError::Listener(why)) => Err(ClientError::Listener(why)),
                 Err(_) => Err(ClientError::Unreachable),
             }
         })

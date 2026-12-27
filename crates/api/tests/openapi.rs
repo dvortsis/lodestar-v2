@@ -101,6 +101,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("GET", "/sources/{id}"),
     ("PATCH", "/sources/{id}"),
     ("PATCH", "/sources/{id}/credentials"),
+    ("POST", "/sources/{id}/listener"),
     ("POST", "/sources/{id}/purge"),
     ("GET", "/sources/{id}/purge/preview"),
     ("GET", "/network/check"),

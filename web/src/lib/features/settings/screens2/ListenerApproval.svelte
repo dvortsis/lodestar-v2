@@ -15,8 +15,10 @@
 		listener: NamedListener;
 		/** Runs once it's approved: the test again. */
 		onapproved: () => void;
+		/** What the button says where approving doesn't test again. */
+		label?: string;
 	}
-	let { listener, onapproved }: Props = $props();
+	let { listener, onapproved, label = m.settings_screen_listener_approve() }: Props = $props();
 
 	const program = $derived(listener.kind === 'program');
 	// The account's name where the system has one, else its id; a program's path.
@@ -105,7 +107,7 @@
 			onclick={approve}
 			loading={busy}
 			disabled={!checked || password === '' || busy}
-			data-testid="listener-approve">{m.settings_screen_listener_approve()}</Button
+			data-testid="listener-approve">{label}</Button
 		>
 	</div>
 </section>

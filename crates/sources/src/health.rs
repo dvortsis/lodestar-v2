@@ -6,6 +6,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use lodestar_integrations::net::ListenerRefusal;
 use tokio::time::Instant;
 
 use crate::http::{Client, HostState, HttpError, Response, StatusClass};
@@ -35,6 +36,13 @@ pub enum Failure {
     /// Nothing was sent: the plugin isn't set up to reach the source yet
     /// (an address it can't use, a companion that isn't ready).
     Setup,
+    /// Nothing was sent: another account on this computer, or a companion
+    /// Lodestar runs, listens at the source's address. A person can approve
+    /// it.
+    ListenerUntrusted,
+    /// Nothing was sent: who listens at the source's address on this
+    /// computer can't be told.
+    ListenerUnverified,
     /// A poll time or a plugin's own cap couldn't be saved, so a restart
     /// may poll early. Shown while any such save is still failing.
     StateUnsaved,
@@ -51,7 +59,16 @@ impl Failure {
             Failure::NotAFeed => "not_a_feed",
             Failure::ApiError => "api_error",
             Failure::Setup => "setup",
+            Failure::ListenerUntrusted => ListenerRefusal::Untrusted.code(),
+            Failure::ListenerUnverified => ListenerRefusal::Unverified.code(),
             Failure::StateUnsaved => "state_unsaved",
+        }
+    }
+
+    fn listener(why: ListenerRefusal) -> Failure {
+        match why {
+            ListenerRefusal::Untrusted => Failure::ListenerUntrusted,
+            ListenerRefusal::Unverified => Failure::ListenerUnverified,
         }
     }
 
@@ -63,6 +80,7 @@ impl Failure {
             Err(HttpError::Blocked { .. }) => Some(Failure::Blocked),
             Err(HttpError::Transport(_)) => Some(Failure::Transport),
             Err(HttpError::BadUrl | HttpError::NotReady(_)) => Some(Failure::Setup),
+            Err(HttpError::Listener(why)) => Some(Failure::listener(*why)),
             Err(_) => Some(Failure::Egress),
         }
     }
@@ -118,6 +136,27 @@ impl Report {
     /// A poll failed.
     pub fn failed(&self, why: Failure) {
         self.lock().failure = Some(why);
+    }
+
+    /// What a request the client sent came to, told by the client itself,
+    /// so a plugin that reports nothing still says why its listener is
+    /// refused. A refusal is the failure at once. It's over once a request
+    /// is answered, whatever the answer, or fails without one (nobody
+    /// listens there now). Any other failure is the plugin's to report.
+    pub(crate) fn heard(&self, failed: Option<&HttpError>) {
+        let mut r = self.lock();
+        match failed {
+            Some(HttpError::Listener(why)) => r.failure = Some(Failure::listener(*why)),
+            None | Some(HttpError::Transport(_)) => {
+                if matches!(
+                    r.failure,
+                    Some(Failure::ListenerUntrusted | Failure::ListenerUnverified)
+                ) {
+                    r.failure = None;
+                }
+            }
+            Some(_) => {}
+        }
     }
 
     /// A poll's answer: a failure when it isn't a 200. `true` for a 200.
@@ -291,6 +330,37 @@ mod tests {
             assert_eq!(r.lock().failure.map(Failure::as_str), Some(code));
         }
         assert!(r.answered(&answer(200)));
+    }
+
+    #[test]
+    fn a_refused_listener_is_the_failure_until_a_request_gets_through() {
+        let c = client();
+        let failure = || Probe::new(c.clone()).health().last_failure;
+        for (why, code) in [
+            (ListenerRefusal::Untrusted, "listener_untrusted"),
+            (ListenerRefusal::Unverified, "listener_unverified"),
+        ] {
+            let refused = HttpError::Listener(why);
+            c.report().heard(Some(&refused));
+            assert_eq!(failure().map(Failure::as_str), Some(code));
+            assert!(!c.report().answered(&Err(refused)));
+            assert_eq!(failure().map(Failure::as_str), Some(code));
+            // Something else that sent nothing says nothing about it.
+            c.report().heard(Some(&HttpError::NoEgress));
+            assert_eq!(failure().map(Failure::as_str), Some(code));
+            // An answer, or nobody there any more, ends it.
+            c.report().heard(None);
+            assert_eq!(failure(), None);
+        }
+        c.report()
+            .heard(Some(&HttpError::Listener(ListenerRefusal::Untrusted)));
+        c.report()
+            .heard(Some(&HttpError::Transport("refused".into())));
+        assert_eq!(failure(), None);
+        // Another failure isn't an answer's to clear.
+        c.report().failed(Failure::ApiError);
+        c.report().heard(None);
+        assert_eq!(failure(), Some(Failure::ApiError));
     }
 
     #[tokio::test(start_paused = true)]

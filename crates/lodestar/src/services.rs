@@ -850,7 +850,11 @@ impl Services {
                     .clone()
                     .zip(dht_ops_node)
                     .map(|(stats, node)| ops::DhtReport { stats, node }),
-            ),
+            )
+            .on_source_saved({
+                let settings = settings.clone();
+                move || settings.source_saved()
+            }),
         );
         let (companion_wiring, guided_api) = match &companions {
             Some(c) => crate::companion_wiring::serve(

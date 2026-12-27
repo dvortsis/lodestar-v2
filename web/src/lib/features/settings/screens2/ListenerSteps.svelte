@@ -12,8 +12,10 @@
 	interface Props {
 		/** The address on screen. */
 		url: string;
+		/** What the approval's button says where approving doesn't test again. */
+		label?: string;
 	}
-	let { url }: Props = $props();
+	let { url, label }: Props = $props();
 
 	let named = $state<NamedListener>();
 	let again = $state<() => void>();
@@ -21,7 +23,8 @@
 	let problem = $state('');
 	let line = $state<HTMLElement>();
 	// The approval step, loaded only when a test names a listener.
-	let Approval = $state<Component<{ listener: NamedListener; onapproved: () => void }>>();
+	let Approval =
+		$state<Component<{ listener: NamedListener; onapproved: () => void; label?: string }>>();
 
 	$effect(() => {
 		void approvals.load();
@@ -52,6 +55,7 @@
 	{#key `${named.port}:${named.id}`}
 		<Approval
 			listener={named}
+			{label}
 			onapproved={async () => {
 				named = undefined;
 				again?.();
