@@ -2824,11 +2824,14 @@ fn add_revoked(tx: &Connection, rows: &[Vec<Raw>]) -> rusqlite::Result<()> {
     set_sequence(tx, "api_keys", issued)
 }
 
-/// An alert's settings: its id, then what it looks for and where it goes.
-const ALERT: &str = "id, name, query, ast, sort, alert, rss, channels, paused, updated_at";
+/// An alert's settings: its id, then what it looks for and where it goes,
+/// and when it was added.
+const ALERT: &str =
+    "id, name, query, ast, sort, alert, rss, channels, paused, updated_at, created_at";
 
-/// The alerts of `live` that `copy` holds too, by id (as a deleted one is
-/// matched), where their settings differ.
+/// The alerts of `live` that `copy` holds too, where their settings differ.
+/// They're matched by id and when they were added: a restored store gives
+/// its next alert an id the replaced one had used.
 ///
 /// v0.5.1 lists no alerts at all if it can't read one's query. An `old`
 /// copy keeps its own query for one whose query now is newer than that,
@@ -2842,7 +2845,7 @@ fn changed_alerts(
     let then = raw_rows(copy, &sql)?;
     let mut changed = Vec::new();
     for mut row in raw_rows(live, &sql)? {
-        let Some(was) = then.iter().find(|t| t[0] == row[0]) else {
+        let Some(was) = then.iter().find(|t| t[0] == row[0] && t[10] == row[10]) else {
             continue;
         };
         if old && row[3] != was[3] && !v0_5_1_reads(live, &row[3])? {
@@ -2887,7 +2890,7 @@ fn set_alerts(tx: &Connection, rows: &[Vec<Raw>]) -> rusqlite::Result<()> {
              watermark = CASE WHEN paused = 1 AND ?9 = 0
                  THEN max(watermark, (SELECT coalesce(max(id), 0) FROM torrents))
                  ELSE watermark END
-         WHERE id = ?1",
+         WHERE id = ?1 AND created_at = ?11",
     )?;
     for row in rows {
         set.execute(rusqlite::params_from_iter(row))?;
@@ -6641,6 +6644,27 @@ mod tests {
         }
     }
 
+    /// A store that has judged what it stores.
+    fn judged(c: &Connection) {
+        c.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, 1)",
+            [crate::CORE_JUDGED_KEY],
+        )
+        .unwrap();
+    }
+
+    /// Adds list `id`, called `name`, with `listed`.
+    fn listing(c: &Connection, id: i64, name: &str, floor: bool, listed: &[u8]) {
+        blocklist(c, id, name, floor);
+        let data: Vec<u8> = listed.iter().flat_map(|h| [*h; 20]).collect();
+        c.execute(
+            "INSERT INTO subscription_data (sub_id, pending, entries, data)
+             VALUES (?1, 0, 1, ?2)",
+            params![id, data],
+        )
+        .unwrap();
+    }
+
     /// An older copy keeps a torrent an exception lets past every list that
     /// has it, and one the store has judged and keeps; not one another list
     /// still holds, or that waits to be judged.
@@ -6649,16 +6673,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (store, _db) = live(dir.path());
         let c = store.connection();
-        for (id, name, listed) in [(1, "a", vec![1u8, 2, 3, 4, 5]), (2, "b", vec![2])] {
-            blocklist(c, id, name, false);
-            let data: Vec<u8> = listed.iter().flat_map(|h| [*h; 20]).collect();
-            c.execute(
-                "INSERT INTO subscription_data (sub_id, pending, entries, data)
-                 VALUES (?1, 0, 1, ?2)",
-                params![id, data],
-            )
-            .unwrap();
-        }
+        judged(c);
+        listing(c, 1, "a", false, &[1, 2, 3, 4, 5]);
+        listing(c, 2, "b", false, &[2]);
         c.execute(
             "INSERT INTO filter_exceptions (rule, kind, value) VALUES ('L-1', 0, ?1)",
             [[[1u8; 20], [2; 20]].concat()],
@@ -6683,6 +6700,121 @@ mod tests {
             ["1", "4", "6"]
         );
         assert_eq!(holds_in(&copy), ["h2 L-2 t", "h3 L-1 t", "h5 L-1 t"]);
+    }
+
+    /// An older copy keeps a listed torrent for the store's sake only once
+    /// the store has judged what it stores.
+    #[test]
+    fn an_older_copy_goes_by_a_store_that_has_judged() {
+        let dir = tempfile::tempdir().unwrap();
+        let none: &[&str] = &[];
+        for (n, version, settings, stays) in [
+            (1, Plan::KNOWN_THROUGH, &[crate::CORE_JUDGED_KEY][..], true),
+            (2, Plan::KNOWN_THROUGH, none, false),
+            (
+                3,
+                Plan::KNOWN_THROUGH,
+                &[crate::CORE_JUDGED_KEY, crate::CORE_PASS_KEY],
+                false,
+            ),
+            (
+                4,
+                Plan::KNOWN_THROUGH,
+                &[crate::CORE_JUDGED_KEY, crate::CORE_GATE_KEY],
+                false,
+            ),
+            // These versions put nothing aside.
+            (5, 12, &[crate::CORE_JUDGED_KEY], false),
+            (6, 17, &[crate::CORE_JUDGED_KEY], false),
+        ] {
+            let c = fixture(&dir.path().join(format!("live-{n}.db")), version);
+            for key in settings {
+                c.execute("INSERT INTO settings (key, value) VALUES (?1, 1)", [key])
+                    .unwrap();
+            }
+            listing(&c, 1, "a", false, &[4]);
+            insert_torrent(&c, 4, [4; 20], "x");
+            let copy = dir.path().join(format!("copy-{n}.tmp"));
+            let conn = fixture(&copy, 12);
+            insert_torrent(&conn, 4, [4; 20], "x");
+            drop(conn);
+            purge_for_restore(&c, &copy, T).unwrap().unwrap();
+            let want: &[&str] = if stays { &[] } else { &["h4 L-1 t"] };
+            assert_eq!(holds_in(&copy), want, "{n}");
+            let left = rows(&copy, "SELECT id FROM torrents");
+            assert_eq!(left.is_empty(), !stays, "{n}");
+        }
+    }
+
+    /// What a floor-marked list holds in an older copy goes: under no other
+    /// list, with an exception, kept by the store, or waiting to leave the
+    /// list.
+    #[test]
+    fn an_older_copy_keeps_nothing_a_floor_marked_list_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _db) = live(dir.path());
+        let c = store.connection();
+        judged(c);
+        listing(c, 1, "marked", true, &[]);
+        listing(c, 2, "b", false, &[2, 3, 6]);
+        c.execute(
+            "INSERT INTO filter_exceptions (rule, kind, value)
+             VALUES ('L-1', 0, ?1), ('L-2', 0, ?1)",
+            [[[2u8; 20], [6; 20]].concat()],
+        )
+        .unwrap();
+        for n in 1..=5u8 {
+            insert_torrent(c, n.into(), [n; 20], "x");
+        }
+        let copy = dir.path().join("marked.tmp");
+        let conn = fixture(&copy, 12);
+        listing(&conn, 1, "marked", true, &[1, 2, 3]);
+        crate::floor::note_list_version(&conn, 1, Some(&[4; 20]), &[]).unwrap();
+        for n in 1..=6u8 {
+            insert_torrent(&conn, n.into(), [n; 20], "x");
+        }
+        drop(conn);
+        purge_for_restore(c, &copy, T).unwrap().unwrap();
+        assert_eq!(
+            rows(&copy, "SELECT id FROM torrents ORDER BY id"),
+            ["5", "6"]
+        );
+        assert_eq!(
+            holds_in(&copy),
+            ["h1 L-1 t", "h2 L-1 t", "h3 L-1 t", "h4 L-1 t"]
+        );
+    }
+
+    /// An alert added since under an id the copy gives another one leaves
+    /// that one as it is.
+    #[test]
+    fn an_alert_with_anothers_id_is_left_alone() {
+        let alert = |c: &Connection, name: &str, added: i64| {
+            c.execute(
+                "INSERT INTO saved_searches (id, name, query, ast, alert, rss, channels, paused,
+                     watermark, created_at, updated_at)
+                 VALUES (1, ?1, ?1, json_quote(?1), 1, 1, 1, 0, 5, ?2, ?2)",
+                params![name, added],
+            )
+            .unwrap();
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _db) = live(dir.path());
+        alert(store.connection(), "second", 20);
+        for version in [12, Plan::KNOWN_THROUGH] {
+            let copy = dir.path().join(format!("reused-v{version}.tmp"));
+            let conn = fixture(&copy, version);
+            alert(&conn, "first", 10);
+            drop(conn);
+            purge_for_restore(store.connection(), &copy, T)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                rows(&copy, "SELECT name, query, created_at FROM saved_searches"),
+                ["first first 10"],
+                "v{version}"
+            );
+        }
     }
 
     /// An alert both stores hold has the settings it has now: paused, its
