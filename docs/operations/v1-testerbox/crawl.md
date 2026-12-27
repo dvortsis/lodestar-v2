@@ -118,7 +118,15 @@ systemctl is-active cr-qual-check                                               
 cat "$R/check.log"                                                                 # the last line: ok check
 ```
 
-**On a `fail` line, stop.** Run `sh "$R/back.sh"` and report the line. `fail qualified` means that the qualification's report isn't there or didn't pass; `fail check_verdict` after `ok check_collector` most often means that the image's defaults aren't the qualified settings. A second try needs the runner's word, and then the qualification sheet's clean-up of [the dry run](../crawler-qual/README.md#step-3-the-dry-run-and-its-report).
+**On a `fail` line, stop.** Run `sh "$R/back.sh"` and report the line. `fail qualified` means that the qualification's report isn't there or didn't pass; `fail check_verdict` after `ok check_collector` most often means that the image's defaults aren't the qualified settings. A second try needs the runner's word. Before it, remove what the last one left, and set the pause again:
+
+```sh
+. /opt/lodestar-v1-crawl-report/names && echo loaded                              # loaded
+rm -rf "${R:?}/check"; rm -f "${R:?}/checked"
+docker ps -a --format '{{.Names}}' | grep -Ex 'cr-qual-check-[0-9]+|lodestar-check|gluetun-check' | xargs -r docker rm -f
+docker network ls --format '{{.Name}}' | grep -E '^cr-qual-check-[0-9]+' | xargs -r docker network rm
+sh "$R/pause.sh" 4
+```
 
 ## Step 4: the run
 
@@ -143,9 +151,32 @@ cat "$R/qual.log"      # ok preflight, ok leak1, ok guard_held, ok lodestar_heal
 
 **If `fail leak1` comes with `fail tunnel_started`, `fail tunnel_healthy` or `fail wireguard_handshake_never_completed` in `leak1.log`,** the connection didn't come back. No crawl starts. Tell the runner at once: only the owner can log in again.
 
-While it runs, when it ends and when it's cut off, do what [the qualification sheet's step 5](../crawler-qual/README.md#step-5-the-run) says, with two differences:
-- the names are this sheet's (`$R`, `$SRC`, `$COMMIT`);
-- `--end` takes the same last argument, `"$QUALIFIED"`.
+**Everything you need is on this page. "Step 6" is always this sheet's.** The qualification's own sheet ends by removing the VPN connection. Never run a block from it here: only the owner can log in again.
+
+- **`ExecStopPost`** stops Lodestar even if the script itself is killed.
+- **Look in every few hours:** `systemctl is-active cr-qual` reads `active`. Change nothing, and don't read rates.
+- **To stop early:** `touch "$R/run/stop.request"`. The end still runs, and the result is NO VERDICT.
+- **When it ends,** `cat "$R/qual.log"`: `ok lodestar_stopped`, `ok guard_released`, `ok leak2`, then the verdict.
+
+**If it stopped before anything was measured,** there's no `$R/run` folder: for example a failed check, `fail leak1` or `fail crawler_running`. There is no verdict, so don't run the end alone. Report `qual.log`'s lines, and `leak1.log`'s if there is one (it holds only fixed names and counts). Then go to step 6 below.
+
+**After a restart of the machine,** nothing crawls: no container of the run starts by itself. But the backstop is gone too, so testerbox doesn't come back by itself. If `$R/run` exists, run the end alone. Then go to step 6 below.
+
+**If it ended without a verdict and `$R/run` exists** (it was cut off, or the backstop fired), check that nothing crawls, then run the end alone. It does the second leak test and the verdict:
+
+```sh
+. /opt/lodestar-v1-crawl-report/names && echo loaded                              # loaded
+Q="$SRC/docs/soak/tools/cr_qual/qual.sh"
+docker inspect --type container -f '{{.State.Running}}' lodestar                   # false; if true: docker stop -t 60 lodestar
+systemd-run --collect --unit=cr-qual-end -p StandardOutput=truncate:"$R/end.log" \
+  bash "$Q" --end "$S" "$R" "$ENTRY" "$PRESET" "$(cat "$R/image-id")" "$COMMIT" "$NOTICE" "$QUALIFIED"
+```
+
+- **`fail already_running`:** the last one is still ending. Wait until `systemctl is-active cr-qual` no longer reads `active` or `deactivating` (up to about 10 minutes), then run the end again. Never delete the lock file.
+- **`fail guard_released` is a finding.** Report it, then run `bash -c 'BLOCK=/nonexistent; . "$1/block-lib.sh"; host_guard_release' _ "$S"`, and check that `iptables -S INPUT | grep -c lodestar-leak-host` and `iptables -t mangle -S POSTROUTING | grep -c lodestar-leak-host` both print 0.
+- **`fail lodestar_stopped` means it may still be crawling,** inside the tunnel, with the guard left on. Tell the runner at once. Try `docker stop -t 60 lodestar`, then `docker kill lodestar`. Once the check above reads `false`, run the end alone: it also takes the guard off. Don't start step 6 before that.
+- **`{"withheld": <n>}` in place of a verdict:** the report held something it may not carry. Send only the number.
+- **A cause that isn't clear** (the verdict says so) is the runner's to diagnose. The runner then gives the command that records it.
 
 **The verdict's first line and `next` count,** not the exit code. `gates_met` is the pass for both gates.
 
@@ -169,21 +200,21 @@ The last line of `smoke.log` should be `ok files_named`. `count hits 0` proves n
 
 **Send the runner** `qual.log`'s lines, `smoke.log`, `verdict.md`, `verdict.json`, the image id, the free space now, and any step that differed.
 
-**Bring testerbox back:**
+**Bring testerbox back** straight away, however the run ended. First, nothing may be crawling. `Error response from daemon: No such container: lodestar` is fine: the run ended before it made one. `failed to connect to the docker API` isn't: Docker didn't answer, so nothing is known.
 
 ```sh
 . /opt/lodestar-v1-crawl-report/names && echo loaded                              # loaded
-docker inspect --type container -f '{{.State.Running}}' lodestar                   # false. Stop here on anything else
-iptables -S INPUT | grep -c lodestar-leak-host; iptables -t mangle -S POSTROUTING | grep -c lodestar-leak-host   # 0 and 0
-docker inspect -f '{{.State.Health.Status}}' gluetun                               # healthy: it stays
+docker inspect --type container -f '{{.State.Running}}' lodestar                   # false, or "No such container: lodestar" if none was made. Stop here on anything else
+iptables -S INPUT | grep -c lodestar-leak-host; iptables -t mangle -S POSTROUTING | grep -c lodestar-leak-host   # 0 and 0. If not, take the guard off as in step 4, then check again
 sh "$R/back.sh"
+docker inspect -f '{{.State.Health.Status}}' gluetun                               # healthy: it stays. Anything else: tell the runner, and leave it as it is
 ```
 
 **Once the runner has the report,** remove Lodestar's container, the run's library and its passwords. The VPN container and its key stay:
 
 ```sh
 . /opt/lodestar-v1-crawl-report/names && echo loaded                              # loaded
-docker rm lodestar
+docker rm lodestar                                                                 # or "No such container: lodestar"
 rm -rf "${S:?}/data" "${S:?}/witness" "${S:?}/leaktest"; rm -f "${S:?}/secrets/password" "${S:?}/secrets/salt"
 ```
 

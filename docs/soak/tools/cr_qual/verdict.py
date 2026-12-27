@@ -211,6 +211,7 @@ NEXT = {
     "fix_then_qualify": "a fix, then a fresh qualification; Aggressive isn't run",
     "owner_choice": "the owner chooses, with both presets' figures",
     "new_entry": "a new entry from the runner, and a new VPN login; nothing is retried by itself",
+    "new_run": "a new entry from the runner; nothing is retried by itself",
     "runner_diagnosis": "the runner diagnoses the cause; until then there's no verdict",
 }
 LINES = {
@@ -647,7 +648,8 @@ def next_step(verdict, preset, failed, invalid, lines, candidate=False):
     if verdict == PASS:
         return f"promote_{preset}"
     if verdict == NO_VERDICT:
-        return "runner_diagnosis" if "cause_unclear" in invalid else "new_entry"
+        # A candidate's run keeps the VPN connection, so another needs no login.
+        return "runner_diagnosis" if "cause_unclear" in invalid else "new_run" if candidate else "new_entry"
     if preset == "aggressive":
         return "owner_choice"
     if failed:

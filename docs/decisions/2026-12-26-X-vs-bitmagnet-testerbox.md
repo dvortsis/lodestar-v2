@@ -4,7 +4,7 @@ The release candidate's tests run on testerbox, not on lodestar-host (owner, 202
 
 ## The 24-hour run
 - **One run for two gates** (runner, 2026-12-25): G-v1-crawler and G-v1-soak-linux.
-- **The qualification run's tools judge it,** in a mode of their own, for an entry called `G-v1-crawl-<n>`. The lines and the order of judgement are the same. For a qualification run the tools give the same output as before, to the byte.
+- **The qualification run's tools judge it,** in a mode of their own, for an entry called `G-v1-crawl-<n>`. The lines and the order of judgement are the same. For a qualification run `verdict.py` gives the same output as before, to the byte. `qual.sh` prints one more line, `ok crawler_running`.
 - **The candidate runs as shipped.** No crawler setting is given, and one that comes from outside makes the run no verdict. The qualification set all 13 by hand, so it couldn't show what the program does by itself.
 - **What it must show comes from the qualification's own report** on testerbox, read from the running process's switch gauge then and now (runner). The sheet holds no copy that could go stale.
 - **The published image, by its digest.** The qualification built its image there; here the image users get is what's tested.

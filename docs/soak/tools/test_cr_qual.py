@@ -1199,6 +1199,14 @@ class CandidateTests(RunBase):
                      {"image_id": "sha256:" + "0" * 64}, {"entry_id": "G-cr-qual-3"}, {"preset": "aggressive"}):
             self.assertIsNone(verdict.qualified(self.qualification(**said)), said)
 
+        # A candidate's own PASS is no qualification, also while the runner still has to confirm it.
+        had = verdict.qualified(self.qualification())
+        root = self.qualification(entry_id=CRAWL, next="runner_confirms")
+        qual = {**json.loads((root / "qual.json").read_text()), "entry_id": CRAWL, "qualified": had}
+        self.assertIsNotNone(verdict.check_qual(qual))
+        (root / "qual.json").write_text(json.dumps(qual))
+        self.assertIsNone(verdict.qualified(root))
+
         def change(name, edit):
             root = self.qualification()
             doc = json.loads((root / name).read_text())
@@ -1216,13 +1224,16 @@ class CandidateTests(RunBase):
             self.assertIsNone(verdict.qualified(root), name)
 
     def candidate(self, config=None, **sim):
+        return verdict.judge(self.evidence(config, **sim))
+
+    def evidence(self, config=None, **sim):
         had = {"commit": "9" * 40, "entry_id": "G-cr-qual-2", "preset": "balanced",
                "switches": {**verdict.SWITCHES, "safe_restart": True}}
         root = self.run_of(Sim(**sim), qual={"entry_id": CRAWL, "qualified": had}, watch={"entry_id": CRAWL}, end={"entry_id": CRAWL})
         run = json.loads((root / "run/run.json").read_text())
         run["config"].update({**SHIPPED, **(config or {})})
         (root / "run/run.json").write_text(json.dumps(run))
-        return verdict.judge(verdict.load(root))
+        return verdict.load(root)
 
     def test_a_clean_run_meets_both_gates(self):
         report = self.candidate()
@@ -1240,9 +1251,22 @@ class CandidateTests(RunBase):
                        {"switch_env": {}}, {"env_preset": "balanced"}):
             with self.subTest(config=config):
                 report = self.candidate(config)
-                self.assertEqual((report["verdict"], report["next"]), ("NO VERDICT", "new_entry"))
+                self.assertEqual((report["verdict"], report["next"]), ("NO VERDICT", "new_run"))
+                self.assertNotIn("login", verdict.markdown(report))
                 self.assertIn("settings_from_outside", report["invalid"])
                 self.assertEqual(verdict.problems(report), [])
+
+    def test_a_crash_counts_against_the_candidate_only_as_shipped(self):
+        for config, want in ((None, ("FAIL", "new_candidate")),
+                             ({"switch_env": {**SHIPPED["switch_env"], "utp": "true"}}, ("NO VERDICT", "new_run"))):
+            with self.subTest(config=config):
+                ev = self.evidence(config)
+                ev["result"].update(reason="process_exited_101", shutdown={"exit_code": 101})
+                ev["end"] = {**ev["end"], "exit_code": 101}
+                ev["segment"].pop("numerator", None)
+                ev["watch"] = verdict.check_watch({**WATCH, "entry_id": CRAWL, "stop": "lodestar_exited"})
+                report = verdict.judge(ev)
+                self.assertEqual((report["verdict"], report["next"]), want)
 
     def test_the_qualified_switches_are_the_ones_it_must_show(self):
         sim = Sim()
@@ -1936,6 +1960,29 @@ class RealWatchTests(unittest.TestCase):
                     for number, handler in old.items():
                         signal.signal(number, handler)
                 self.assertEqual((code, json.loads((Path(temp) / "watch.json").read_text())["stop"]), (1, want))
+
+
+class CandidateSheetTests(unittest.TestCase):
+    """The candidate's run uses a VPN connection that only the owner can make again."""
+
+    SHEET = (HERE.parents[2] / "docs/operations/v1-testerbox/crawl.md").read_text()
+
+    def test_no_command_in_it_takes_the_connection_away(self):
+        commands = re.findall(r"(?ms)^```sh\n(.*?)^```", self.SHEET) + re.findall(r"`([^`\n]+)`", self.SHEET)
+        self.assertGreater(len(commands), 20)
+        for command in commands:
+            for line in command.splitlines():
+                with self.subTest(line=line):
+                    self.assertNotRegex(line, r"compose\b.*\b(down|rm|stop|kill)\b")
+                    self.assertNotRegex(line, r"docker (container )?(stop|kill|rm|restart)\b.*\bgluetun(?!-check)")
+                    self.assertNotRegex(line, r"docker (system|container|volume) prune")
+                    if re.search(r"\b(rm|mv|shred|truncate)\b", line):
+                        self.assertNotRegex(line, r"wg0|/secrets(?!/(password|salt)\b)|\$\{?S(:\?)?\}?\"?(/\*?)?( |;|$)")
+
+    def test_it_sends_nobody_to_the_other_sheets_commands(self):
+        links = re.findall(r"\]\(\.\./crawler-qual/[^)]*\)", self.SHEET)
+        self.assertEqual(links, ["](../crawler-qual/README.md#rules)"])
+        self.assertNotIn("/opt/lodestar-qual-report/names", self.SHEET)
 
 
 class ChangeListTests(unittest.TestCase):

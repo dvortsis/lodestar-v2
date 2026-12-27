@@ -139,7 +139,7 @@ The runner asked for every field (2026-12-22), after its review found some that 
 | | `settings`, `config`, `round1`, `clock`, `checklist` | Judged by the analyzer: window, preset, switches, witness, clock, updates and backups |
 | | `settings.intensity`, `config.unknown_switch_env` | Judged: the preset the collector took its own limits from, and no crawler variable it doesn't know |
 | | `effective_switches`, `switches`, `switch_sources`, `settings_api`, `config.config_file`, `config.env_preset`, `config.witness` with `configured`, `host_mounted` and `outside_data_dir` | Judged by the analyzer: the settings in effect |
-| | `config.switch_env` | Not used: what the environment said. The switches in effect decide |
+| | `config.switch_env` | Not used for a qualification: what the environment said. The switches in effect decide. For a release candidate (an entry `G-v1-crawl-<n>`) it's judged: nothing may set a switch from outside (X-vs-bitmagnet-testerbox) |
 | | `settings.mode`, `run_kind`, `rehearsal`, `baseline_hours`, `warmup_minutes`, `hour_seconds`, `spec_commit` | Judged by the analyzer: the kind of run and its window |
 | | `leg`, `treatment`, `sample_seconds`, `spec`, `storage_guardrails`, `start_free_bytes`, `warn_free_bytes`, `stop_free_bytes`, `check_seconds`, `stop_instance_at_end`, `memory_stop_basis` | Not used: how the collector was set up. Gaps between readings are judged themselves |
 | | `effective_switches_read_at_elapsed`, `settings.round1`, `settings_api.restart_pending` | Not used: the hourly readings check the settings again, and the limits follow from the preset |
