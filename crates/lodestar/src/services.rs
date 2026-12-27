@@ -326,6 +326,10 @@ impl Services {
                     crate::unix_now(),
                 )?;
                 floor::report(&control)?;
+                // A drop by file sizes whose confirmation was taken back
+                // while the batch that dropped it was under way: nothing
+                // holds it any more. If this fails it stays refused.
+                let _ = control.release_unfounded(|_| {});
                 drop(control);
                 // Swarm stats for search and the writer (§7): last run's
                 // snapshot, or rebuilt from SQLite after a crash.
@@ -850,7 +854,11 @@ impl Services {
                     .clone()
                     .zip(dht_ops_node)
                     .map(|(stats, node)| ops::DhtReport { stats, node }),
-            ),
+            )
+            .on_source_saved({
+                let settings = settings.clone();
+                move || settings.source_saved()
+            }),
         );
         let (companion_wiring, guided_api) = match &companions {
             Some(c) => crate::companion_wiring::serve(

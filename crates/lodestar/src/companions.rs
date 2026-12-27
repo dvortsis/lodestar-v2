@@ -1233,13 +1233,13 @@ impl Routes for CompanionRoutes {
                     match configure::InterfaceName::parse(name) {
                         Ok(iface) => (
                             self.factory
-                                .build(&label, &Egress::Interface(name.clone()), none())
+                                .build(label, &Egress::Interface(name.clone()), none())
                                 .await,
                             Some(configure::Route::Interface(iface)),
                         ),
                         Err(_) => (
                             self.factory.unavailable(
-                                &label,
+                                label,
                                 RouteKind::Interface,
                                 DownReason::InvalidInterface,
                                 none(),
@@ -1249,11 +1249,11 @@ impl Routes for CompanionRoutes {
                     }
                 }
                 (Ok(EgressSetting::Direct), None) => (
-                    self.factory.build(&label, &Egress::Direct, none()).await,
+                    self.factory.build(label, &Egress::Direct, none()).await,
                     Some(configure::Route::Direct),
                 ),
                 (Ok(EgressSetting::Socks5(spec)), _) => {
-                    let (e, built) = self.factory.build_socks5(&label, spec, none()).await;
+                    let (e, built) = self.factory.build_socks5(label, spec, none()).await;
                     let config = match built {
                         Some(Egress::Socks5 { proxy, .. }) => {
                             Socks5Proxy::new(proxy).ok().map(configure::Route::Socks5)
@@ -1264,7 +1264,7 @@ impl Routes for CompanionRoutes {
                 }
                 (Err(Unreadable), _) => (
                     self.factory.unavailable(
-                        &label,
+                        label,
                         RouteKind::Socks5,
                         DownReason::SettingUnreadable,
                         none(),

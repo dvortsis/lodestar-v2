@@ -24,7 +24,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use lodestar_update::semver::Version;
-use lodestar_update::{Overlay, Sha256};
+use lodestar_update::{Overlay, Sha256, SignedStatement};
 use sha2::Digest as _;
 
 use super::layout::{self, Bin};
@@ -126,6 +126,16 @@ pub fn verify(bin: &Bin, version: &Version) -> Result<Verified, Refusal> {
         program,
         unsealed,
     })
+}
+
+/// The key statements in the manifest of the overlay `version`, unchecked:
+/// [`Loaded::raised_by`](super::trust_file::Loaded::raised_by) takes only
+/// what the recovery key signed. None when the manifest can't be read.
+pub fn carried(bin: &Bin, version: &Version) -> Vec<SignedStatement> {
+    let path = bin.overlay(version).join(MANIFEST);
+    read_capped(&path, lodestar_update::doc::MAX_MANIFEST as u64)
+        .map(|m| lodestar_update::doc::carried_statements(&m))
+        .unwrap_or_default()
 }
 
 /// Whether `overlay`'s signer is revoked: by a statement after this

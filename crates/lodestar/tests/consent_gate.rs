@@ -13,12 +13,15 @@
 #![cfg(unix)]
 
 use std::io::{BufRead, Read, Write};
-use std::net::{TcpListener, TcpStream};
+#[cfg(target_os = "linux")]
+use std::net::TcpListener;
+use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
 use lodestar_store::unverified::Network;
 use lodestar_store::{Store, StoreConfig};
 use serde_json::Value;
@@ -315,11 +318,16 @@ fn a_source_that_needs_consent_cant_be_turned_on_and_one_that_doesnt_can() {
 
 /// A stand-in indexer manager on 127.0.0.1: answers with Prowlarr's
 /// recorded pages and keeps the head of every request it gets.
+///
+/// For Linux only: Lodestar sends a key to a program on this computer only
+/// when it can tell which one is listening, and macOS doesn't say.
+#[cfg(target_os = "linux")]
 struct Manager {
     origin: String,
     heads: Arc<Mutex<Vec<String>>>,
 }
 
+#[cfg(target_os = "linux")]
 impl Manager {
     fn start() -> Manager {
         let page = |name: &str| {
@@ -369,6 +377,7 @@ impl Manager {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn error_code(r: &str) -> String {
     let v: Value = serde_json::from_str(body(r)).unwrap();
     v["error"]["code"].as_str().unwrap_or_default().to_owned()
@@ -380,6 +389,7 @@ fn error_code(r: &str) -> String {
 /// only the saved address, with the key, and what a private indexer
 /// reported is private. Its key is never echoed or logged, and removing it
 /// turns the source off at once.
+#[cfg(target_os = "linux")] // see `Manager`
 #[test]
 fn prowlarr_is_turned_on_with_an_address_a_key_and_the_password() {
     const KEY: &str = "0123456789abcdef0123456789abcdef";
@@ -609,6 +619,7 @@ fn prowlarr_is_turned_on_with_an_address_a_key_and_the_password() {
 /// needs (X-healthz-sources): an indexer manager with a wrong path, an
 /// address changed while it was on and a source turned off leave them green.
 /// The update's check asks the same `/healthz`.
+#[cfg(target_os = "linux")] // see `Manager`
 #[test]
 fn a_sources_trouble_leaves_the_health_check_green() {
     let manager = Manager::start();
@@ -670,5 +681,59 @@ fn a_sources_trouble_leaves_the_health_check_green() {
     assert_eq!(status(&r), 200, "{r}");
     assert_eq!(s.source("arr_webhooks")["health"]["running"], false);
     green(&s, "turned off while running");
+    s.stop();
+}
+
+/// X-source-says-listener: an approval for the port of the saved Prowlarr
+/// address is kept across a start and an unrelated Integrations save, and
+/// taken back once the address is saved with another port. One for a port
+/// nothing names isn't read back.
+#[test]
+fn an_approval_for_the_indexer_managers_port_lasts_as_long_as_its_address() {
+    use lodestar_companions::guided::StoredListener;
+    use lodestar_companions::loopback::{Account, Listener};
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Server::start(dir.path(), true);
+    let id = s.source("prowlarr")["id"].as_u64().unwrap();
+    let save = |s: &Server, port: u16| {
+        let r = s.patch(
+            id,
+            &format!(
+                r#"{{"config":{{"url":"http://127.0.0.1:{port}","manager":"prowlarr"}},"password":"{PASSWORD}"}}"#
+            ),
+        );
+        assert_eq!(status(&r), 200, "{r}");
+    };
+    save(&s, 9696);
+    s.stop();
+    drop(s);
+    {
+        let mut store =
+            Store::open(dir.path().join("lodestar.db"), StoreConfig::default()).unwrap();
+        for port in [9696, 9117] {
+            let row = StoredListener::of(port, &Listener::Account(Account::Uid(4242))).to_row();
+            store
+                .set_settings_text(&[(&format!("integrations.listener.{port}"), &row)])
+                .unwrap();
+        }
+    }
+    let approved = |s: &Server| -> Vec<u64> {
+        let r = s.send("GET", "/api/v1/settings/listeners", "");
+        let v: Value = serde_json::from_str(body(&r)).unwrap();
+        let list = v["approvals"].as_array().unwrap();
+        list.iter().map(|l| l["port"].as_u64().unwrap()).collect()
+    };
+    let mut s = Server::start(dir.path(), false);
+    assert_eq!(approved(&s), [9696]);
+    // The source isn't refused, so it names nobody.
+    let r = s.send("POST", &format!("/api/v1/sources/{id}/listener"), "{}");
+    assert_eq!((status(&r), body(&r)), (200, "{}"), "{r}");
+    let clients = r#"{"clients":[{"id":"home","name":"Home","kind":"transmission","url":"http://127.0.0.1:9091/"}],"default_client":"home"}"#;
+    let r = s.send("PATCH", "/api/v1/settings/integrations", clients);
+    assert_eq!(status(&r), 200, "{r}");
+    save(&s, 9696);
+    assert_eq!(approved(&s), [9696]);
+    save(&s, 9697);
+    assert_eq!(approved(&s), [] as [u64; 0]);
     s.stop();
 }

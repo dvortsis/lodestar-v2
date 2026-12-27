@@ -23,6 +23,7 @@ proptest! {
     fn parsers_never_panic(data in proptest::collection::vec(any::<u8>(), 0..2048)) {
         let _ = Envelope::parse(&data);
         let _ = ManifestBody::parse(&data);
+        let _ = crate::doc::carried_statements(&data);
         let _ = StatementBody::parse(&data);
         let _ = FreshnessBody::parse(&data);
         let _ = TrustState::load(&data, &embedded());

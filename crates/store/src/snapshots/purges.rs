@@ -34,7 +34,7 @@ use std::time::Instant;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{TAKEN_MARGIN, has_table};
+use super::{Raw, TAKEN_MARGIN, has_table};
 use crate::Result;
 use crate::import::{Completeness, Privacy, Verification, repair};
 
@@ -49,7 +49,7 @@ pub(crate) const PURGED_WORKER_KEY: &str = "workers.purged.";
 /// to the same key.
 pub(crate) const NEXT_WORKER_FLOOR_KEY: &str = "workers.next_floor";
 /// The coordinator's next worker id (`lodestar_cluster`'s, as text).
-const NEXT_WORKER_KEY: &str = "cluster.next_worker";
+pub(super) const NEXT_WORKER_KEY: &str = "cluster.next_worker";
 /// In a snapshot: when the purge it has done ran, by kind: this, then
 /// the plugin, network or worker.
 const SCRUBBED_KEY: &str = "snapshot.source_purged.";
@@ -113,17 +113,16 @@ impl Records {
 
 /// A setting holding a whole number, as an integer or as its text; `None`
 /// for anything else.
-fn integer_setting(conn: &Connection, key: &str) -> rusqlite::Result<Option<i64>> {
-    use rusqlite::types::Value;
+pub(super) fn integer_setting(conn: &Connection, key: &str) -> rusqlite::Result<Option<i64>> {
     let value = conn
         .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
-            r.get::<_, Value>(0)
+            Ok(Raw::from(r.get_ref(0)?))
         })
         .optional()?;
     Ok(match value {
-        Some(Value::Integer(n)) => Some(n),
-        Some(Value::Text(t)) => t.parse().ok(),
-        _ => None,
+        Some(Raw::Integer(n)) => Some(n),
+        Some(text) => text.text().and_then(|t| t.parse().ok()),
+        None => None,
     })
 }
 
@@ -134,28 +133,24 @@ fn named(conn: &Connection, prefix: &str) -> rusqlite::Result<Vec<(String, i64)>
          WHERE substr(key, 1, ?2) = ?1 AND typeof(value) = 'integer'",
     )?;
     let rows = stmt.query_map(params![prefix, prefix.chars().count() as i64], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        // A name that isn't UTF-8 is none of the program's.
+        let name = r.get_ref(0)?.as_str().ok().map(str::to_owned);
+        Ok((name, r.get::<_, i64>(1)?))
     })?;
-    rows.collect()
+    let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(name, at)| Some((name?, at)))
+        .collect())
 }
 
 /// `prefix<n>` settings with integer values, as `(n, value)`.
 fn keyed(conn: &Connection, prefix: &str) -> rusqlite::Result<Vec<(i64, i64)>> {
-    let mut stmt = conn.prepare(
-        "SELECT substr(key, ?2 + 1), value FROM settings
-         WHERE substr(key, 1, ?2) = ?1 AND typeof(value) = 'integer'",
-    )?;
-    let rows = stmt.query_map(params![prefix, prefix.chars().count() as i64], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-    })?;
-    let mut out = Vec::new();
-    for row in rows {
-        let (n, at) = row?;
-        if let Ok(n) = n.parse() {
-            out.push((n, at));
-        }
-    }
-    Ok(out)
+    let rows = named(conn, prefix)?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(n, at)| Some((n.parse().ok()?, at)))
+        .collect())
 }
 
 /// A purge a snapshot is due.

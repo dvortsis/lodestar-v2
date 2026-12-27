@@ -9,6 +9,8 @@
 //!   those of every verified overlay), with high-water marks from the
 //!   newest verified overlay of each channel: the floor's
 //!   statements still count.
+//! - **Installed versions' manifests** give their key statements too, each
+//!   checked against the recovery key, and no mark ([`Loaded::raised_by`]).
 //! - **Found:** raised to that floor too (statements and marks), and written
 //!   again when that changed it.
 //! - **Not saved** (a full disk): the state is kept in memory and counts in
@@ -24,7 +26,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use lodestar_update::trust::{MAX_TRUST, OverlayMark};
-use lodestar_update::{Embedded, TrustState};
+use lodestar_update::{Embedded, SignedStatement, TrustState};
 
 use super::layout::Bin;
 
@@ -54,6 +56,27 @@ impl Loaded {
 
     pub fn damaged(&self) -> bool {
         matches!(self, Loaded::Damaged(_))
+    }
+
+    /// The state raised by the key statements in `carried`, as far as the
+    /// recovery key signed them and their time has come
+    /// ([`lodestar_update::Chain::extend_signed`]): a list that doesn't fit
+    /// changes nothing. They give no mark. A damaged state stays damaged.
+    // Windows has no overlays.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub fn raised_by(self, embedded: &Embedded, carried: &[SignedStatement], now: u64) -> Loaded {
+        let Ok(mut chain) = self.state().chain(embedded) else {
+            return self;
+        };
+        if chain.extend_signed(carried, now) == 0 {
+            return self;
+        }
+        let state = self.state().advance(&chain);
+        match self {
+            Loaded::Damaged(_) => Loaded::Damaged(state),
+            Loaded::Rebuilt(_) => Loaded::Rebuilt(state),
+            Loaded::Found(_) | Loaded::Raised(_) => Loaded::Raised(state),
+        }
     }
 
     /// Whether `channel` has had a manifest: it has a high-water mark.
@@ -304,6 +327,53 @@ mod tests {
             save(dir.path(), &again, again.state().clone()).unwrap(),
             None
         );
+    }
+
+    /// Key statements raise the state as far as the recovery key signed
+    /// them, whichever way it was loaded, and give no mark. Others change
+    /// nothing.
+    #[test]
+    fn statements_signed_by_the_recovery_key_raise_the_state() {
+        const NOW: u64 = 1_000;
+        let (t, e) = trust();
+        let k5 = TestKey::new(5);
+        let signed = statement(&t.recovery, 1, Role::Release, &k5.public(), 1);
+        let other = statement(&k5, 2, Role::Release, &TestKey::new(6).public(), 1);
+        let state = TrustState::rebuild(&e, &[]).unwrap();
+        for wrap in [
+            Loaded::Found,
+            Loaded::Raised,
+            Loaded::Rebuilt,
+            Loaded::Damaged,
+        ] {
+            let from = wrap(state.clone());
+            let damaged = from.damaged();
+            let raised = from.raised_by(&e, &[signed.clone(), other.clone()], NOW);
+            assert_eq!(raised.damaged(), damaged);
+            assert_eq!(raised.state().seq, 1);
+            let kept: Vec<_> = raised.state().statements.iter().map(|s| &s.body).collect();
+            assert_eq!(kept, [&signed.body]);
+            assert_eq!(raised.state().marks(Channel::Stable).hwm_ts, 1);
+            // Again, and with nothing it can take: as it was.
+            let again = raised.state().clone();
+            let ahead = NOW + lodestar_update::MAX_AHEAD + 1;
+            let next = TestKey::new(7).public();
+            let ahead = statement(&t.recovery, 2, Role::Release, &next, ahead);
+            let mut raised = raised;
+            for none in [
+                vec![],
+                vec![signed.clone()],
+                vec![other.clone()],
+                vec![ahead],
+            ] {
+                raised = raised.raised_by(&e, &none, NOW);
+                assert_eq!(raised.state(), &again);
+            }
+        }
+        let found = Loaded::Found(state.clone()).raised_by(&e, &[signed], NOW);
+        assert!(matches!(found, Loaded::Raised(_)));
+        let found = Loaded::Found(state).raised_by(&e, &[other], NOW);
+        assert!(matches!(found, Loaded::Found(_)));
     }
 
     /// A kept state behind the file still gives its marks, and changes

@@ -952,6 +952,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/filters/confirmed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The torrents you confirmed or reported as abuse material, by hash,
+         *     newest first, never with names; with what each also blocks by its file
+         *     sizes. `remove_cs1` with an entry's `hashes` takes it back.
+         */
+        get: operations["getFilterConfirmed"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/filters/fixtures": {
         parameters: {
             query?: never;
@@ -1058,6 +1079,27 @@ export interface paths {
          *     decisions per rule.
          */
         get: operations["getFilterQueue"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/filters/same-sizes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * How many stored torrents have the same file sizes as `hash`, which
+         *     confirming or reporting it would remove. Read beside the preview, which
+         *     doesn't wait for it.
+         */
+        get: operations["getFilterSameSizes"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2439,6 +2481,31 @@ export interface paths {
         patch: operations["patchSourceCredentials"];
         trace?: never;
     };
+    "/sources/{id}/listener": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Names the one listener on this computer that a source was refused at,
+         *     so `POST /settings/listener/approve` can approve it for its port, as
+         *     after a connection test. Nothing is sent to it, and nothing is taken
+         *     from the request: the address is the source's saved one. `listener` is
+         *     left out while the source's last check wasn't refused as
+         *     `listener_untrusted`, while its settings wait for a restart, and when
+         *     there isn't one listener there to name.
+         */
+        post: operations["nameSourceListener"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sources/{id}/purge": {
         parameters: {
             query?: never;
@@ -3500,7 +3567,8 @@ export interface components {
             /**
              * @description `core_switch` off, `remove_rule`, `unsubscribe`,
              *     `pause_subscription` off, `resolve_held` accepted: hashes released
-             *     from quarantine and tombstones.
+             *     from quarantine and tombstones. `remove_cs1`: hashes only its file
+             *     sizes had dropped.
              */
             released?: number;
             /** @description `remove_cs1`: hashes removed. */
@@ -3515,6 +3583,12 @@ export interface components {
         };
         /** @description A change's assessment (§20.10, §20.11). Field order: see [`Preview`]. */
         Assessment: {
+            /**
+             * @description For `confirm` and `report_abuse`: it also blocks every torrent with
+             *     the same file sizes. Left out when it blocks only the torrents
+             *     named.
+             */
+            blocks_sizes?: components["schemas"]["BlocksSizes"];
             /**
              * @description The password is needed (every weakening change, and marking a list
              *     as part of the locked floor).
@@ -3836,6 +3910,16 @@ export interface components {
             until?: number | null;
             /** @description The release to install first (`upgrade_path`). */
             via?: string | null;
+        };
+        /**
+         * @description The payload whose file sizes a confirmation blocks: null for one held
+         *     before its sizes were kept.
+         */
+        BlocksSizes: {
+            /** Format: int64 */
+            bytes: number | null;
+            /** Format: int64 */
+            files: number | null;
         };
         /** @enum {string} */
         Bucket: "hour" | "day";
@@ -4934,6 +5018,48 @@ export interface components {
              *     `confirm_required`.
              */
             password?: string;
+        };
+        /**
+         * @description `GET /filters/confirmed`: the torrents you confirmed or reported as
+         *     abuse material (no names: none is kept).
+         */
+        Confirmed: {
+            entries: components["schemas"]["ConfirmedEntry"][];
+            /** @description The next page, if there is one: pass as `cursor`. */
+            next_cursor: string | null;
+        };
+        ConfirmedEntry: {
+            /** Format: int64 */
+            added_at: number;
+            /** @description What it blocks by file sizes besides the torrent itself. */
+            by_sizes: components["schemas"]["ConfirmedSizes"][];
+            /** @description The torrent's hashes on the list: both of a hybrid's. */
+            hashes: string[];
+            /**
+             * @description Reported from the library, rather than confirmed in the review
+             *     queue.
+             */
+            reported: boolean;
+        };
+        ConfirmedSizes: {
+            /**
+             * Format: int64
+             * @description The files' size together; null when it was marked before sizes were
+             *     kept.
+             */
+            bytes: number | null;
+            /**
+             * Format: int64
+             * @description Hashes dropped for these sizes that are still blocked.
+             */
+            dropped: number;
+            /** Format: int64 */
+            files: number | null;
+            /**
+             * @description Another entry blocks the same sizes: they stay blocked when this
+             *     one is taken back.
+             */
+            shared: boolean;
         };
         /** @description One of your lists and its own figures. */
         ConnectedList: {
@@ -9367,6 +9493,14 @@ export interface components {
              */
             withdrawn: boolean;
         };
+        /** @description `GET /filters/same-sizes`. */
+        SameSizes: {
+            /**
+             * @description Stored torrents with the same file sizes, 100,000 at most; null when
+             *     the search index can't say, or when it would block no others.
+             */
+            stored: number | null;
+        };
         /** @description One example torrent for `POST /filters/test`, never stored or logged. */
         Sample: {
             files?: components["schemas"]["SampleFile"][];
@@ -11040,7 +11174,11 @@ export interface components {
              *     `blocked`: the source refused it (401, 403, or a `Retry-After`), so
              *     nothing was sent. `transport`: no answer. `egress`: its egress is
              *     down. `setup`: nothing was sent because it can't reach the source
-             *     yet (an address it can't use, a companion not ready). `no_items`: a
+             *     yet (an address it can't use, a companion not ready).
+             *     `listener_untrusted`: nothing was sent, because another account on
+             *     this computer, or a companion Lodestar runs, listens at its address
+             *     (`POST /sources/{id}/listener` names it). `listener_unverified`: the
+             *     same, where who listens can't be told. `no_items`: a
              *     page whose every item was skipped. `not_a_feed`: an answer that
              *     isn't a feed (an HTML challenge or login page, a body cut short).
              *     `api_error`:
@@ -11220,6 +11358,15 @@ export interface components {
          */
         SourceList: {
             sources: components["schemas"]["Source"][];
+        };
+        /** @description `POST /sources/{id}/listener`: who listens where the source was refused. */
+        SourceListener: {
+            /**
+             * @description The one listener on this computer at the source's address that
+             *     isn't trusted, which `POST /settings/listener/approve` can approve
+             *     for its port. Absent when there's none to name.
+             */
+            listener?: components["schemas"]["CompanionListener"];
         };
         /**
          * @description `PATCH /sources/{id}`. Fields left out keep their values. A new
@@ -15801,6 +15948,40 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    getFilterConfirmed: {
+        parameters: {
+            query?: {
+                /** @description The previous page's `next_cursor`. */
+                cursor?: string;
+                /** @description Rows per page: 1–1000, 1000 by default. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Confirmed"];
+                };
+            };
+            /** @description `repeated_parameter` (a parameter sent more than once), `bad_parameter` (`limit` isn't a whole number), `bad_limit` (`limit` outside 1–1000) or `bad_cursor` (not one of this list's). Each names the parameter at fault in `field` where there is one. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     getFilterFixtures: {
         parameters: {
             query?: never;
@@ -15925,7 +16106,7 @@ export interface operations {
             query?: {
                 /** @description The previous page's `next_cursor`. */
                 cursor?: string;
-                /** @description Quarantine rows per page: 1–1000, 1000 by default. */
+                /** @description Rows per page: 1–1000, 1000 by default. */
                 limit?: number;
             };
             header?: never;
@@ -15943,6 +16124,38 @@ export interface operations {
                 };
             };
             /** @description `repeated_parameter` (a parameter sent more than once), `bad_parameter` (`limit` isn't a whole number), `bad_limit` (`limit` outside 1–1000) or `bad_cursor` (not a review-queue cursor). Each names the parameter at fault in `field` where there is one. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getFilterSameSizes: {
+        parameters: {
+            query: {
+                /** @description A 40-character hex info hash. */
+                hash: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SameSizes"];
+                };
+            };
+            /** @description `bad_hash`, or `repeated_parameter`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18859,6 +19072,65 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Source"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    nameSourceListener: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The source's id, as `GET /sources` lists it. */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceListener"];
+                };
+            };
+            /** @description `cross_origin`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unknown_source`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unsupported_media_type`: not `application/json`. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `tests_busy`: four connection tests are running already; try again shortly. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             default: components["responses"]["Error"];

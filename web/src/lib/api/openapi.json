@@ -4033,6 +4033,67 @@
         ]
       }
     },
+    "/filters/confirmed": {
+      "get": {
+        "tags": [
+          "filters"
+        ],
+        "summary": "The torrents you confirmed or reported as abuse material, by hash,\nnewest first, never with names; with what each also blocks by its file\nsizes. `remove_cs1` with an entry's `hashes` takes it back.",
+        "operationId": "getFilterConfirmed",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The previous page's `next_cursor`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Rows per page: 1–1000, 1000 by default.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Confirmed"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (`limit` isn't a whole number), `bad_limit` (`limit` outside 1–1000) or `bad_cursor` (not one of this list's). Each names the parameter at fault in `field` where there is one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/filters/fixtures": {
       "get": {
         "tags": [
@@ -4255,7 +4316,7 @@
           {
             "name": "limit",
             "in": "query",
-            "description": "Quarantine rows per page: 1–1000, 1000 by default.",
+            "description": "Rows per page: 1–1000, 1000 by default.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -4277,6 +4338,56 @@
           },
           "400": {
             "description": "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (`limit` isn't a whole number), `bad_limit` (`limit` outside 1–1000) or `bad_cursor` (not a review-queue cursor). Each names the parameter at fault in `field` where there is one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/filters/same-sizes": {
+      "get": {
+        "tags": [
+          "filters"
+        ],
+        "summary": "How many stored torrents have the same file sizes as `hash`, which\nconfirming or reporting it would remove. Read beside the preview, which\ndoesn't wait for it.",
+        "operationId": "getFilterSameSizes",
+        "parameters": [
+          {
+            "name": "hash",
+            "in": "query",
+            "description": "A 40-character hex info hash.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SameSizes"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`bad_hash`, or `repeated_parameter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8907,6 +9018,88 @@
         ]
       }
     },
+    "/sources/{id}/listener": {
+      "post": {
+        "tags": [
+          "crawler"
+        ],
+        "summary": "Names the one listener on this computer that a source was refused at,\nso `POST /settings/listener/approve` can approve it for its port, as\nafter a connection test. Nothing is sent to it, and nothing is taken\nfrom the request: the address is the source's saved one. `listener` is\nleft out while the source's last check wasn't refused as\n`listener_untrusted`, while its settings wait for a restart, and when\nthere isn't one listener there to name.",
+        "operationId": "nameSourceListener",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The source's id, as `GET /sources` lists it.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceListener"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`cross_origin`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_source`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: not `application/json`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`tests_busy`: four connection tests are running already; try again shortly.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/sources/{id}/purge": {
       "post": {
         "tags": [
@@ -12130,7 +12323,7 @@
           },
           "released": {
             "type": "integer",
-            "description": "`core_switch` off, `remove_rule`, `unsubscribe`,\n`pause_subscription` off, `resolve_held` accepted: hashes released\nfrom quarantine and tombstones.",
+            "description": "`core_switch` off, `remove_rule`, `unsubscribe`,\n`pause_subscription` off, `resolve_held` accepted: hashes released\nfrom quarantine and tombstones. `remove_cs1`: hashes only its file\nsizes had dropped.",
             "minimum": 0
           },
           "removed": {
@@ -12162,6 +12355,10 @@
           "neutralize"
         ],
         "properties": {
+          "blocks_sizes": {
+            "$ref": "#/components/schemas/BlocksSizes",
+            "description": "For `confirm` and `report_abuse`: it also blocks every torrent with\nthe same file sizes. Left out when it blocks only the torrents\nnamed."
+          },
           "confirm": {
             "type": "boolean",
             "description": "The password is needed (every weakening change, and marking a list\nas part of the locked floor)."
@@ -13100,6 +13297,32 @@
               "null"
             ],
             "description": "The release to install first (`upgrade_path`)."
+          }
+        }
+      },
+      "BlocksSizes": {
+        "type": "object",
+        "description": "The payload whose file sizes a confirmation blocks: null for one held\nbefore its sizes were kept.",
+        "required": [
+          "bytes",
+          "files"
+        ],
+        "properties": {
+          "bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "files": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -15675,6 +15898,100 @@
           "password": {
             "type": "string",
             "description": "The admin password, every time. Without it the answer is 428\n`confirm_required`."
+          }
+        }
+      },
+      "Confirmed": {
+        "type": "object",
+        "description": "`GET /filters/confirmed`: the torrents you confirmed or reported as\nabuse material (no names: none is kept).",
+        "required": [
+          "entries",
+          "next_cursor"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConfirmedEntry"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The next page, if there is one: pass as `cursor`."
+          }
+        }
+      },
+      "ConfirmedEntry": {
+        "type": "object",
+        "required": [
+          "added_at",
+          "by_sizes",
+          "hashes",
+          "reported"
+        ],
+        "properties": {
+          "added_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "by_sizes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConfirmedSizes"
+            },
+            "description": "What it blocks by file sizes besides the torrent itself."
+          },
+          "hashes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The torrent's hashes on the list: both of a hybrid's."
+          },
+          "reported": {
+            "type": "boolean",
+            "description": "Reported from the library, rather than confirmed in the review\nqueue."
+          }
+        }
+      },
+      "ConfirmedSizes": {
+        "type": "object",
+        "required": [
+          "bytes",
+          "dropped",
+          "files",
+          "shared"
+        ],
+        "properties": {
+          "bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The files' size together; null when it was marked before sizes were\nkept.",
+            "minimum": 0
+          },
+          "dropped": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Hashes dropped for these sizes that are still blocked.",
+            "minimum": 0
+          },
+          "files": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "shared": {
+            "type": "boolean",
+            "description": "Another entry blocks the same sizes: they stay blocked when this\none is taken back."
           }
         }
       },
@@ -24338,6 +24655,23 @@
           }
         }
       },
+      "SameSizes": {
+        "type": "object",
+        "description": "`GET /filters/same-sizes`.",
+        "required": [
+          "stored"
+        ],
+        "properties": {
+          "stored": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Stored torrents with the same file sizes, 100,000 at most; null when\nthe search index can't say, or when it would block no others.",
+            "minimum": 0
+          }
+        }
+      },
       "Sample": {
         "type": "object",
         "description": "One example torrent for `POST /filters/test`, never stored or logged.",
@@ -27168,7 +27502,7 @@
               "string",
               "null"
             ],
-            "description": "Why its last poll gave nothing, as a code; null when it was fine or\nit hasn't polled. `http_status`: an answer other than a page.\n`blocked`: the source refused it (401, 403, or a `Retry-After`), so\nnothing was sent. `transport`: no answer. `egress`: its egress is\ndown. `setup`: nothing was sent because it can't reach the source\nyet (an address it can't use, a companion not ready). `no_items`: a\npage whose every item was skipped. `not_a_feed`: an answer that\nisn't a feed (an HTML challenge or login page, a body cut short).\n`api_error`:\nthe service answered with an error. `state_unsaved`: its poll times\ncan't be saved, so a restart may poll early."
+            "description": "Why its last poll gave nothing, as a code; null when it was fine or\nit hasn't polled. `http_status`: an answer other than a page.\n`blocked`: the source refused it (401, 403, or a `Retry-After`), so\nnothing was sent. `transport`: no answer. `egress`: its egress is\ndown. `setup`: nothing was sent because it can't reach the source\nyet (an address it can't use, a companion not ready).\n`listener_untrusted`: nothing was sent, because another account on\nthis computer, or a companion Lodestar runs, listens at its address\n(`POST /sources/{id}/listener` names it). `listener_unverified`: the\nsame, where who listens can't be told. `no_items`: a\npage whose every item was skipped. `not_a_feed`: an answer that\nisn't a feed (an HTML challenge or login page, a body cut short).\n`api_error`:\nthe service answered with an error. `state_unsaved`: its poll times\ncan't be saved, so a restart may poll early."
           },
           "last_parse": {
             "oneOf": [
@@ -27407,6 +27741,16 @@
               "version": "0.0.0"
             }
           ]
+        }
+      },
+      "SourceListener": {
+        "type": "object",
+        "description": "`POST /sources/{id}/listener`: who listens where the source was refused.",
+        "properties": {
+          "listener": {
+            "$ref": "#/components/schemas/CompanionListener",
+            "description": "The one listener on this computer at the source's address that\nisn't trusted, which `POST /settings/listener/approve` can approve\nfor its port. Absent when there's none to name."
+          }
         }
       },
       "SourcePatch": {

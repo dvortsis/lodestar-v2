@@ -424,6 +424,10 @@ fn migrates_a_v4_database_with_data() {
                  ALTER TABLE fetch_queue DROP COLUMN holder;
                  DROP TABLE notify_deliveries;
                  ALTER TABLE torrents DROP COLUMN legacy_enc;
+                 DROP TABLE cs_drop_reports; DROP TABLE cs_sig_drops; DROP INDEX cs_hashes_own;
+                 ALTER TABLE cs_hashes DROP COLUMN imported;
+                 ALTER TABLE cs_sigs DROP COLUMN files; ALTER TABLE cs_sigs DROP COLUMN bytes;
+                 ALTER TABLE quarantine DROP COLUMN files; ALTER TABLE quarantine DROP COLUMN bytes;
                  DROP TABLE cs_sig_hashes; ALTER TABLE quarantine DROP COLUMN sig;
                  DROP TRIGGER paired_tombstoned; DROP TRIGGER paired_quarantined;
                  DROP TRIGGER paired_floored; DROP TABLE swarm_pair_keys; DROP TABLE floor_lists_delta;

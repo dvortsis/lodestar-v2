@@ -35,3 +35,6 @@ workspace = true
 [dev-dependencies]
 proptest = "1.11.0"
 tokio = { version = "1.54.1", features = ["sync", "time", "rt", "macros", "test-util", "net", "io-util"] }
+# What the log says of a refused listener (tests/listener_log.rs).
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt"] }

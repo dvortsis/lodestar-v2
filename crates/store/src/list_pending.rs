@@ -196,6 +196,13 @@ const COPY_QUARANTINE_SECS: i64 = 30 * 86_400;
 /// (drop over quarantine), as the filter decides. Returns how many it
 /// deleted.
 ///
+/// An older copy's build doesn't judge its torrents again, so there:
+/// - what a floor-marked list holds (its pending removals too) is dropped
+///   as well, whatever else is said of it;
+/// - two others are left as they are: a torrent an exception by hash lets
+///   past every list that has it, and one the live store keeps, once it
+///   has judged what it stores ([`has_judged`]).
+///
 /// What's stored under a listed hash's partner counts as under the hash:
 /// by the copy's own pairs, or, for an older copy without them, by the
 /// live store's (`live`).
@@ -234,7 +241,24 @@ pub(crate) fn hide_under_lists(
     // Each torrent under the list with the strongest action that holds it
     // (the first by id among equals): any but quarantine drops.
     let drops = |a: u8| a != QUARANTINE;
-    let mut found: std::collections::BTreeMap<i64, (i64, u8)> = std::collections::BTreeMap::new();
+    let mut lists = lists;
+    // The floor's lists, first: they decide before any other.
+    let mut floor = std::collections::HashSet::new();
+    if !table {
+        let mut stmt =
+            c.prepare("SELECT id FROM subscriptions WHERE floor AND enabled ORDER BY id")?;
+        for id in stmt.query_map([], |r| r.get::<_, i64>(0))? {
+            let id = id?;
+            let held = crate::floor::held_by(c, id).map_err(crate::pairs::as_sqlite)?;
+            lists.insert(
+                floor.len(),
+                (id, DROP, held.into_iter().flatten().collect()),
+            );
+            floor.insert(id);
+        }
+    }
+    let mut found: std::collections::BTreeMap<i64, Vec<(i64, u8)>> =
+        std::collections::BTreeMap::new();
     // What's under a listed hash's partner is under the list too.
     // The pairs' query on a connection: keyed from V26, `swarm_pairs`
     // from V19 to V25, none below V19.
@@ -283,9 +307,9 @@ pub(crate) fn hide_under_lists(
                         if *counts_direct {
                             direct.insert(id);
                         }
-                        let e = found.entry(id).or_insert((*list, *action));
-                        if !drops(e.1) && drops(*action) {
-                            *e = (*list, *action);
+                        let under = found.entry(id).or_default();
+                        if !under.contains(&(*list, *action)) {
+                            under.push((*list, *action));
                         }
                     }
                 }
@@ -293,7 +317,13 @@ pub(crate) fn hide_under_lists(
         }
     }
     let mut deleted = 0;
-    for (&id, &(list, action)) in &found {
+    let judged = !table && has_judged(live)?;
+    let excepted = if has("filter_exceptions")? {
+        exceptions(c)?
+    } else {
+        std::collections::HashSet::new()
+    };
+    for (&id, under) in &found {
         // A copy whose build doesn't read the pairs: a row reached only
         // through a partner from the live store's pairs is held as the
         // list holds, since that build wouldn't judge it under the list.
@@ -306,7 +336,20 @@ pub(crate) fn hide_under_lists(
             c.execute("INSERT OR IGNORE INTO list_pending (id) VALUES (?1)", [id])?;
             changed
         } else {
-            let held = hold_in_copy(c, id, list, action, now)?;
+            let hashes = swarm_hashes(c, id)?;
+            let by = |list: i64| hashes.iter().any(|h| excepted.contains(&(list, h.clone())));
+            let left = || under.iter().filter(|(list, _)| !by(*list));
+            let floored = under.iter().find(|(list, _)| floor.contains(list));
+            let Some(&(list, action)) = floored
+                .or_else(|| left().find(|(_, a)| drops(*a)))
+                .or_else(|| left().next())
+            else {
+                continue;
+            };
+            if floored.is_none() && judged && kept_by(live, &hashes)? {
+                continue;
+            }
+            let held = hold_in_copy(c, id, &hashes, list, action, now)?;
             deleted += held;
             held
         };
@@ -324,24 +367,13 @@ pub(crate) fn hide_under_lists(
 fn hold_in_copy(
     c: &Connection,
     id: i64,
+    hashes: &[Vec<u8>],
     list: i64,
     action: u8,
     now: i64,
 ) -> rusqlite::Result<usize> {
-    let row: Option<(Vec<u8>, Option<Vec<u8>>)> = c
-        .query_row(
-            "SELECT info_hash, info_hash_v2 FROM torrents WHERE id = ?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    let Some((v1, v2)) = row else {
-        return Ok(0);
-    };
     let rule = format!("L-{list}");
-    let mut hashes = vec![v1];
-    hashes.extend(v2.filter(|v| v.len() >= 20).map(|v| v[..20].to_vec()));
-    for h in hashes.iter().filter(|h| h.len() == 20) {
+    for h in hashes {
         if action == QUARANTINE {
             c.execute(
                 "INSERT OR IGNORE INTO quarantine (hash, rule, sealed, at, expires_at)
@@ -358,8 +390,74 @@ fn hold_in_copy(
     c.execute("DELETE FROM torrents WHERE id = ?1", [id])
 }
 
+/// Stored torrent `id`'s swarm hashes.
+fn swarm_hashes(c: &Connection, id: i64) -> rusqlite::Result<Vec<Vec<u8>>> {
+    let (v1, v2): (Vec<u8>, Option<Vec<u8>>) = c.query_row(
+        "SELECT info_hash, info_hash_v2 FROM torrents WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let mut hashes = vec![v1];
+    hashes.extend(v2.filter(|v| v.len() >= 20).map(|v| v[..20].to_vec()));
+    hashes.retain(|h| h.len() == 20);
+    Ok(hashes)
+}
+
+/// Each blocklist's exceptions by hash: the list's id and the hash. (Kind
+/// 0, whose value is packed 20-byte hashes: the filter's `KIND_HASHES`.)
+fn exceptions(c: &Connection) -> rusqlite::Result<std::collections::HashSet<(i64, Vec<u8>)>> {
+    let mut out = std::collections::HashSet::new();
+    let mut stmt = c.prepare(
+        "SELECT CAST(substr(rule, 3) AS INTEGER), CAST(value AS BLOB) FROM filter_exceptions
+         WHERE kind = 0 AND substr(rule, 1, 2) = 'L-'",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        let (list, value): (i64, Vec<u8>) = (r.get(0)?, r.get(1)?);
+        out.extend(value.chunks_exact(20).map(|h| (list, h.to_vec())));
+    }
+    Ok(out)
+}
+
+/// Whether the live store has judged what it stores by today's filter: it
+/// puts aside what a list change leaves to judge, and its core re-judge
+/// has been over it, with none due or under way.
+fn has_judged(live: &Connection) -> rusqlite::Result<bool> {
+    live.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table'
+                 AND name = 'list_pending')
+             AND EXISTS (SELECT 1 FROM settings WHERE key = ?1)
+             AND NOT EXISTS (SELECT 1 FROM settings WHERE key IN (?2, ?3))",
+        [
+            crate::CORE_JUDGED_KEY,
+            crate::CORE_PASS_KEY,
+            crate::CORE_GATE_KEY,
+        ],
+        |r| r.get(0),
+    )
+}
+
+/// Whether the live store, which [`has_judged`], keeps the torrent under
+/// one of `hashes`: past any exception of yours, whatever it goes by.
+fn kept_by(live: &Connection, hashes: &[Vec<u8>]) -> rusqlite::Result<bool> {
+    let mut stmt = live.prepare_cached(
+        "SELECT 1 FROM torrents WHERE info_hash = ?1 AND flags & ?2 = 0
+         UNION ALL
+         SELECT 1 FROM torrents WHERE info_hash_v2 IS NOT NULL
+             AND substr(info_hash_v2, 1, 20) = ?1 AND flags & ?2 = 0",
+    )?;
+    for h in hashes {
+        if stmt.exists(params![h, flags::LIST_PENDING])? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// A list's quarantine action code (the filter's `Action::Quarantine`).
 const QUARANTINE: u8 = 3;
+/// A dropping list's (the filter's `Action::Drop`).
+const DROP: u8 = 4;
 
 impl Store {
     /// The store's [`LISTS_EPOCH_KEY`]: an engine records it, read before

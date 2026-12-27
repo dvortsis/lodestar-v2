@@ -354,7 +354,8 @@ pub enum Field {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Evidence {
     Hash(Origin),
-    Payload,
+    /// This payload signature is on the floor (CS-8a).
+    Payload(u64),
     MinorAge {
         field: Field,
         pos: u32,
@@ -390,8 +391,11 @@ impl Evidence {
                 out.extend([0, o.code()]);
                 return;
             }
-            Evidence::Payload => {
-                out.push(1);
+            Evidence::Payload(sig) => {
+                // Read back by the store, which records which signature
+                // dropped a torrent (`lodestar_store::size_drops`).
+                out.push(lodestar_store::size_drops::PAYLOAD_EVIDENCE);
+                out.extend(sig.to_le_bytes());
                 return;
             }
             Evidence::Listed => {
@@ -1585,14 +1589,25 @@ impl Core {
         }
         // A key matches the signature, or the one the padding flags alone
         // give where that differs.
-        let key =
-            |p: Option<PayloadSig>| p.is_some_and(|p| p.specific && self.cs.sigs.contains(&p.sig));
-        let payload = (!self.cs.sigs.is_empty()
-            && (key(payload_sig(item.files)) || key(payload_sig_by_flags(item.files))))
-        .then(|| self.hit(CoreRule::Cs8a, vec![Evidence::Payload]));
+        let payload = (!self.cs.sigs.is_empty())
+            .then(|| self.payload_evidence(item.files))
+            .filter(|e| !e.is_empty())
+            .map(|e| self.hit(CoreRule::Cs8a, e));
         // A torrent past the budget is held whole, before any of its text
         // is read.
         payload.or_else(|| past_budget_unread(item).then(|| self.too_large_hit()))
+    }
+
+    /// Every signature of these files that's on the floor: a drop stands
+    /// for as long as one of them does.
+    fn payload_evidence(&self, files: &[FileInfo]) -> Vec<Evidence> {
+        let on = |p: Option<PayloadSig>| {
+            p.filter(|p| p.specific && self.cs.sigs.contains(&p.sig))
+                .map(|p| Evidence::Payload(p.sig))
+        };
+        let mut out: Vec<Evidence> = on(payload_sig(files)).into_iter().collect();
+        out.extend(on(payload_sig_by_flags(files)));
+        out
     }
 
     /// Each token's lexicon flags, appended to `out`.

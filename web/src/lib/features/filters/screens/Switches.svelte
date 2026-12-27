@@ -18,6 +18,8 @@
 	import type { Overview } from './model.svelte';
 
 	let { o, ask }: { o: Overview; ask: Ask } = $props();
+	/** The torrents you marked as abuse are shown: they load on the press. */
+	let mine = $state(false);
 </script>
 
 <section class="flex flex-col gap-3" aria-labelledby="filters-core-h">
@@ -56,6 +58,17 @@
 	<p class="text-muted-text" data-testid="filters-cs1-count">
 		{m.filters_cs1_count({ count: formatCount(o.cs1_entries, currentLocale()) })}
 	</p>
+	{#if mine}
+		{#await part(import('./Marked.svelte')) then Marked}
+			<Marked {o} {ask} />
+		{/await}
+	{:else if o.cs1_entries}
+		<div>
+			<Button onclick={() => (mine = true)} data-testid="filters-mine-show"
+				>{m.filters_mine_show()}</Button
+			>
+		</div>
+	{/if}
 </section>
 
 {#if o.pending_floor_removals.length}

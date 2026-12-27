@@ -481,6 +481,11 @@ impl Config {
         Ok(self)
     }
 
+    /// The indexer manager's address, without a trailing slash.
+    pub fn address(&self) -> &str {
+        &self.base
+    }
+
     /// The settings as the form saves them (see [`CONFIG_SCHEMA`]). An
     /// `api_key` here is refused: it belongs in the credential store.
     pub fn from_json(json: &str) -> Result<Config, ConfigError> {
@@ -1017,7 +1022,8 @@ fn answer(r: Result<lodestar_sources::Response, HttpError>) -> Result<Vec<u8>, F
             HttpError::Blocked { .. }
             | HttpError::BadUrl
             | HttpError::NoEgress
-            | HttpError::NotReady(_),
+            | HttpError::NotReady(_)
+            | HttpError::Listener(_),
         ) => Err(Failure::NotSent),
         _ => Err(Failure::Other),
     }
@@ -1793,6 +1799,11 @@ mod usenet_poll_tests {
         // A companion that isn't ready: refused before sending.
         let not_ready = Err(HttpError::NotReady("not ready".into()));
         assert_eq!(answer(not_ready), Err(Failure::NotSent));
+        // Nor to a listener that's refused.
+        let refused = Err(HttpError::Listener(
+            lodestar_integrations::net::ListenerRefusal::Untrusted,
+        ));
+        assert_eq!(answer(refused), Err(Failure::NotSent));
         let timeout = Err(HttpError::Transport("timeout".into()));
         assert_eq!(answer(timeout), Err(Failure::Other));
         // Blocked for half a day: every round is due and answered

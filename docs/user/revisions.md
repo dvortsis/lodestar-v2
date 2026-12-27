@@ -2,6 +2,8 @@
 
 | Version | Date | Change |
 |---|---|---|
+| 4.21 | 2026-12-27T15:00:00Z | Section 8.7: how to approve a Prowlarr or Jackett that runs on the same computer under its own account. Section 8.8: the message its source shows until then. |
+| 4.20 | 2026-12-27T06:05:00Z | Section 4.8: what a rollback brings back and what it keeps, newer than v0.6.1: your library goes back, and your settings, sources, companions, workers and filter rules stay as they are now. Section 6.1: `cluster.enabled:` after going back to v0.6. |
 | 4.19 | 2026-12-26T23:30:00Z | Newer than v0.6.1: a new Lodestar asks **Do you use a VPN?** right after the admin password, and crawls only once you answer. Sections 2.4, 2.5 (new Figures 2.5 and 2.6), 3.3 and 6.1, and the start of chapter 5. |
 | 4.18 | 2026-12-26T23:20:00Z | Section 8.6: how to turn on the Prowlarr source, and that Lodestar fills in the address and API key of the Prowlarr it installed. Section 8.7: how to connect a Prowlarr or Jackett of your own. Section 2.5: the picture of the Legal Notice's summary. |
 | 4.17 | 2026-12-26T23:15:00Z | Section 5.3: newer than v0.6.1, **Insights** starts with one row of five tiles, one for each stage, in place of two rows. Select a tile to go to the part that explains it. |

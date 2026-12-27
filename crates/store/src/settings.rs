@@ -159,9 +159,12 @@ mod tests {
                      BEGIN INSERT INTO seen SELECT synchronous FROM pragma_synchronous; END;",
             )
             .unwrap();
-        s.update_settings_text_durably(&[("a.b", "1")], &[])
+        s.update_settings_text_durably(&[("settings.general.x", "1")], &[])
             .unwrap();
-        assert_eq!(s.setting_text("a.b").unwrap().as_deref(), Some("1"));
+        assert_eq!(
+            s.setting_text("settings.general.x").unwrap().as_deref(),
+            Some("1")
+        );
         assert_eq!(mode(&s), before);
         let seen: i64 = s
             .conn

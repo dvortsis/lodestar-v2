@@ -848,6 +848,32 @@ mod tests {
         }
     }
 
+    /// Every update rollback leaves a source that signs in with an account
+    /// on, with its key, or off, without one, as it is now.
+    #[test]
+    fn an_update_rollback_keeps_an_account_source_on_or_off() {
+        use crate::update::restore_scrub::fixture::{assert_account_source, save_account_source};
+        for (reason, on) in [
+            ("failed", false),
+            ("failed", true),
+            ("manual", false),
+            ("manual", true),
+        ] {
+            let s = setup();
+            let latest = lodestar_store::latest_schema_version();
+            let snap = s
+                .ctx
+                .db
+                .with_file_name(format!("lodestar.pre-v{}.db", latest + 1));
+            save_account_source(&snap, !on);
+            save_account_source(&s.ctx.db, on);
+            let j = begin(&s.ctx, "0.9.0", "image", reason, None, None, 77).unwrap();
+            assert!(j.snapshot.is_some(), "{reason}: the snapshot is restored");
+            finish(&s.ctx, j).unwrap();
+            assert_account_source(&s.ctx.db, on);
+        }
+    }
+
     /// A snapshot the scrub can't finish is never restored: the rollback
     /// is refused and the live store stays as it was.
     #[test]

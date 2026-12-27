@@ -1613,7 +1613,7 @@ Logs exist to diagnose Lodestar, not to record what it found. **You decide what 
     - **Each build embeds the key statements known when it was built.** The floor is the newest of:
       - those embedded statements;
       - `trust.json`;
-      - the statements inside any verified overlay.
+      - the statements from the installed versions' manifests, each signed by the recovery key.
     - **A missing `trust.json`** is rebuilt from that floor. Its high-water mark is the timestamp of the newest verified overlay manifest.
     - **A corrupt `trust.json`** blocks new installs. The running version keeps running, and a notice says so.
   - **Key statements get the same time check:** a statement dated more than 1 day ahead of the local clock is refused.
@@ -1662,7 +1662,7 @@ Logs exist to diagnose Lodestar, not to record what it found. **You decide what 
     - **On Windows,** the helper sets the service's start type to manual for the rollback, and restores it as its last step. A reboot mid-rollback then can't start the failed version against the restored store.
     1. **Stop the child:** SIGTERM, a 30-second grace period, then SIGKILL, then wait for it to exit.
     2. **Write the journal** `<data>/bin/rollback.json`: the failed and previous versions, the snapshot, and the steps done so far. It's fsynced, and updated after each step.
-    3. **Record the outcome outside the store**, in `<data>/bin/history.json` (below): the reason, and how many torrents the restore will lose (stored since the snapshot, counted before restoring). A snapshot restore erases `settings`, so nothing here may live in the store.
+    3. **Record the outcome outside the store**, in `<data>/bin/history.json` (below): the reason, and how many torrents the restore will lose (stored since the snapshot, counted before restoring). A snapshot restore replaces the store, and keeps only the choices in `settings` (`crates/store/src/settings_class.rs`), so nothing here may live in it.
     4. **Restore the store** if the failed version ran a migration, **by renaming, not copying**, so a restore needs no free space:
        - The pre-update snapshot is written in the store's own directory, so the rename is atomic. The journal records its SHA-256 before the step starts.
        - Delete `-wal` and `-shm`, rename the snapshot over `lodestar.db`, then fsync the directory.
@@ -3513,7 +3513,7 @@ Filtering must **block exactly what it's meant to block** and **avoid false posi
 | `demote` | ranking penalty | instantly |
 | `hide` | stored but hidden from search; "N hidden by filters · Show" with the reason | instantly |
 | `quarantine` | the item is held out of the index; only the hash, rule id and a **sealed** (encrypted-at-rest) name are kept, auto-purged after 30 days unless released. An **adult hold** (held by the Adult-only core only because your correction or classification rule made it Adult, §20.9) becomes a **tombstone** at the purge: the name goes, the hash and rule id stay, and the hash is still refused (owner, 2026-10-22) | release re-fetches and processes it normally; releasing an adult hold warns that the refetch is judged as detection classifies it, so the Adult-only checks may not see it again |
-| `drop` | never stored; a **tombstone** (hash + rule id) prevents re-fetch loops | removing or narrowing the rule **re-queues its tombstones** for fetching |
+| `drop` | never stored; a **tombstone** (hash + rule id) prevents re-fetch loops | removing or narrowing the rule **re-queues its tombstones** for fetching. A drop by the floor's payload signature (CS-8a) records which signature it was, so taking a confirmation back can release it (§20.5.2) |
 
 - **Shadow mode:** a new rule can log matches only, for a chosen number of days, before it acts.
 - **Retroactive re-evaluation:** when rules change, a throttled background job re-applies `flag`/`demote`/`hide` to the existing index (via index queries) and re-queues affected tombstones.
@@ -3587,7 +3587,12 @@ CS-1 is an **exact-match block on specific torrents, and every entry comes from 
 3. **Import a hash list** you deliberately chose.
 - **There's no public CSAM list keyed by torrent info hashes.** The vetted lists (NCMEC, IWF, INHOPE members) cover image/video file hashes (PhotoDNA, MD5/SHA-1) and URLs, and are available only to accredited organisations. They can only match the rare torrents that embed per-file `md5sum`/`sha1` keys, and BitTorrent v2's per-file hashes are computed differently.
 - **Confirmed hashes are never crowdsourced** between Lodestar users. The review screen offers a manual **"Report to a hotline"** link that opens your country's INHOPE/NCMEC/IWF reporting page. Nothing is reported automatically.
-- **Undoing:** removing an entry from CS-1 shows an effect warning and needs your password. The torrent can then be fetched again.
+- **What confirming says first** (X-filter17-fix): the dialog says that every torrent with the same file sizes is refused and removed from then on and that a harmless one can have them, with the number of files, their total size and how many stored torrents share them. The dialog doesn't wait for that count.
+- **Undoing** (X-filter17-fix): Settings → Filters & Safety lists, by hash, the torrents you confirmed or reported. Taking one back shows an effect warning and needs your password.
+  - It removes the entry, and its payload signature unless another entry gives it too. An entry that a file or an import gives too stays as the import's.
+  - What was dropped only for that signature can be fetched again, and every rule judges it afresh. Nothing deleted is put back.
+  - A drop by any other rule, list or entry stays, and so does one that another signature on the floor also matched. The hold the torrent had in the review queue isn't restored.
+  - A drop from before causes were recorded is released once no signature is left on the floor, or by its hash.
 - **Scope:** CS-1 is only for child-abuse material. Anything else you want blocked goes through *Block this…* into your own rules (layer 3).
 
 #### 20.5.3 Switches and membership: which core rules are active

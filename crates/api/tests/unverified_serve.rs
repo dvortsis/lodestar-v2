@@ -87,6 +87,7 @@ const NOT_READS: &[&str] = &[
     "/settings/test",
     "/setup",
     "/setup/token",
+    "/sources/{id}/listener",
     "/sources/{id}/purge",
     "/system/address/keep",
     "/system/address/revert",
@@ -253,6 +254,10 @@ async fn read_all(f: &Fixture, c: &Callers, word: &str, hash: &str) -> Vec<(Stri
                 for headers in [&as_you, &as_key] {
                     out.push((path.clone(), f.get(&uri, headers).await));
                 }
+            }
+            if path == "/filters/same-sizes" {
+                let uri = format!("/api/v1{p}?hash={hash}");
+                out.push((path.clone(), f.get(&uri, &as_you).await));
             }
             // As it's asked with nothing else.
             out.push((path.clone(), f.get(&format!("/api/v1{p}"), &as_you).await));
