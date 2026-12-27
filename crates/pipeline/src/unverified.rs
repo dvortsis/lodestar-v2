@@ -1688,7 +1688,7 @@ pub fn refile_step(
             for (n, i) in page.iter().enumerate() {
                 let one = crate::caught::judged("claims", || {
                     #[cfg(test)]
-                    i.claims.as_ref().map_or((), tests::panic_reading);
+                    i.claims.iter().for_each(tests::panic_reading);
                     let cost = i.claims.as_ref().map_or(0, |c| judged_len(c, None));
                     if n > 0 && spent.saturating_add(cost) > REFILE_JUDGED_BYTES {
                         return None;
