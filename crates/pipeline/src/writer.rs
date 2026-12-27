@@ -280,6 +280,7 @@ pub(crate) struct Writer {
     /// The background enrichment pass: the last id it reached, and whether
     /// it has found nothing left to do.
     pub backfill_after: i64,
+    pub backfill_skipped: Skipped,
     pub backfill_done: bool,
     /// The backfill's wait after a store error.
     pub backfill_backoff: Backoff,
@@ -459,6 +460,75 @@ impl Upkeep {
     }
 }
 
+/// The ranges of rows a pass went past because most of each couldn't be
+/// judged: it comes back to them once it's been through the rest, and isn't
+/// done before each has gone through. In memory: each start begins the pass
+/// from the first row.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Skipped {
+    /// Tries at the batch it stands at.
+    tries: u32,
+    /// The end of the range it has come back to.
+    to: Option<i64>,
+    /// The others: after the first id, up to the second.
+    left: std::collections::VecDeque<(i64, i64)>,
+}
+
+impl Skipped {
+    /// Tries at a batch before the pass goes on past it.
+    const TRIES: u32 = 3;
+
+    /// The batch from `after` went through, up to `last`.
+    fn through(&mut self, after: &mut i64, last: i64) {
+        self.tries = 0;
+        *after = last;
+        if self.to.is_some_and(|to| last >= to) && !self.back(after) {
+            // The last range: what's past it was gone through before.
+            *after = i64::MAX;
+        }
+    }
+
+    /// Comes back to the next range, if there is one.
+    fn back(&mut self, after: &mut i64) -> bool {
+        self.to = None;
+        let Some((from, to)) = self.left.pop_front() else {
+            return false;
+        };
+        (*after, self.to) = (from, Some(to));
+        true
+    }
+
+    /// Most of the batch from `after` up to `last` couldn't be judged.
+    /// Whether the pass goes on at once, past it; it waits otherwise.
+    fn stalled(&mut self, after: &mut i64, last: i64) -> bool {
+        if let Some(to) = self.to {
+            // To the back, so the next try is at another.
+            self.left.push_back((*after, to));
+            self.back(after);
+            return false;
+        }
+        self.tries += 1;
+        if self.tries < Self::TRIES {
+            return false;
+        }
+        self.tries = 0;
+        self.left.push_back((*after, last));
+        *after = last;
+        true
+    }
+
+    /// [`Skipped::stalled`], with the log line and the wait.
+    fn stall(&mut self, pass: &'static str, after: &mut i64, last: i64, wait: &mut Backoff) {
+        if self.stalled(after, last) {
+            crate::log_events::stalled(pass, "go_on");
+            wait.succeeded();
+        } else {
+            crate::log_events::stalled(pass, "try_again");
+            wait.failed(unix_now());
+        }
+    }
+}
+
 /// The sweep that judges waiting import candidates again whenever the
 /// filter engine changes, and once per start
 /// (`docs/decisions/2026-10-31-B-import-refile.md`).
@@ -472,6 +542,7 @@ pub(crate) struct CandidateSweep {
     pub done: bool,
     /// The wait after a store error.
     pub backoff: Backoff,
+    pub skipped: Skipped,
 }
 
 impl CandidateSweep {
@@ -1181,6 +1252,7 @@ impl Writer {
                 _ = flush.tick() => {
                     if self.reenrich.swap(false, Ordering::AcqRel) {
                         self.backfill_after = 0;
+                        self.backfill_skipped = Skipped::default();
                         self.backfill_done = false;
                     }
                     self.note_engine();
@@ -2866,15 +2938,21 @@ impl Writer {
         match result {
             // The rules changed under the batch: the same batch again.
             Ok(Some(b)) if b.rejected => {}
+            Ok(Some(b)) if b.tripped => self.backfill_skipped.stall(
+                "backfill",
+                &mut self.backfill_after,
+                b.last,
+                &mut self.backfill_backoff,
+            ),
             Ok(Some(b)) => {
-                self.backfill_after = b.last;
+                (self.backfill_skipped).through(&mut self.backfill_after, b.last);
                 self.backfill_backoff.succeeded();
                 self.stats
                     .enriched
                     .fetch_add(b.enriched as u64, Ordering::Relaxed);
             }
             Ok(None) => {
-                self.backfill_done = true;
+                self.backfill_done = !self.backfill_skipped.back(&mut self.backfill_after);
                 self.backfill_backoff.succeeded();
             }
             Err(e) => {
@@ -3409,12 +3487,18 @@ impl Writer {
                     ..CandidateSweep::default()
                 };
             }
+            Ok(Some(b)) if b.tripped => {
+                let c = &mut self.candidates;
+                (c.skipped).stall("candidates", &mut c.after, b.last, &mut c.backoff);
+            }
             Ok(Some(b)) => {
-                self.candidates.after = b.last;
+                let c = &mut self.candidates;
+                c.skipped.through(&mut c.after, b.last);
                 self.candidates.backoff.succeeded();
             }
             Ok(None) => {
-                self.candidates.done = true;
+                let c = &mut self.candidates;
+                c.done = !c.skipped.back(&mut c.after);
                 self.candidates.backoff.succeeded();
             }
             Err(e) => {
@@ -4407,6 +4491,8 @@ fn corrected_marked(store: &Store, stored: &[(usize, i64, bool, Vec<InfoHash>)])
 /// The writer is the store's only writer apart from imports, which never
 /// clear a private mark, so what's read here holds at the commit.
 fn stored_private(store: &Store, r: &Results) -> bool {
+    #[cfg(test)]
+    crate::caught::tests::crash(store, "stored_private");
     r.torrent.swarm_hashes().any(|h| {
         let torrent = match store.find(&h) {
             Ok(Some(id)) => store.torrent_any(id).map_or(true, |t| {
@@ -5669,6 +5755,7 @@ mod tests {
             enrichers: Default::default(),
             enricher_consent: Default::default(),
             backfill_after: 0,
+            backfill_skipped: Default::default(),
             backfill_done: true,
             backfill_backoff: Default::default(),
             reenrich: Arc::default(),
@@ -7782,6 +7869,10 @@ mod tests {
             let id = g.ids[0];
             let e = || lodestar_store::Error::Corrupt("once");
             assert!(crate::core_rejudge::row_level(&e()));
+            // A panic isn't one claim's fault: the store's write fails.
+            assert!(!crate::core_rejudge::row_level(
+                &lodestar_store::Error::Panicked
+            ));
             let flag = AtomicBool::new(false);
             let got = pass_unreadable(g.store(), (0, 0), Some(&flag), e());
             assert!(matches!(got, Err(lodestar_store::Error::Corrupt("once"))));
@@ -9716,6 +9807,7 @@ mod tests {
                 (2, named("Garden Tour", None)),
                 (3, named(&bad, Some(CORE))),
                 (4, named("Garden Tour", None)),
+                (5, named("Garden panicreading", None)),
             ] {
                 let put = store.put_unverified(&[NewUnverified {
                     network: Network::Bt,
@@ -9742,8 +9834,8 @@ mod tests {
                 w.refile_unverified().await;
             }
             assert_eq!(w.sweep.backoff.failures, 0);
-            let left: Vec<bool> = (1..=4).map(|n| item(&w, n)).collect();
-            assert_eq!(left, [false, true, false, true]);
+            let left: Vec<bool> = (1..=5).map(|n| item(&w, n)).collect();
+            assert_eq!(left, [false, true, false, true, false]);
             assert!(!w.held.contains(&[1; 20]) && w.held.contains(&[3; 20]));
             // The torrent stays: only what a source said of it goes.
             let store = w.store.as_ref().unwrap();
@@ -9948,11 +10040,15 @@ mod tests {
                 claimed([2; 20], &format!("{CORE} panicbeside")),
                 claimed([3; 20], CORE),
                 claimed([4; 20], "Garden Tour"),
+                // Before any text is judged.
+                claimed([5; 20], "Garden panicreading"),
             ])
             .await;
-            let stored: Vec<bool> = (1..=4).map(|n| item(&w, n)).collect();
-            assert_eq!(stored, [false, false, false, true]);
-            assert_eq!(hold(&w, &[1; 20]), None);
+            let stored: Vec<bool> = (1..=5).map(|n| item(&w, n)).collect();
+            assert_eq!(stored, [false, false, false, true, false]);
+            for n in [1, 5] {
+                assert_eq!(hold(&w, &[n; 20]), None);
+            }
             for n in [2, 3] {
                 assert_eq!(hold(&w, &[n; 20]).as_deref(), Some("CS-4a"), "{n}");
                 assert!(w.held.contains(&[n; 20]));
@@ -9973,6 +10069,155 @@ mod tests {
             let (held, logged) = crate::caught::tests::logged(judge);
             assert_eq!(held.map(|h| h.rule).as_deref(), Some("CS-0a"));
             assert_eq!(logged, 1);
+        }
+
+        /// A pass most of whose batch can't be judged goes past it after
+        /// three tries, so what's behind it is judged; it comes back to the
+        /// batch, and isn't done before that has gone through. Nothing of it
+        /// is deleted or marked as judged meanwhile.
+        #[tokio::test]
+        async fn a_pass_goes_past_a_batch_that_stalls_and_comes_back() {
+            use crate::enrich::tests::{waiting, waiting_hash};
+            capture::install();
+            const BEHIND: usize = 20;
+            let batches = [("backfill", BACKFILL_BATCH), ("candidates", REFILE_BATCH)];
+            for (pass, size) in batches {
+                let backfill = pass == "backfill";
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("t.db");
+                let (mut w, ..) = on(Store::open(&path, StoreConfig::default()).unwrap());
+                let all = size + BEHIND;
+                let names: Vec<String> = (0..all)
+                    .map(|n| match n {
+                        n if n == all - 1 => CORE.to_owned(),
+                        n => format!("Pond {n}"),
+                    })
+                    .collect();
+                let store = w.store.as_mut().unwrap();
+                let last = if backfill {
+                    let infos: Vec<Info> = names
+                        .iter()
+                        .map(|n| Info::parse(&super::corrected::raw_of(n, 900 << 20)).unwrap())
+                        .collect();
+                    let new: Vec<lodestar_store::NewTorrent<'_>> = infos
+                        .iter()
+                        .map(|info| lodestar_store::NewTorrent {
+                            info,
+                            raw_info: None,
+                            discovered_at: 1,
+                            metadata_at: 1,
+                            extra_flags: 0,
+                            source: SourceId::new(1).unwrap(),
+                        })
+                        .collect();
+                    assert_eq!(store.insert(&new).unwrap().len(), all);
+                    infos[all - 1].primary_hash().0
+                } else {
+                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                    assert_eq!(waiting(store, &names).len(), all);
+                    waiting_hash(all - 1)
+                };
+                // Each one is judged as adult for the first time.
+                w.adult = AdultSources(1 << 1);
+                (w.backfill_after, w.backfill_done) = (0, !backfill);
+                let row = if backfill {
+                    "backfill_row"
+                } else {
+                    "candidate_row"
+                };
+                async fn turn(w: &mut Writer, backfill: bool) -> u32 {
+                    if backfill {
+                        w.backfill_backoff.retry_due(i64::MAX);
+                        w.backfill().await;
+                        w.backfill_backoff.failures
+                    } else {
+                        w.candidates.backoff.retry_due(i64::MAX);
+                        w.refile_candidates().await;
+                        w.candidates.backoff.failures
+                    }
+                }
+                let untouched = |w: &Writer| {
+                    let s = w.store.as_ref().unwrap();
+                    if backfill {
+                        let version = lodestar_classify::ENRICHMENT_VERSION;
+                        s.unenriched(0, version, 1024).unwrap().len()
+                    } else {
+                        s.waiting_candidates(0, 1024).unwrap().len()
+                    }
+                };
+                crash_on(&path, row, 3 * size);
+                for failures in [1, 2, 0] {
+                    assert_eq!(turn(&mut w, backfill).await, failures, "{pass}");
+                    assert_eq!(untouched(&w), all, "{pass}");
+                    assert_eq!(hold(&w, &last), None, "{pass}");
+                }
+                // What's behind it.
+                assert_eq!(turn(&mut w, backfill).await, 0, "{pass}");
+                assert_eq!(hold(&w, &last).as_deref(), Some("CS-4a"), "{pass}");
+                let left = if backfill { size } else { all - 1 };
+                assert_eq!(untouched(&w), left, "{pass}");
+                // Back to it: it isn't done, and waits after a failure.
+                turn(&mut w, backfill).await;
+                crash_on(&path, row, size);
+                assert_eq!(turn(&mut w, backfill).await, 1, "{pass}");
+                assert_eq!(
+                    super::super::super::caught::tests::left(&path, row),
+                    0,
+                    "{pass}"
+                );
+                let done = |w: &Writer| {
+                    if backfill {
+                        w.backfill_done
+                    } else {
+                        w.candidates.done
+                    }
+                };
+                assert!(!done(&w), "{pass}");
+                for _ in 0..3 {
+                    turn(&mut w, backfill).await;
+                }
+                assert!(done(&w), "{pass}");
+                assert_eq!(untouched(&w), if backfill { 0 } else { all - 1 }, "{pass}");
+                let said = capture::lines(pass);
+                for next in ["try_again", "go_on"] {
+                    let said = said.iter().any(|l| l.contains(next));
+                    assert!(said, "{pass} {next}");
+                }
+            }
+        }
+
+        /// The ranges a pass went past are each gone back to, a failing one
+        /// after the others, and it's done only then.
+        #[test]
+        fn skipped_ranges_are_all_gone_back_to() {
+            let (mut s, mut after) = (Skipped::default(), 0);
+            for (tries, end) in [(3, 10), (3, 20)] {
+                for n in 1..=tries {
+                    assert_eq!(s.stalled(&mut after, end), n == tries);
+                }
+            }
+            s.through(&mut after, 30);
+            assert_eq!(after, 30);
+            assert!(s.back(&mut after));
+            assert_eq!(after, 0);
+            assert!(!s.stalled(&mut after, 10));
+            assert_eq!(after, 10, "the other one first");
+            s.through(&mut after, 15);
+            assert_eq!(after, 15);
+            s.through(&mut after, 20);
+            assert_eq!(after, 0);
+            s.through(&mut after, 12);
+            assert_eq!(after, i64::MAX);
+            assert!(!s.back(&mut after));
+            assert_eq!(s, Skipped::default());
+        }
+
+        /// Whether a hold keeps a payload signature.
+        fn sig_of(w: &Writer, key: &[u8; 20]) -> Option<i64> {
+            let store = w.store.as_ref().unwrap();
+            let sig = "SELECT sig FROM quarantine WHERE hash = ?1";
+            let conn = store.connection();
+            conn.query_row(sig, [&key[..]], |r| r.get(0)).unwrap()
         }
 
         /// A quarantine whose payload signature panics is written without
@@ -9998,8 +10243,16 @@ mod tests {
                     w.retry_holds().await;
                 }
                 assert_eq!(hold(&w, &key.0).as_deref(), Some("CS-4a"), "{lost}");
+                assert_eq!(sig_of(&w, &key.0), None, "{lost}");
                 assert!(w.held.contains(&key.0));
                 assert_eq!(c.outstanding(), 0);
+                // One that doesn't panic keeps its signature.
+                let mut r = results_named(&format!("{CORE} Kept {lost}"));
+                r.worker = WorkerId::LOCAL;
+                let r = leased(&c, r);
+                let key = r.key;
+                w.commit(vec![r], vec![], vec![], vec![], &retry).await;
+                assert!(sig_of(&w, &key.0).is_some(), "{lost}");
             }
         }
 
@@ -11532,6 +11785,34 @@ mod tests {
             adult_code
         );
         assert!(unenriched(&w).is_empty());
+    }
+
+    /// A cache's file is stored as private when whether a private source has
+    /// stored its key since can't be told.
+    #[tokio::test]
+    async fn a_cache_file_is_private_when_the_mark_cannot_be_read() {
+        use crate::caught::tests::{crash_after, left};
+        for panics in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("t.db");
+            let coordinator = Arc::new(Coordinator::new(1, 600, Arc::default()));
+            let mut store = Store::open(&path, StoreConfig::default()).unwrap();
+            let cache = store.register_source("torrent_cache", "1", 1).unwrap();
+            let mut w = writer(store, coordinator, Arc::new(GateStats::new(0)));
+            let (retry, _rx) = mpsc::channel(4);
+            let c = cached(&w, "Sintel 2011", cache);
+            if panics {
+                // Read when it's judged, then again at the write.
+                crash_after(&path, "stored_private", 1);
+            }
+            w.commit_cache(vec![c], &retry).await;
+            assert_eq!(left(&path, "stored_private"), 0);
+            let store = w.store.as_ref().unwrap();
+            let key = results_named("Sintel 2011").key;
+            let id = store.find(&key).unwrap().unwrap();
+            let row = store.torrent_any(id).unwrap().unwrap();
+            assert_eq!(row.flags & flags::PRIVATE_SOURCE != 0, panics);
+        }
     }
 
     /// A key a private source stored after the cache's lookup stays
@@ -14299,7 +14580,7 @@ mod tests {
             )
         }
 
-        fn raw_of(name: &str, length: i64) -> Vec<u8> {
+        pub(super) fn raw_of(name: &str, length: i64) -> Vec<u8> {
             to_vec(&OwnedValue::Dict(
                 [
                     (b"length".to_vec(), OwnedValue::Int(length)),

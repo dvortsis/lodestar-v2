@@ -3474,10 +3474,48 @@ mod tests {
         assert!(!store.scrub_pending);
     }
 
+    /// Claims taken off a stored torrent that panic when they're asked
+    /// whether they shape its record count as ones that do.
+    #[test]
+    fn claims_are_taken_off_when_their_shape_panics() {
+        for panics in [false, true] {
+            let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+            let source = store.register_source("feed", "1", 0).unwrap();
+            let row = "INSERT INTO torrents (info_hash, name, size, piece_len, piece_count,
+                           file_count, info_size, flags, discovered_at, metadata_at, last_seen_at)
+                       VALUES (?1, 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1)";
+            store.conn.execute(row, [&[1; 20][..]]).unwrap();
+            let id = store.conn.last_insert_rowid();
+            let claims = claims::Claims {
+                name: Some("Garden Tour".into()),
+                ..claims::Claims::default()
+            };
+            assert!(store.put_claims(id, source, &claims, false).unwrap());
+            let off = unverified::RefiledClaims {
+                torrent_id: id,
+                source,
+                filtered: None,
+            };
+            PANICS.with(|p| p.set(panics));
+            let done = store.refile_claims(&[off], || true);
+            PANICS.with(|p| p.set(false));
+            let done = done.unwrap().unwrap();
+            assert_eq!((done.claims, done.rederive), (1, panics));
+            assert!(store.torrent_claims(id).unwrap().is_empty());
+        }
+    }
+
     /// A stored torrent whose file list panics when it's read for its
-    /// signature is held all the same, without one.
+    /// signature is held all the same, without one: by a rule, a report or
+    /// a confirmation.
     #[test]
     fn a_hold_is_written_when_its_list_panics() {
+        for how in ["refiled", "reported", "confirmed"] {
+            held_when_the_list_panics(how);
+        }
+    }
+
+    fn held_when_the_list_panics(how: &str) {
         use lodestar_bencode::{OwnedValue, to_vec};
         for panics in [false, true] {
             let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
@@ -3520,11 +3558,23 @@ mod tests {
             };
             let generation = store.class_gen().unwrap();
             PANICS.with(|p| p.set(panics));
-            let done = store.set_marks_rejudged(generation, &[refiled], &[]);
+            let sigs = match how {
+                "refiled" => store
+                    .set_marks_rejudged(generation, &[refiled], &[])
+                    .map(|n| n.expect("written")),
+                "reported" => store.report_cs_hashes(&hashes, 1, 1).map(|f| f.sigs.len()),
+                _ => store.confirm_cs(&hashes[0], 0, 1).map(|f| f.sigs.len()),
+            };
             PANICS.with(|p| p.set(false));
-            assert!(done.unwrap().is_some());
+            let sigs = sigs.unwrap();
             assert_eq!(PANICKED.with(|p| p.take()).contains(&"list"), panics);
-            assert!(store.torrent_any(id).unwrap().is_none());
+            assert!(store.torrent_any(id).unwrap().is_none(), "{how}");
+            if how != "refiled" {
+                assert_eq!(store.filter_state().unwrap().cs_hashes.len(), 1, "{how}");
+                assert_eq!(sigs, usize::from(!panics), "{how}");
+                assert_eq!(store.cs_sigs().unwrap().len(), sigs, "{how}");
+                continue;
+            }
             let sig: Option<i64> = store
                 .conn
                 .query_row(

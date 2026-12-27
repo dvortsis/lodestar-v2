@@ -1186,7 +1186,7 @@ pub(crate) struct Read {
     pub(crate) legacy: Option<lodestar_metainfo::TextEncoding>,
     also_adult: bool,
     pub(crate) not_junk: bool,
-    partners: Vec<[u8; 20]>,
+    pub(crate) partners: Vec<[u8; 20]>,
 }
 
 /// One stored torrent's rows, read for its judgment in `phase`.

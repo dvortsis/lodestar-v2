@@ -9,13 +9,13 @@ use lodestar_classify::{
     MatchKind, Record, classify_enriched,
 };
 use lodestar_filter::CORE_VERSION;
-use lodestar_filter::reclassify::{Reclassified, reclassify_row, reclassify_row_views};
+use lodestar_filter::reclassify::{Reclassified, Refiling, reclassify_row, reclassify_row_views};
 use lodestar_filter::{Handle, Sealer};
 use lodestar_metainfo::{File, TextEncoding};
 use lodestar_store::claims::{AdultEnrichment, AdultKind};
 use lodestar_store::{Enriched, Store, TorrentRow};
 
-use crate::core_rejudge::{BREAKER, Row, mostly, unread};
+use crate::core_rejudge::{BREAKER, Fetched, Row, mostly, read_row, row_level, unread};
 use crate::source_adult::AdultSources;
 
 pub use lodestar_filter::reclassify::enrich_corrected;
@@ -69,6 +69,7 @@ pub fn enrich_stored(
             None => return Ok(None),
             // The rules changed under the batch: do it again.
             Some(b) if b.rejected => continue,
+            Some(b) if b.tripped => return Err(lodestar_store::Error::Invalid(BREAKER)),
             Some(b) => return Ok(Some((b.last, b.enriched))),
         }
     }
@@ -102,6 +103,9 @@ pub struct Backfilled {
     /// The classification rules changed during the batch, so nothing was
     /// written: run it again from the same id.
     pub rejected: bool,
+    /// Most of the batch couldn't be judged ([`BREAKER`]): only the core's
+    /// own holds on the rest of it were written.
+    pub tripped: bool,
 }
 
 /// [`enrich_stored`] with your classification rules and corrections. A
@@ -155,8 +159,8 @@ pub fn enrich_stored_marking(
 /// - **It hasn't:** held as one that can't be judged.
 /// - **Most of the batch does it** (the core re-judge's breaker,
 ///   [`BREAKER`]): the classifier is at fault, not the torrents. Only the
-///   core's own holds on the others are written, and the batch fails, for
-///   the caller to try again after a wait.
+///   core's own holds on the others are written ([`Backfilled::tripped`]),
+///   and the caller tries again after a wait.
 fn enrich_ids(
     store: &mut Store,
     generation: i64,
@@ -175,6 +179,8 @@ fn enrich_ids(
         let one = crate::caught::unwound(|| {
             #[cfg(test)]
             tests::panic_on(id);
+            #[cfg(test)]
+            crate::caught::tests::crash(store, "backfill_row");
             let (Some(row), Some(tree)) = (store.torrent_any(id)?, stored_files(store, id)?) else {
                 return Ok::<_, lodestar_store::Error>(None);
             };
@@ -237,15 +243,20 @@ fn enrich_ids(
     } else if let Some(engine) = engine.filter(|_| !crashed.is_empty()) {
         // Without a filter there's nothing to hold them by: left as they are.
         let due = store.core_rejudge_due(CORE_VERSION)?;
+        let core = core_alone(engine);
         for id in crashed {
-            let passed = crate::caught::unwound(|| core_passed(store, id, engine, due, ctx))
-                .unwrap_or(Ok(false))?;
-            if passed {
-                continue;
-            }
-            // Held by its hashes as stored, as the core re-judge holds one.
-            if let Row::Judged(refiled, _) = unread(store, id, engine)? {
-                refilings.extend(refiled);
+            let passed = crate::caught::unwound(|| core_passed(store, id, engine, &core, due, ctx));
+            match passed.unwrap_or(Ok(Passed::No)) {
+                Ok(Passed::Yes) => {}
+                Ok(Passed::Held(refiling)) => refilings.push(*refiling),
+                Err(e) if !row_level(&e) => return Err(e),
+                // Held by its hashes as stored, as the core re-judge holds
+                // one.
+                Ok(Passed::No) | Err(_) => {
+                    if let Row::Judged(refiled, _) = unread(store, id, engine)? {
+                        refilings.extend(refiled);
+                    }
+                }
             }
         }
     }
@@ -267,20 +278,35 @@ fn enrich_ids(
             ..Backfilled::default()
         });
     };
-    if tripped {
-        return Err(lodestar_store::Error::Invalid(BREAKER));
-    }
     Ok(Backfilled {
         last: 0,
         enriched,
         held,
         rejected: false,
+        tripped,
     })
 }
 
 /// Whether `rule` is the core's (the floor's among them).
 fn core_rule(rule: &str) -> bool {
     rule.starts_with("CS-")
+}
+
+/// `engine` with its core alone: none of your rules, packs or lists.
+fn core_alone(engine: &lodestar_filter::Engine) -> lodestar_filter::Engine {
+    let mut core = engine.clone();
+    core.rules = Default::default();
+    core.packs = Default::default();
+    core.lists = Vec::new();
+    core
+}
+
+/// Whether a stored torrent the backfill can't judge can stay as it is.
+enum Passed {
+    Yes,
+    No,
+    /// The core holds it, read as Adult.
+    Held(Box<Refiling>),
 }
 
 /// Whether today's core has judged stored torrent `id` as it would be now,
@@ -290,25 +316,53 @@ fn core_rule(rule: &str) -> bool {
 /// Not when that re-judge would reach it, when it waits to be judged, or
 /// when it isn't stored as adult and may have to be judged as adult for the
 /// first time: by your correction, its sources, or a classification rule.
+/// Today's classifier might read it as adult too, which can't be told: so
+/// `core` judges it as Adult first, without classifying it.
 fn core_passed(
-    store: &Store,
+    store: &mut Store,
     id: i64,
     engine: &lodestar_filter::Engine,
+    core: &lodestar_filter::Engine,
     due: Option<lodestar_store::CorePass>,
     ctx: &Backfill<'_>,
-) -> Result<bool, lodestar_store::Error> {
+) -> Result<Passed, lodestar_store::Error> {
+    #[cfg(test)]
+    tests::panic_passing(id);
     if due.is_some_and(|pass| id > pass.start) {
-        return Ok(false);
+        return Ok(Passed::No);
     }
-    let Some(row) = store.torrent_any(id)? else {
-        return Ok(false);
+    let Fetched::Read(read) = read_row(store, id, 0, ctx)? else {
+        return Ok(Passed::No);
     };
+    let row = &read.row;
     if row.flags & lodestar_store::flags::UNSERVED != 0 {
-        return Ok(false);
+        return Ok(Passed::No);
     }
     let own = store.correction(id)?.map(correction).unwrap_or_default();
     let as_adult = own.adult == Some(true) || ctx.adult.any(row.sources) || engine.reads_adult();
-    Ok(!as_adult || store.content_type(id)? == Some(ContentType::Adult.code()))
+    if as_adult && store.content_type(id)? != Some(ContentType::Adult.code()) {
+        return Ok(Passed::No);
+    }
+    let mut hashes: Vec<[u8; 20]> = vec![row.info_hash.0];
+    hashes.extend(row.info_hash_v2.map(|h| h.truncated().0));
+    hashes.extend(&read.partners);
+    let item = lodestar_filter::Item {
+        hashes: &hashes,
+        name: &row.name,
+        files: &read.files,
+        content_type: ContentType::Adult,
+    };
+    let now = crate::unix_now();
+    let other = crate::readings::Other::of(&row.name, &read.files, read.legacy);
+    let v = core.judge(&item, None, now);
+    let v = other.heaviest(core, &item, v, |view| core.judge(view, None, now));
+    Ok(match v.decision {
+        Some(d) => match Refiling::new(row, &d, ctx.sealer) {
+            r if r.held.is_some() => Passed::Held(Box::new(r)),
+            _ => Passed::Yes,
+        },
+        None => Passed::Yes,
+    })
 }
 
 /// Classifies again, at once, the stored torrents among `ids` that an
@@ -350,6 +404,10 @@ pub fn adult_by_source(
     let done = enrich_ids(store, generation, engine.as_deref(), &due, ctx, mark)?;
     if done.rejected {
         store.mark_unenriched(&due)?;
+    }
+    if done.tripped {
+        // The caller leaves them to the backfill.
+        return Err(lodestar_store::Error::Invalid(BREAKER));
     }
     Ok(done)
 }
@@ -572,6 +630,9 @@ pub struct CandidatesRefiled {
     /// The engine changed during the batch, so nothing was written: start
     /// the sweep again under the new rules.
     pub rejected: bool,
+    /// Most of the batch couldn't be judged ([`BREAKER`]): only the core's
+    /// own holds on the rest of it were written.
+    pub tripped: bool,
 }
 
 /// Judges up to `limit` waiting import candidates after `after` (by id)
@@ -587,7 +648,8 @@ pub struct CandidatesRefiled {
 ///
 /// One whose judging panics (a bug) is held as one that can't be judged. When
 /// most of the batch does it ([`BREAKER`]), only the core's own holds on the
-/// others are written, and the batch fails, to try again after a wait.
+/// others are written ([`CandidatesRefiled::tripped`]), and the caller tries
+/// again after a wait.
 pub fn refile_candidates(
     store: &mut Store,
     handle: &Handle,
@@ -632,13 +694,14 @@ pub fn refile_candidates_marking(
     let core = std::cell::OnceCell::new();
     let mut judged = Vec::with_capacity(page.len());
     for c in &page {
-        let one = crate::caught::unwound(|| judge_candidate(&engine, c, ctx.sealer, now));
+        let one = crate::caught::unwound(|| {
+            #[cfg(test)]
+            crate::caught::tests::crash(store, "candidate_row");
+            judge_candidate(&engine, c, ctx.sealer, now)
+        });
         judged.push((c, one.ok()));
     }
-    let crashes = judged.iter().filter(|(_, one)| one.is_none()).count();
-    if crashes > 0 {
-        crate::caught::crashed("candidate");
-    }
+    let mut crashes = judged.iter().filter(|(_, one)| one.is_none()).count();
     let tripped = mostly(crashes, page.len());
     for (c, one) in judged {
         let one = match one {
@@ -653,21 +716,19 @@ pub fn refile_candidates_marking(
         // A rule of yours, a pack or a list is named: whether the core
         // holds it too, where a torrent it reaches is stored.
         if !core_rule(&h.rule) && store.stored_under(&h.hashes)? {
-            let core = core.get_or_init(|| {
-                let mut core = (*engine).clone();
-                core.rules = Default::default();
-                core.packs = Default::default();
-                core.lists = Vec::new();
-                core
-            });
-            let beneath = crate::caught::judged("candidate", || {
+            let core = core.get_or_init(|| core_alone(&engine));
+            let beneath = crate::caught::unwound(|| {
                 #[cfg(test)]
                 tests::panic_beneath();
                 judge_candidate(core, c, None, now)
             });
-            h.core_beneath = beneath.is_none_or(|b| b.is_some_and(|b| core_rule(&b.rule)));
+            crashes += usize::from(beneath.is_err());
+            h.core_beneath = beneath.map_or(true, |b| b.is_some_and(|b| core_rule(&b.rule)));
         }
         held.push(h);
+    }
+    if crashes > 0 {
+        crate::caught::crashed("candidate");
     }
     let refiled: Vec<_> = held
         .iter()
@@ -697,9 +758,6 @@ pub fn refile_candidates_marking(
     let Some(ids) = written else {
         return rejected();
     };
-    if tripped {
-        return Err(lodestar_store::Error::Invalid(BREAKER));
-    }
     // Only the candidates the store held back: one already gone has no
     // hold behind it for intake to honour.
     let hashes = held
@@ -712,6 +770,7 @@ pub fn refile_candidates_marking(
         held: ids.len(),
         hashes,
         rejected: false,
+        tripped,
     }))
 }
 
@@ -837,7 +896,7 @@ pub fn correction(c: lodestar_store::ClassCorrection) -> Correction {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use lodestar_classify::{ContentType, Record};
     use lodestar_metainfo::FileAttrs;
@@ -852,7 +911,13 @@ mod tests {
         assert!(!PANICS_BENEATH.with(|p| p.get()), "injected");
     }
 
+    /// Asking whether the core has passed this one panics.
+    pub(super) fn panic_passing(id: i64) {
+        assert!(PANICS_PASSING.with(|p| p.get()) != Some(id), "injected");
+    }
+
     thread_local! {
+        static PANICS_PASSING: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
         /// Looking for a core hold beneath another rule's panics.
         static PANICS_BENEATH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// The torrents or candidates whose judging panics.
@@ -973,7 +1038,7 @@ mod tests {
         let (failed, logged) = crate::caught::tests::logged(|| {
             panicking(&ids[..30], || enrich_stored_with(&mut store, 0, 256, &ctx))
         });
-        assert!(crate::core_rejudge::is_breaker(&failed.unwrap_err()));
+        assert!(failed.unwrap().unwrap().tripped);
         assert_eq!(logged, 1);
         let stored = |s: &Store| {
             ids.iter()
@@ -1006,6 +1071,8 @@ mod tests {
             AdultSource,
             AdultRule,
             StoredAdult,
+            /// Asking panics too.
+            Panics,
         }
         use Case::*;
         for case in [
@@ -1017,6 +1084,7 @@ mod tests {
             AdultSource,
             AdultRule,
             StoredAdult,
+            Panics,
         ] {
             let (mut store, ids) = library(["Garden Tour", "Garden Walk"]);
             let id = ids[0];
@@ -1038,7 +1106,7 @@ mod tests {
                 not_junk: false,
             };
             match case {
-                Passed | AfterTheMark => {}
+                Passed | AfterTheMark | Panics => {}
                 OlderCore => set(
                     &mut store,
                     "UPDATE settings SET value = value - 1
@@ -1072,7 +1140,9 @@ mod tests {
             }
             store.mark_unenriched(&ids).unwrap();
             let was = store.content_type(id).unwrap();
+            PANICS_PASSING.with(|p| p.set((case == Panics).then_some(id)));
             let b = panicking(&[id], || enrich_stored_with(&mut store, 0, 10, &ctx));
+            PANICS_PASSING.with(|p| p.set(None));
             let b = b.unwrap().unwrap();
             let stays = matches!(case, Passed | StoredAdult);
             assert_eq!(b.held.is_empty(), stays, "{case:?}");
@@ -1086,8 +1156,52 @@ mod tests {
         }
     }
 
+    /// One stored as not adult that today's classifier reads as adult isn't
+    /// left when the backfill can't judge it: the core reads it as Adult
+    /// first, and holds it as it would have.
+    #[test]
+    fn one_a_newer_classifier_reads_as_adult_is_held() {
+        // A child role and a sexual term too far apart for the core's
+        // general window, inside its adult one.
+        let name = "Rolea one two three four five six seven eight nine Lexa XXX 1080p";
+        for panics in [false, true] {
+            let (mut store, ids) = library([name, "Garden Tour"]);
+            let filter = core_filter();
+            crate::core_rejudge::note_judged(&mut store).unwrap();
+            assert_eq!(store.core_rejudge_due(CORE_VERSION).unwrap(), None);
+            let not_adult = "UPDATE torrents SET content_type = 0 WHERE id = ?1";
+            store.connection().execute(not_adult, [ids[0]]).unwrap();
+            let ctx = Backfill {
+                filter: Some(&filter),
+                quarantine_secs: 86_400,
+                ..Backfill::default()
+            };
+            let on = if panics { &ids[..] } else { &[] };
+            let b = panicking(on, || enrich_stored_with(&mut store, 0, 10, &ctx));
+            assert_eq!(b.unwrap().unwrap().held.len(), 1, "{panics}");
+            let hash: Vec<u8> = store
+                .connection()
+                .query_row(
+                    "SELECT hash FROM quarantine WHERE rule = 'CS-5a'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(hash.len(), 20);
+            assert!(store.torrent_any(ids[0]).unwrap().is_none(), "{panics}");
+            assert!(store.torrent_any(ids[1]).unwrap().is_some(), "{panics}");
+        }
+    }
+
+    /// The hash of the `n`th of [`waiting`]'s candidates, from 0.
+    pub(crate) fn waiting_hash(n: usize) -> [u8; 20] {
+        let mut hash = [(n % 255) as u8 + 1; 20];
+        hash[0] ^= (n / 255) as u8;
+        hash
+    }
+
     /// Waiting candidates of these names, in their order.
-    fn waiting(store: &mut Store, names: &[&str]) -> Vec<i64> {
+    pub(crate) fn waiting(store: &mut Store, names: &[&str]) -> Vec<i64> {
         use lodestar_store::import::{
             Decision, ImportBatch, ImportCandidate, ImportRecord, NewImportJob, Phase, Privacy,
         };
@@ -1108,7 +1222,7 @@ mod tests {
             .enumerate()
             .map(|(n, name)| {
                 ImportRecord::Candidate(ImportCandidate {
-                    hash: lodestar_metainfo::InfoHash([n as u8 + 1; 20]),
+                    hash: lodestar_metainfo::InfoHash(waiting_hash(n)),
                     hash_v2: None,
                     name: Some(name.as_bytes()),
                     size: None,
@@ -1135,7 +1249,7 @@ mod tests {
             records: &records,
         });
         put.unwrap();
-        let page = store.waiting_candidates(0, 512).unwrap();
+        let page = store.waiting_candidates(0, 1024).unwrap();
         page.iter().map(|c| c.id).collect()
     }
 
@@ -1173,7 +1287,7 @@ mod tests {
         names.extend([CORE, "Garden Walk"]);
         let ids = waiting(&mut store, &names);
         let failed = panicking(&ids[..20], || sweep(&mut store));
-        assert!(crate::core_rejudge::is_breaker(&failed.unwrap_err()));
+        assert!(failed.unwrap().unwrap().tripped);
         assert_eq!(left(&store), [&ids[..20], &ids[21..]].concat());
         let rule = store.quarantine_rule(&[21; 20]).unwrap();
         assert_eq!(rule.as_deref(), Some("CS-4a"));

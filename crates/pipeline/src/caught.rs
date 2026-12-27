@@ -18,11 +18,7 @@ use lodestar_store::{Error, Store};
 /// one judgment to the next is dropped then: the next one never reads what
 /// this one was writing.
 pub(crate) fn unwound<T>(f: impl FnOnce() -> T) -> std::thread::Result<T> {
-    catch_unwind(AssertUnwindSafe(f)).inspect_err(|_| {
-        lodestar_filter::memory::start_over();
-        #[cfg(test)]
-        tests::STARTED_OVER.with(|n| n.set(n.get() + 1));
-    })
+    catch_unwind(AssertUnwindSafe(f)).inspect_err(|_| lodestar_filter::memory::start_over())
 }
 
 /// Runs a judgment of `what`: `None` when it panicked, which is logged by
@@ -84,9 +80,7 @@ pub(crate) mod tests {
     use std::sync::Mutex;
 
     thread_local! {
-        /// How often this thread's judging state was started over, and how
-        /// often a judgment's panic was logged on it.
-        pub(super) static STARTED_OVER: Cell<usize> = const { Cell::new(0) };
+        /// How often a judgment's panic was logged on this thread.
         pub(super) static LOGGED: Cell<usize> = const { Cell::new(0) };
     }
 
@@ -102,7 +96,7 @@ pub(crate) mod tests {
     /// then.
     #[test]
     fn a_panic_starts_the_threads_judging_over() {
-        let n = || STARTED_OVER.with(Cell::get);
+        let n = lodestar_filter::memory::times_started_over;
         let before = n();
         assert!(super::unwound(|| 1).is_ok());
         assert_eq!(n(), before);

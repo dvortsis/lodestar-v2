@@ -1042,6 +1042,8 @@ fn judge_found<'a>(
     let Some(mut c) = store_claims(d) else {
         return Ok(Found::Nothing);
     };
+    #[cfg(test)]
+    tests::panic_reading(&c);
     if c.check().is_err() {
         return Ok(Found::Not(&stats.invalid));
     }
@@ -1685,6 +1687,8 @@ pub fn refile_step(
             let (mut judged, mut spent, mut last) = (Vec::new(), 0usize, last);
             for (n, i) in page.iter().enumerate() {
                 let one = crate::caught::judged("claims", || {
+                    #[cfg(test)]
+                    i.claims.as_ref().map_or((), tests::panic_reading);
                     let cost = i.claims.as_ref().map_or(0, |c| judged_len(c, None));
                     if n > 0 && spent.saturating_add(cost) > REFILE_JUDGED_BYTES {
                         return None;

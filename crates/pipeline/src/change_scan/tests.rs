@@ -1680,6 +1680,16 @@ fn a_look_that_panics_each_time_stops() {
     for _ in 0..FAILURES_OFF {
         assert!(turn(&mut store, &mut scan, false).is_err());
     }
+    // The stop's own write fails: the re-judge isn't due yet, and the scan
+    // doesn't give up without it, however often the look panics.
+    let read_only = |s: &Store, on: bool| s.connection().pragma_update(None, "query_only", on);
+    read_only(&store, true).unwrap();
+    let failed = turn(&mut store, &mut scan, false);
+    assert!(matches!(failed, Err(Error::Sqlite(_))), "{failed:?}");
+    read_only(&store, false).unwrap();
+    for _ in 0..FAILURES_OFF {
+        scan.start_over();
+    }
     assert!(turn(&mut store, &mut scan, false).unwrap().stopped);
     let due = |s: &mut Store| s.core_rejudge_due(lodestar_filter::CORE_VERSION).unwrap();
     assert!(due(&mut store).is_some());

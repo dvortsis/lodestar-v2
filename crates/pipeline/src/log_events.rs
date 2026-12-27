@@ -349,6 +349,17 @@ lodestar_log::catalogue! {
         message: "Lodestar failed to check an item, and saved nothing new from it",
         fields: { what: Label },
     }
+    /// Most of what a background pass (`backfill`, `candidates`,
+    /// `library_scan`) read couldn't be judged, and what it does `next`:
+    /// `try_again` after a wait, `go_on` past the batch and come back to it,
+    /// or wait for a `rules_change_or_restart`.
+    PASS_STALLED {
+        id: "pipeline.pass_stalled",
+        component: Pipeline,
+        level: Warn,
+        message: "A background check failed on most of what it read",
+        fields: { pass: Label, next: Label },
+    }
     /// A step of the store's writer panicked (a bug). The step is lost or
     /// tried again later, and the writer goes on.
     WRITER_STEP_CRASHED {
@@ -543,6 +554,11 @@ pub fn store_error(e: &lodestar_store::Error) -> LogError<'static> {
         E::Panicked => "panic",
         _ => "store",
     })
+}
+
+/// Logs [`PASS_STALLED`].
+pub(crate) fn stalled(pass: &'static str, next: &'static str) {
+    lodestar_log::log_event!(PASS_STALLED, pass = pass, next = next);
 }
 
 /// The pipeline's error by its kind.

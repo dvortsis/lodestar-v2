@@ -1755,6 +1755,7 @@ impl Pipeline {
             enrichers,
             enricher_consent,
             backfill_after: 0,
+            backfill_skipped: Default::default(),
             backfill_done: false,
             backfill_backoff: Default::default(),
             reenrich: config.reenrich.clone(),

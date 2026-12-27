@@ -710,17 +710,20 @@ impl ChangeScan {
         self.permit.set_core(core_due);
         let mut turn = Turn::default();
         if self.crashes >= FAILURES_OFF && !core_due {
-            self.crashes = 0;
             if self.crashed_out {
                 // The re-judge has stood for it under these rules: nothing
                 // is left to look for until they change.
+                self.crashes = 0;
                 self.look_due = false;
+                crate::log_events::stalled("library_scan", "rules_change_or_restart");
                 return Ok(turn);
             }
-            self.crashed_out = true;
-            // It ends whichever scan is under way.
+            // It ends whichever scan is under way. Tried again until the
+            // re-judge is due.
             let generation = self.scan.as_ref().map_or(0, |s| s.generation);
-            return self.stop_scan(store, generation);
+            let stopped = self.stop_scan(store, generation)?;
+            (self.crashes, self.crashed_out) = (0, true);
+            return Ok(stopped);
         }
         if self.look_due && !core_due {
             #[cfg(test)]
