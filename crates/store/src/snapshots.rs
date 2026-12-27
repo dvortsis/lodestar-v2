@@ -49,7 +49,9 @@
 //! snapshot they could match has expired. A pass that scrubbed every
 //! snapshot it could also drops the rows it read. A snapshot of an unknown
 //! schema doesn't hold them back (this build can never purge it, and it
-//! expires at 90 days like the rest); a failed purge or unlink does.
+//! expires at 90 days like the rest); a failed purge or unlink does. A
+//! snapshot's own journal, copied with it and added to by its purge,
+//! follows: a row goes once the live store has let go of it.
 //!
 //! Writes use `secure_delete` and the WAL, then a TRUNCATE checkpoint and
 //! a switch back to the rollback journal, so no pre-image of a purged page
@@ -66,6 +68,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::pair_use::Unnamed;
 use crate::{InfoHash, Store};
 
 pub mod backups;
@@ -599,12 +602,15 @@ pub struct PurgeReport {
 /// ([`PurgeReport::stuck`]). The third, for a snapshot whose claims every
 /// pass that looked since found uncheckable for a lasting reason, when that
 /// was first seen ([`CONFIRM_SECS`]). A pass that returns before looking
-/// at any snapshot clears it.
+/// at any snapshot clears it. The fourth, for a snapshot (with when it was
+/// taken) a pass's time ran out on, how far the walk over what its pair
+/// records are used for got ([`crate::pair_use::Follow`]).
 #[derive(Debug, Default)]
 pub(crate) struct Marks(
     HashMap<PathBuf, Mark>,
     HashMap<PathBuf, (i64, &'static str)>,
     HashMap<PathBuf, Sighting>,
+    HashMap<PathBuf, (Option<i64>, crate::pair_use::Walk)>,
 );
 
 /// When a lasting error was first seen: the wall clock, which can step,
@@ -679,6 +685,11 @@ struct Live {
     records: purges::Records,
     /// Identify sources' recorded terms and the retention clock.
     terms: claims::LiveTerms,
+    /// When the store last came from a restore
+    /// ([`crate::pair_use::RESTORED_KEY`]).
+    restored: Option<i64>,
+    /// Its pair records' key at work, if it can use them.
+    lookups: Option<crate::pair_key::Lookups>,
 }
 
 /// V10 tables with AUTOINCREMENT ids whose deleted rows a snapshot loses.
@@ -693,7 +704,13 @@ impl Live {
     /// (one rolled back already). A table its schema lacks reads as empty,
     /// as it never recorded anything there, except the query log: one the
     /// store never had says nothing of what a snapshot's should lose.
-    fn read(conn: &Connection, since: i64) -> rusqlite::Result<Live> {
+    ///
+    /// `own` is the store's own pair key, if it was given one.
+    fn read(
+        conn: &Connection,
+        since: i64,
+        own: Option<&crate::pair_key::PairKey>,
+    ) -> rusqlite::Result<Live> {
         let hash = |h: Vec<u8>| <[u8; 20]>::try_from(h).ok();
         let mut deleted = Vec::new();
         if has_table(conn, "snapshot_deletions")? {
@@ -764,6 +781,11 @@ impl Live {
         let purged_sources = purged_sources(conn)?;
         let records = purges::Records::read(conn)?;
         let terms = claims::LiveTerms::read(conn)?;
+        let restored = if has_table(conn, "settings")? {
+            purges::integer_setting(conn, crate::pair_use::RESTORED_KEY)?
+        } else {
+            None
+        };
         Ok(Live {
             deleted,
             sealed,
@@ -776,6 +798,8 @@ impl Live {
             purged_sources,
             records,
             terms,
+            restored,
+            lookups: crate::pair_key::lookups_of(conn, own)?,
         })
     }
 
@@ -1085,7 +1109,7 @@ impl Store {
             }
             return report;
         };
-        let live = match Live::read(&self.conn, since) {
+        let live = match Live::read(&self.conn, since, self.config.pair_key.as_ref()) {
             Ok(l) => l,
             Err(e) => {
                 report.warnings.push(format!(
@@ -1108,7 +1132,7 @@ impl Store {
         };
         // The source, tier and worker purges have a budget of their own,
         // so they never take the claims' time.
-        let purge_budget = std::cell::Cell::new(purges::PASS_BUDGET);
+        let purge_budget = std::cell::Cell::new(purges::budget());
         let first = first_index(now, keep.len());
         keep.rotate_left(first);
         for snap in keep {
@@ -1133,6 +1157,11 @@ impl Store {
                 },
                 Kind::PreMigration { .. } | Kind::BeforeRollback => None,
             };
+            let walk = std::cell::RefCell::new(
+                (self.snapshot_marks.3.remove(&snap.path))
+                    .filter(|(taken_at, _)| *taken_at == snap.taken_at)
+                    .map(|(_, walk)| walk),
+            );
             let outcome = purge_one(
                 &snap,
                 &live,
@@ -1145,8 +1174,12 @@ impl Store {
                     limit,
                     failed: &restore_failed,
                     purges: &purge_budget,
+                    walk: &walk,
                 }),
             );
+            if let Some(walk) = walk.into_inner() {
+                (self.snapshot_marks.3).insert(snap.path.clone(), (snap.taken_at, walk));
+            }
             note_restore(&snap.path, &restore_failed, &mut report);
             match outcome {
                 // Not purged, so no mark; and never purged by this build,
@@ -1247,7 +1280,22 @@ impl Store {
                             purges::PASS_BUDGET.as_secs()
                         ));
                     }
-                    report.purged.push(snap.path.clone());
+                    if !n.pairs_only {
+                        report.purged.push(snap.path.clone());
+                    }
+                    if n.pairs_left {
+                        // The journal's entries, and those since the last
+                        // pass that finished, are for the next one too.
+                        blocked = true;
+                        report.warnings.push(format!(
+                            "this pass's time ran out ({} s) while checking the snapshot {} for \
+                             records the store dropped; the next pass goes on",
+                            purges::PASS_BUDGET.as_secs(),
+                            snap.path.display()
+                        ));
+                        self.snapshot_marks.1.remove(&snap.path);
+                        continue;
+                    }
                 }
                 Err(e) => {
                     blocked = true;
@@ -1506,6 +1554,10 @@ struct Counts {
     /// The pass's time budget stopped a source, tier or worker purge before
     /// its end ([`purges`]).
     purges_left: bool,
+    /// It stopped the walk over what its pair records are used for.
+    pairs_left: bool,
+    /// Nothing was written.
+    pairs_only: bool,
 }
 
 /// Deletes a snapshot and any side file SQLite left beside it: whether
@@ -1589,6 +1641,9 @@ struct Hourly<'a> {
     /// The source, tier and worker purges' own time budget for the pass
     /// ([`purges::PASS_BUDGET`]), apart from the claims'.
     purges: &'a std::cell::Cell<Duration>,
+    /// The walk over what its pair records are used for: where the last
+    /// pass left it, and where this one does.
+    walk: &'a std::cell::RefCell<Option<crate::pair_use::Walk>>,
 }
 
 impl Drop for KeepTime<'_> {
@@ -1943,13 +1998,80 @@ fn purge_one(
         Some(c) => !follow::changes(&conn, c.holds, &live.records)?.is_empty(),
         None => false,
     };
-    let plain_unused = match plain {
-        Some(store) => {
-            crate::pairs::any_plain_outside(&conn, &crate::pairs::plain_reach(&conn)?, store)?
+    // What the live store's journal names, and the holds that end here now:
+    // the pairs of those go where the snapshot doesn't use them.
+    let mut unpaired: HashSet<[u8; 20]> = (live.deleted.iter())
+        .filter(|(_, at)| *at >= since)
+        .map(|(h, _)| *h)
+        .collect();
+    if plan.filter && has_table(&conn, "subscriptions")? {
+        let mut stmt = conn.prepare(&crate::filter::expiring_sql())?;
+        let rows = stmt.query_map([now], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (h, rule) = row?;
+            if let Ok(h) = <[u8; 20]>::try_from(h)
+                && crate::pair_use::lets_go(&conn, &rule).map_err(crate::pairs::as_sqlite)?
+            {
+                unpaired.insert(h);
+            }
         }
+    }
+    let plain_unused = match plain {
+        Some(store) => crate::pairs::any_plain_outside(
+            &conn,
+            &crate::pairs::plain_reach(&conn)?,
+            store,
+            &unpaired,
+        )?,
         None => false,
     };
-    if purges_due.is_empty()
+    // A snapshot from before a restore can store what this store never had.
+    // A rollback's copy is read whole: it's a one-off, and an older version
+    // doesn't go over its records itself.
+    let unnamed = match (snap.taken_at, live.restored) {
+        _ if carry.is_some() => Unnamed::All,
+        (Some(taken), Some(at)) if taken >= at.saturating_add(TAKEN_MARGIN) => Unnamed::Hybrids,
+        _ => Unnamed::Stays,
+    };
+    let follow = crate::pair_use::Follow {
+        live: store,
+        lookups: live.lookups.as_ref(),
+        entries: &unpaired,
+        unnamed,
+    };
+    // Within what's left of the source purges' budget for the pass.
+    let going = |conn: &Connection| {
+        let Some(h) = hourly else {
+            return follow.going(conn, &mut None, &|| false);
+        };
+        let start = Instant::now();
+        let budget = h.purges.get();
+        let going = follow.going(conn, &mut h.walk.borrow_mut(), &|| {
+            start.elapsed() >= budget
+        });
+        h.purges.set(h.purges.get().saturating_sub(start.elapsed()));
+        going
+    };
+    // The snapshot's own journal: its rows serve the store's other snapshots
+    // once it's restored, so one goes when the live store has let go of it
+    // (every snapshot has lost what it names). A rollback's copy keeps
+    // them, with the live store's.
+    let mut let_go: Vec<Vec<u8>> = Vec::new();
+    if carry.is_none() && journal_dated(&conn)? {
+        let kept: HashSet<&[u8]> = live.deleted.iter().map(|(h, _)| &h[..]).collect();
+        let mut stmt = conn.prepare("SELECT hash FROM snapshot_deletions WHERE at < ?1")?;
+        for h in stmt.query_map([now.saturating_sub(RECHECK_MARGIN)], |r| {
+            r.get::<_, Vec<u8>>(0)
+        })? {
+            let h = h?;
+            if !kept.contains(&h[..]) {
+                let_go.push(h);
+            }
+        }
+    }
+    let quiet = purges_due.is_empty()
         && !carry_records
         && !follows
         && ids.is_empty()
@@ -1969,8 +2091,21 @@ fn purge_one(
         && revoked_rows.is_empty()
         && alerts.is_empty()
         && !plain_unused
+        && let_go.is_empty();
+    // With nothing else to purge, what goes with the journal is known now;
+    // else once the rest is done.
+    let mut unpairs = if quiet { Some(going(&conn)?) } else { None };
+    if let Some(going) = &unpairs
+        && going.is_empty()
     {
-        return Ok(Outcome::Unchanged);
+        return Ok(match going.left {
+            false => Outcome::Unchanged,
+            true => Outcome::Purged(Counts {
+                pairs_left: true,
+                pairs_only: true,
+                ..Counts::default()
+            }),
+        });
     }
 
     // The WAL holds only the new pages, where the rollback journal would
@@ -2194,7 +2329,20 @@ fn purge_one(
             if let Some(live) = holds {
                 reach.extend(crate::floor::list_hashes(live).map_err(crate::pairs::as_sqlite)?);
             }
-            crate::pairs::trim_plain(&tx, &reach, store)?;
+            crate::pairs::trim_plain(&tx, &reach, store, &unpaired)?;
+        }
+        for h in &let_go {
+            tx.prepare_cached("DELETE FROM snapshot_deletions WHERE hash = ?1")?
+                .execute([h])?;
+        }
+        if carry.is_some() && has_table(&tx, "swarm_pair_keys")? {
+            // It took the live store's records whole: its own sweep goes
+            // over them.
+            tx.execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [crate::pair_use::SWEPT_KEY],
+            )?;
+            crate::pair_use::restored(&tx, now.max(live.restored.unwrap_or(now)))?;
         }
         tx.commit()?;
         Ok(Counts {
@@ -2208,6 +2356,8 @@ fn purge_one(
             claims: 0,
             claims_left: false,
             purges_left: false,
+            pairs_left: false,
+            pairs_only: false,
         })
     })();
     // Chunked, after the rest: each chunk commits on its own, and a pass
@@ -2234,12 +2384,35 @@ fn purge_one(
                 chunks: None,
                 deadline: budget.map(|b| start + b.get()),
             };
-            match purges::apply(&mut conn, &purges_due, purges::CHUNK, stop) {
+            match purges::apply(&mut conn, store, &purges_due, purges::CHUNK, stop) {
                 Ok(left) => n.purges_left = left,
                 Err(e) => purge_failed = Some(e),
             }
             if let Some(b) = budget {
                 b.set(b.get().saturating_sub(start.elapsed()));
+            }
+        }
+        n
+    });
+    // Then the keyed pair records that go with the live store's, on what the
+    // snapshot uses by now.
+    let result = result.map(|mut n| {
+        if failed.is_none() && purge_failed.is_none() {
+            let dropped = (|| -> crate::Result<bool> {
+                let going = match unpairs.take() {
+                    Some(going) => going,
+                    None => going(&conn)?,
+                };
+                if !going.is_empty() {
+                    let tx = crate::begin_write(&mut conn)?;
+                    going.drop_from(&tx)?;
+                    tx.commit()?;
+                }
+                Ok(going.left)
+            })();
+            match dropped {
+                Ok(left) => n.pairs_left = left,
+                Err(e) => purge_failed = Some(e),
             }
         }
         n
@@ -2792,6 +2965,16 @@ fn set_sequence(conn: &Connection, table: &str, seq: i64) -> rusqlite::Result<()
     Ok(())
 }
 
+/// Whether `conn` has a deletion journal whose rows have a time: a
+/// pre-release V12's have none.
+fn journal_dated(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('snapshot_deletions') WHERE name = 'at')",
+        [],
+        |r| r.get(0),
+    )
+}
+
 /// The columns of a revoked key a copy takes: it gets an id of the copy's,
 /// and no saved search.
 const REVOKED: &str =
@@ -3296,7 +3479,7 @@ pub fn purge_for_restore(
     // Every row: a large imported list makes this slow, which a one-off
     // rollback can afford.
     let since = i64::MIN;
-    let live = Live::read(store, since)?;
+    let live = Live::read(store, since, None)?;
     let snap = Snapshot {
         path: staged.to_path_buf(),
         name: String::new(),
@@ -3503,7 +3686,10 @@ mod tests {
 
     fn live(dir: &Path) -> (Store, PathBuf) {
         let db = dir.join("lodestar.db");
-        (Store::open(&db, StoreConfig::default()).unwrap(), db)
+        let store = Store::open(&db, StoreConfig::default()).unwrap();
+        // Never restored: its snapshots store only what it once did.
+        crate::pair_use::restored(store.connection(), 0).unwrap();
+        (store, db)
     }
 
     #[test]
@@ -4965,6 +5151,237 @@ mod tests {
         );
     }
 
+    /// A snapshot's or a rollback copy's pair goes with the live store's,
+    /// in either form of the records, however the live store dropped it,
+    /// unless the copy itself holds, lists or stores one of its hashes.
+    #[test]
+    fn a_copys_pair_goes_with_the_live_stores() {
+        let h = |n: u8| [n; 20];
+        // Dropped live with a torrent, dropped with an item, held in the
+        // copy, stored there, listed there, and held until an expiry there.
+        let (torrent, item, held, stored, listed, expiring) =
+            (0x11u8, 0x13, 0x15, 0x17, 0x19, 0x1b);
+        for version in [19, 25, 26, Plan::KNOWN_THROUGH] {
+            for restore in [false, true] {
+                let what = format!("v{version}, restore {restore}");
+                let dir = tempfile::tempdir().unwrap();
+                let (mut store, db) = live(dir.path());
+                let c = store.connection();
+                insert_torrent(c, 1, h(torrent), "x");
+                for n in [torrent, item, held, stored, listed] {
+                    crate::pairs::record(c, &[h(n), h(n + 1)]).unwrap();
+                }
+                store.delete_torrents(&[h(torrent)]).unwrap();
+                let c = store.connection();
+                let gone: Vec<[u8; 20]> = [item, held, stored, listed].map(h).to_vec();
+                assert_eq!(crate::pair_use::forget(c, &gone).unwrap(), 4, "{what}");
+                stamp(&store, T);
+                let c = store.connection();
+                assert_eq!(rows(&db, "SELECT count(*) FROM swarm_pair_keys"), ["0"]);
+
+                let copy = if restore {
+                    dir.path().join("restore.tmp")
+                } else {
+                    crate::schema::snapshot_path(&db, version + 1)
+                };
+                let conn = fixture(&copy, version);
+                for n in [torrent, item, held, stored, listed, expiring] {
+                    if version >= 26 {
+                        crate::pairs::record(&conn, &[h(n), h(n + 1)]).unwrap();
+                    } else {
+                        conn.execute(
+                            "INSERT INTO swarm_pairs (v1, v2) VALUES (?1, ?2)",
+                            params![&h(n)[..], &h(n + 1)[..]],
+                        )
+                        .unwrap();
+                    }
+                }
+                insert_torrent(&conn, 1, h(torrent), "x");
+                tombstone(&conn, held + 1, "P-1");
+                quarantine(&conn, h(expiring), "P-1", b"n", T + 1);
+                conn.execute_batch(&format!(
+                    "INSERT OR IGNORE INTO sources (id, plugin, version, state, added_at)
+                         VALUES (0, 'dht', '1', 0, 0);
+                     INSERT INTO unverified_items (network, key, source_id, sources, flags,
+                         claims, first_at, last_at)
+                     VALUES (0, x'{}', 0, 1, 0, NULL, 0, 0);
+                     INSERT INTO settings (key, value) VALUES ('{}', 1);",
+                    format!("{:02x}", stored + 1).repeat(20),
+                    crate::pair_use::SWEPT_KEY,
+                ))
+                .unwrap();
+                blocklist(&conn, 1, "l", false);
+                conn.execute(
+                    "INSERT INTO subscription_data (sub_id, pending, entries, data)
+                     VALUES (1, 0, 1, ?1)",
+                    [&h(listed)[..]],
+                )
+                .unwrap();
+                drop(conn);
+                if restore {
+                    // The live store has the list too, so the copy does.
+                    listing(c, 1, "l", false, &[listed]);
+                    purge_for_restore(c, &copy, T + DAY).unwrap().unwrap();
+                } else {
+                    set_modified(&copy, T).unwrap();
+                    let r = store.purge_snapshots(T + DAY, 0);
+                    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+                }
+                let conn = Connection::open(&copy).unwrap();
+                crate::pair_key::ensure_registered(&conn).unwrap();
+                let left: Vec<u8> = [torrent, item, held, stored, listed, expiring]
+                    .into_iter()
+                    .filter(|n| {
+                        let sql = if version >= 26 {
+                            "SELECT count(*) = 2 FROM swarm_pair_keys
+                             WHERE k IN (pair_k(?1), pair_k(?2))"
+                        } else {
+                            "SELECT count(*) = 1 FROM swarm_pairs WHERE v1 = ?1 AND v2 = ?2"
+                        };
+                        conn.query_row(sql, params![&h(*n)[..], &h(*n + 1)[..]], |r| {
+                            r.get::<_, bool>(0)
+                        })
+                        .unwrap()
+                    })
+                    .collect();
+                assert_eq!(left, [held, stored, listed], "{what}");
+                let all = if version >= 26 {
+                    "SELECT count(*) / 2 FROM swarm_pair_keys"
+                } else {
+                    "SELECT count(*) FROM swarm_pairs"
+                };
+                assert_eq!(rows(&copy, all), ["3"], "{what}: no half left");
+                // A restored copy goes over its own records once more.
+                let swept = rows(
+                    &copy,
+                    "SELECT value FROM settings WHERE key = 'pairs.swept'",
+                );
+                assert_eq!(swept.is_empty(), restore && version >= 26, "{what}");
+            }
+        }
+    }
+
+    /// A source's purge takes a snapshot's items and candidates in steps
+    /// after the rest: their pairs go with them there too, and one whose
+    /// item another source found stays.
+    #[test]
+    fn a_source_purge_takes_a_snapshots_pairs() {
+        let h = |n: u8| [n; 20];
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, db) = live(dir.path());
+        let feed = store.register_source("magnetico", "1", 1).unwrap();
+        let other = store.register_source("nyaa", "1", 1).unwrap().bit();
+        crate::floor_tests::unstored_tables(&store);
+        let c = store.connection();
+        let bit = feed.bit();
+        for n in [0x21, 0x23, 0x25, 0x27] {
+            crate::pairs::record(c, &[h(n), h(n + 1)]).unwrap();
+        }
+        for (key, sources) in [(0x22, bit), (0x26, bit | other)] {
+            c.execute(
+                "INSERT INTO unverified_items (id, network, key, source_id, sources, flags,
+                     claims, first_at, last_at) VALUES (?1, 0, ?2, ?3, ?4, 0, NULL, 0, 0)",
+                params![key, &h(key as u8)[..], feed.get(), sources],
+            )
+            .unwrap();
+        }
+        c.execute(
+            "INSERT INTO import_candidates (hash, job, name, missing, privacy, at)
+             VALUES (?1, 1, CAST('y' AS BLOB), 6, 0, 0)",
+            [&h(0x23)[..]],
+        )
+        .unwrap();
+        insert_torrent(c, 7, h(0x27), "x");
+        c.execute("UPDATE torrents SET sources = ?1", [bit])
+            .unwrap();
+        let snap = take(&store, &db, 28, T);
+        store.begin_source_purge(feed, T + 1).unwrap();
+        let mut at = Some(crate::unverified::PurgeCursor::START);
+        while let Some(from) = at {
+            at = store.purge_source(feed, from, 100).unwrap().next;
+        }
+        store.finish_source_purge(feed, T + 1).unwrap();
+        let left = |c: &Connection| -> Vec<u8> {
+            [0x21, 0x23, 0x25, 0x27]
+                .into_iter()
+                .filter(|n| !crate::pairs::partners(c, &h(*n)).unwrap().is_empty())
+                .collect()
+        };
+        assert_eq!(left(store.connection()), [0x25]);
+        // With nothing in the journal, the purge's own steps do it.
+        for journal in [true, false] {
+            let copy = dir.path().join(format!("copy-{journal}.db"));
+            std::fs::copy(&snap, &copy).unwrap();
+            if !journal {
+                store
+                    .connection()
+                    .execute("DELETE FROM snapshot_deletions", [])
+                    .unwrap();
+            }
+            std::fs::copy(&copy, &snap).unwrap();
+            set_modified(&snap, T).unwrap();
+            stamp(&store, T + 1);
+            let r = store.purge_snapshots(T + DAY, 0);
+            assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+            let c = Connection::open(&snap).unwrap();
+            crate::pair_key::ensure_registered(&c).unwrap();
+            assert_eq!(left(&c), [0x25], "journal {journal}");
+            drop(c);
+            std::fs::copy(&copy, &snap).unwrap();
+            store.snapshot_marks = Default::default();
+        }
+    }
+
+    /// A pair the live store dropped goes from a snapshot with nothing else
+    /// to purge, and the snapshot's own journal follows the live store's.
+    #[test]
+    fn a_snapshots_journal_follows_the_live_stores() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, db) = live(dir.path());
+        let (a, b) = ([0x31u8; 20], [0x32u8; 20]);
+        crate::pairs::record(store.connection(), &[a, b]).unwrap();
+        journal_row(&store, [0x41; 20], T);
+        journal_row(&store, [0x42; 20], T);
+        let snap = take(&store, &db, 28, T);
+        assert_eq!(
+            crate::pair_use::forget(store.connection(), &[a]).unwrap(),
+            1
+        );
+        stamp(&store, T);
+        let counts = || {
+            rows(
+                &snap,
+                "SELECT (SELECT count(*) FROM swarm_pair_keys) || ' ' ||
+                        (SELECT count(*) FROM snapshot_deletions)",
+            )
+        };
+        assert_eq!(counts(), ["2 2"]);
+        let r = store.purge_snapshots(T + DAY, 0);
+        assert_eq!(r.purged, std::slice::from_ref(&snap), "{:?}", r.warnings);
+        assert_eq!(counts(), ["0 2"], "the live store still had them");
+        assert_eq!(journal(&store), []);
+        let r = store.purge_snapshots(T + DAY + 1, 0);
+        assert_eq!(r.purged, std::slice::from_ref(&snap), "{:?}", r.warnings);
+        assert_eq!(counts(), ["0 0"]);
+        let r = store.purge_snapshots(T + DAY + 2, 0);
+        assert!(r.purged.is_empty(), "nothing left to do");
+        // A rollback's copy keeps its journal, with the live store's.
+        journal_row(&store, [0x43; 20], T);
+        let copy = dir.path().join("restore.tmp");
+        let conn = fixture(&copy, Plan::KNOWN_THROUGH);
+        conn.execute(
+            "INSERT INTO snapshot_deletions (hash, at) VALUES (?1, 1)",
+            [&[0x44u8; 20][..]],
+        )
+        .unwrap();
+        drop(conn);
+        purge_for_restore(store.connection(), &copy, T + DAY).unwrap();
+        assert_eq!(
+            rows(&copy, "SELECT count(*) FROM snapshot_deletions"),
+            ["2"]
+        );
+    }
+
     /// A snapshot with pair records in the plain form keeps a record the
     /// live store doesn't record, though nothing in it holds, lists or
     /// stores either hash, and a rollback to it reaches the partner through
@@ -5023,6 +5440,171 @@ mod tests {
                 ["C2".repeat(20)],
                 "dropped {dropped}"
             );
+        }
+    }
+
+    /// A snapshot's pair stays when the live store holds or lists one of
+    /// its hashes without recording the pair, though the torrent stored
+    /// under it was deleted live: a rollback reaches the partner through
+    /// it. With nothing held or listed live, it goes with the torrent.
+    #[test]
+    fn a_snapshots_pair_stays_while_the_live_store_holds_its_hash() {
+        let (a, b) = ([0xc1u8; 20], [0xc2u8; 20]);
+        for version in [19, 25, 26, Plan::KNOWN_THROUGH] {
+            for used in ["", "hold", "list"] {
+                let what = format!("v{version}, {used}");
+                let dir = tempfile::tempdir().unwrap();
+                let (mut store, db) = live(dir.path());
+                insert_torrent(store.connection(), 1, a, "x");
+                store.delete_torrents(&[a]).unwrap();
+                stamp(&store, T);
+                match used {
+                    "hold" => tombstone(store.connection(), 0xc2, "P-1"),
+                    "list" => listing(store.connection(), 1, "l", false, &[0xc1]),
+                    _ => {}
+                }
+                let snap = crate::schema::snapshot_path(&db, version + 1);
+                let conn = fixture(&snap, version);
+                insert_torrent(&conn, 1, a, "x");
+                let (table, rows_a_pair) = if version >= 26 {
+                    crate::pairs::record(&conn, &[a, b]).unwrap();
+                    ("swarm_pair_keys", "2")
+                } else {
+                    conn.execute(
+                        "INSERT INTO swarm_pairs (v1, v2) VALUES (?1, ?2)",
+                        params![&a[..], &b[..]],
+                    )
+                    .unwrap();
+                    ("swarm_pairs", "1")
+                };
+                drop(conn);
+                set_modified(&snap, T).unwrap();
+                let r = store.purge_snapshots(T + DAY, 0);
+                assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+                assert_eq!(rows(&snap, "SELECT count(*) FROM torrents"), ["0"]);
+                let left = if used.is_empty() { "0" } else { rows_a_pair };
+                let count = format!("SELECT count(*) FROM {table}");
+                assert_eq!(rows(&snap, &count), [left], "{what}");
+            }
+        }
+    }
+
+    /// A pass whose time runs out on a snapshot's pair records leaves the
+    /// journal and that snapshot's place, also when it purged the rest, and
+    /// a later pass drops them.
+    #[test]
+    fn a_pass_out_of_time_leaves_the_pairs_for_the_next() {
+        let h = |n: u8| [n; 20];
+        for torrent in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut store, db) = live(dir.path());
+            let c = store.connection();
+            crate::pairs::record(c, &[h(0x71), h(0x72)]).unwrap();
+            if torrent {
+                insert_torrent(c, 1, h(0x75), "x");
+            }
+            let snap = take(&store, &db, Plan::KNOWN_THROUGH + 1, T);
+            crate::pair_use::forget(store.connection(), &[h(0x71)]).unwrap();
+            store.delete_torrents(&[h(0x75)]).unwrap();
+            stamp(&store, T);
+            let entries = journal(&store).len();
+            assert_eq!(entries, 2 + usize::from(torrent));
+            purges::BUDGET.set(Some(Duration::ZERO));
+            for n in 0..2 {
+                let r = store.purge_snapshots(T + DAY + n, 0);
+                assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+                assert_eq!(r.purged.len(), usize::from(torrent && n == 0));
+                assert_eq!(rows(&snap, "SELECT count(*) FROM swarm_pair_keys"), ["2"]);
+                assert_eq!(journal(&store).len(), entries);
+            }
+            purges::BUDGET.set(None);
+            let r = store.purge_snapshots(T + DAY + 2, 0);
+            assert_eq!((r.warnings.len(), r.purged.len()), (0, 1));
+            assert_eq!(rows(&snap, "SELECT count(*) FROM swarm_pair_keys"), ["0"]);
+            assert_eq!(journal(&store), []);
+        }
+    }
+
+    /// A snapshot from before a restore keeps a pair the live store dropped
+    /// that the journal doesn't name by hash, as it can store what the live
+    /// store never had; one named by hash goes, and so do both from a later
+    /// snapshot. With no record of when, every snapshot counts as earlier.
+    #[test]
+    fn a_snapshot_from_before_a_restore_keeps_what_isnt_named() {
+        let h = |n: u8| [n; 20];
+        for (restored, left) in [
+            (None, "2"),
+            (Some(T), "2"),
+            (Some(T - TAKEN_MARGIN + 1), "2"),
+            (Some(T - TAKEN_MARGIN), "0"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut store, db) = live(dir.path());
+            let c = store.connection();
+            crate::pairs::record(c, &[h(0x51), h(0x52)]).unwrap();
+            crate::pairs::record(c, &[h(0x53), h(0x54)]).unwrap();
+            insert_torrent(c, 1, h(0x53), "x");
+            let snap = take(&store, &db, Plan::KNOWN_THROUGH + 1, T);
+            let c = store.connection();
+            c.execute("DELETE FROM settings WHERE key = 'pairs.restored'", [])
+                .unwrap();
+            if let Some(at) = restored {
+                crate::pair_use::restored(c, at).unwrap();
+            }
+            assert_eq!(crate::pair_use::forget(c, &[h(0x51)]).unwrap(), 1);
+            store.delete_torrents(&[h(0x53)]).unwrap();
+            stamp(&store, T);
+            let r = store.purge_snapshots(T + DAY, 0);
+            assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+            assert_eq!(
+                rows(&snap, "SELECT count(*) FROM swarm_pair_keys"),
+                [left],
+                "{restored:?}"
+            );
+            let c = Connection::open(&snap).unwrap();
+            crate::pair_key::ensure_registered(&c).unwrap();
+            let named = crate::pairs::partners(&c, &h(0x53)).unwrap();
+            assert!(named.is_empty(), "{restored:?}: named by hash");
+        }
+    }
+
+    /// A rollback's copy keeps the pair of a torrent it stores without its
+    /// v2 hash, loses one it doesn't use, and records when it was restored:
+    /// the latest of its own record, the live store's and now.
+    #[test]
+    fn a_restored_copy_keeps_its_stored_pairs_and_records_when() {
+        let h = |n: u8| [n; 20];
+        for (own, lives, want) in [
+            (None, 0, T + DAY),
+            (Some(1), 2, T + DAY),
+            (Some(T + 2 * DAY), 0, T + 2 * DAY),
+            (None, T + 3 * DAY, T + 3 * DAY),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (store, _db) = live(dir.path());
+            let c = store.connection();
+            crate::pair_use::restored(c, lives).unwrap();
+            for n in [0x61, 0x63] {
+                crate::pairs::record(c, &[h(n), h(n + 1)]).unwrap();
+            }
+            assert_eq!(crate::pair_use::forget(c, &[h(0x61), h(0x63)]).unwrap(), 2);
+            let copy = dir.path().join("restore.tmp");
+            let conn = fixture(&copy, Plan::KNOWN_THROUGH);
+            for n in [0x61, 0x63] {
+                crate::pairs::record(&conn, &[h(n), h(n + 1)]).unwrap();
+            }
+            insert_torrent(&conn, 1, h(0x61), "x");
+            if let Some(at) = own {
+                crate::pair_use::restored(&conn, at).unwrap();
+            }
+            drop(conn);
+            purge_for_restore(c, &copy, T + DAY).unwrap().unwrap();
+            let conn = Connection::open(&copy).unwrap();
+            crate::pair_key::ensure_registered(&conn).unwrap();
+            let left = |n| crate::pairs::partners(&conn, &h(n)).unwrap();
+            assert_eq!((left(0x62), left(0x64)), (vec![h(0x61)], vec![]));
+            let at = "SELECT value FROM settings WHERE key = 'pairs.restored'";
+            assert_eq!(rows(&copy, at), [want.to_string()]);
         }
     }
 
@@ -5095,7 +5677,7 @@ mod tests {
             .unwrap();
         }
         set_modified(&snap, T).unwrap();
-        let live = Live::read(store.connection(), i64::MIN).unwrap();
+        let live = Live::read(store.connection(), i64::MIN, None).unwrap();
         let snapshot = Snapshot {
             path: snap.clone(),
             name: String::new(),

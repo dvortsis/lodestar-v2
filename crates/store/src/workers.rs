@@ -657,12 +657,16 @@ fn delete_ids(tx: &Connection, ids: &[i64], unattributed: Option<i64>) -> Result
     };
     let mut log = tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?;
     let mut deleted = Vec::with_capacity(ids.len());
+    let mut gone = Vec::new();
     for &id in ids {
+        let hashes = crate::pair_use::hashes_of(tx, id)?;
         if delete.execute(params![unattributed, id])? == 1 {
             log.execute([id])?;
             deleted.push(id);
+            gone.extend(hashes);
         }
     }
+    crate::pair_use::forget(tx, &gone)?;
     Ok(deleted)
 }
 

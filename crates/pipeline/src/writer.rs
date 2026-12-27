@@ -8948,17 +8948,31 @@ mod tests {
     /// again too.
     #[tokio::test]
     async fn an_expired_quarantine_frees_the_paired_hash() {
-        let (mut w, _) = arms_writer();
-        w.cfg.quarantine_secs = -1;
-        let other = [0x5a; 20];
-        let pair = "INSERT INTO swarm_pair_keys (k, sealed)
+        // The core's hold, whose end keeps the pair's record, and another's.
+        for rule in [None, Some("P-1")] {
+            let (mut w, _) = arms_writer();
+            w.cfg.quarantine_secs = -1;
+            let other = [0x5a; 20];
+            let pair = "INSERT INTO swarm_pair_keys (k, sealed)
                     VALUES (pair_k(?1), pair_open(?1, ?2)), (pair_k(?2), pair_open(?2, ?1))";
-        let c = w.store.as_ref().unwrap().connection();
-        c.execute(pair, [&[1u8; 20][..], &other[..]]).unwrap();
-        run_arms(&mut w).await;
-        w.held.insert(other);
-        w.purge().await;
-        assert!(!w.held.contains(&[1; 20]) && !w.held.contains(&other));
+            let c = w.store.as_ref().unwrap().connection();
+            c.execute(pair, [&[1u8; 20][..], &other[..]]).unwrap();
+            run_arms(&mut w).await;
+            w.held.insert(other);
+            if let Some(rule) = rule {
+                let c = w.store.as_ref().unwrap().connection();
+                let n = c.execute(
+                    "UPDATE quarantine SET rule = ?1 WHERE hash = ?2",
+                    (rule, &[1u8; 20][..]),
+                );
+                assert_eq!(n.unwrap(), 1);
+            }
+            w.purge().await;
+            assert!(
+                !w.held.contains(&[1; 20]) && !w.held.contains(&other),
+                "{rule:?}"
+            );
+        }
     }
 
     /// The passes that wait for the core re-judge run once it's done, and

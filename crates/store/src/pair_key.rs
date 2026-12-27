@@ -90,6 +90,21 @@ impl PairKey {
         first20(mac(&self.0, &[b"k", h]))
     }
 
+    /// [`PairKey::lookup`] and [`PairKey::seal`] for many hashes: the key
+    /// is worked in once.
+    pub(crate) fn lookups(&self) -> Lookups {
+        let with = |label: &[u8]| {
+            let mut m = <HmacSha256 as KeyInit>::new_from_slice(&self.0).expect("any key length");
+            m.update(label);
+            m
+        };
+        Lookups {
+            lookup: with(b"k"),
+            pad: with(b"s"),
+            check: self.check(),
+        }
+    }
+
     /// `p` sealed under `h`'s pad, or a sealed partner opened: the pad is
     /// XORed either way.
     pub(crate) fn seal(&self, h: &[u8], p: &[u8; 20]) -> [u8; 20] {
@@ -109,6 +124,68 @@ impl PairKey {
             .map(|b| format!("{b:02x}"))
             .collect()
     }
+}
+
+/// See [`PairKey::lookups`].
+pub(crate) struct Lookups {
+    lookup: HmacSha256,
+    pad: HmacSha256,
+    /// The key's [`PairKey::check`].
+    pub(crate) check: String,
+}
+
+impl Lookups {
+    /// `h`'s lookup value.
+    pub(crate) fn of(&self, h: &[u8; 20]) -> [u8; 20] {
+        let mut m = self.lookup.clone();
+        m.update(h);
+        first20(m.finalize().into_bytes().into())
+    }
+
+    /// `p` sealed under `h`'s pad, or a sealed partner opened.
+    pub(crate) fn seal(&self, h: &[u8; 20], p: &[u8; 20]) -> [u8; 20] {
+        let mut m = self.pad.clone();
+        m.update(h);
+        let mut out = first20(m.finalize().into_bytes().into());
+        for (o, p) in out.iter_mut().zip(p) {
+            *o ^= p;
+        }
+        out
+    }
+}
+
+/// The [`Lookups`] of `conn`'s store, whose own key is `own` if it has
+/// one: `None` when its functions are under no key or another, or another
+/// key wrote its records.
+pub(crate) fn lookups_of(
+    conn: &Connection,
+    own: Option<&PairKey>,
+) -> rusqlite::Result<Option<Lookups>> {
+    let Some(key) = resolve(own, db_path(conn).as_deref()) else {
+        return Ok(None);
+    };
+    let lookups = key.lookups();
+    Ok(wrote(conn, &lookups)?.then_some(lookups))
+}
+
+/// Whether `lookups`' key is the one `conn`'s functions use, and the one
+/// that wrote its records, if that's recorded.
+pub(crate) fn wrote(conn: &Connection, lookups: &Lookups) -> rusqlite::Result<bool> {
+    let check = &lookups.check;
+    let registered: Option<String> = conn
+        .query_row("SELECT pair_check()", [], |r| r.get(0))
+        .unwrap_or(None);
+    if registered.as_ref() != Some(check) {
+        return Ok(false);
+    }
+    let by: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [CHECK_SETTING],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(by.is_none_or(|by| by == *check))
 }
 
 fn first20(b: [u8; 32]) -> [u8; 20] {
@@ -483,6 +560,8 @@ mod tests {
         assert_ne!(other.seal(&h, &sealed), p);
         assert_ne!(other.check(), key.check());
         assert_ne!(key.lookup(&h), key.lookup(&p));
+        assert_eq!(key.lookups().of(&h), key.lookup(&h));
+        assert_eq!(key.lookups().of(&p), key.lookup(&p));
     }
 
     #[test]

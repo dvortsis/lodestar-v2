@@ -584,13 +584,15 @@ const PLAIN_PAGE: usize = 10_000;
 /// Pages through `c`'s `swarm_pairs` rows in key order, `PLAIN_PAGE` at a
 /// time, and gives `page` each page's rows that [`trim_plain`] drops:
 /// those with neither hash in `reach` or stored ([`plain_stored`]) whose
-/// pair `live` records too (one probe of its keyed records a row). A row `live` doesn't record stays:
-/// a rollback to `c` reaches the partner through it. Stops when `page`
+/// pair `live` records too (one probe of its keyed records a row), or
+/// that `live`'s journal `gone` lets go ([`crate::pair_use::Journalled`]). Any other row `live` doesn't
+/// record stays: a rollback to `c` reaches the partner through it. Stops when `page`
 /// returns `false`. Nothing for a store without the table.
 fn plain_outside(
     c: &Connection,
     reach: &HashSet<[u8; 20]>,
     live: &Connection,
+    gone: &HashSet<[u8; 20]>,
     mut page: impl FnMut(&[([u8; 20], [u8; 20])]) -> rusqlite::Result<bool>,
 ) -> rusqlite::Result<()> {
     let table: bool = c.query_row(
@@ -602,6 +604,7 @@ fn plain_outside(
         return Ok(());
     }
     let mut stored = plain_stored(c)?;
+    let gone = crate::pair_use::Journalled::new(gone, c, live);
     let mut stmt = c.prepare(
         "SELECT v1, v2 FROM swarm_pairs
          WHERE v1 > ?1 OR (v1 = ?1 AND v2 > ?2)
@@ -620,7 +623,7 @@ fn plain_outside(
                 && !reach.contains(&y)
                 && !stored(&x)?
                 && !stored(&y)?
-                && partners(live, &x).map_err(as_sqlite)?.contains(&y)
+                && (partners(live, &x).map_err(as_sqlite)?.contains(&y) || gone.lets_go(&x, &y)?)
             {
                 outside.push((x, y));
             }
@@ -642,9 +645,10 @@ pub(crate) fn any_plain_outside(
     c: &Connection,
     reach: &HashSet<[u8; 20]>,
     live: &Connection,
+    gone: &HashSet<[u8; 20]>,
 ) -> rusqlite::Result<bool> {
     let mut found = false;
-    plain_outside(c, reach, live, |_| {
+    plain_outside(c, reach, live, gone, |_| {
         found = true;
         Ok(false)
     })?;
@@ -653,15 +657,17 @@ pub(crate) fn any_plain_outside(
 
 /// Drops, in `c`'s transaction, `c`'s `swarm_pairs` rows with neither
 /// hash in `reach` or stored ([`plain_stored`]) whose pair the live store
-/// `live` records, a page at a time; how many went.
+/// `live` records, or that its journal `journalled` lets go, a page at a
+/// time; how many went.
 pub(crate) fn trim_plain(
     c: &Connection,
     reach: &HashSet<[u8; 20]>,
     live: &Connection,
+    journalled: &HashSet<[u8; 20]>,
 ) -> rusqlite::Result<usize> {
     let mut delete = c.prepare_cached("DELETE FROM swarm_pairs WHERE v1 = ?1 AND v2 = ?2")?;
     let mut gone = 0;
-    plain_outside(c, reach, live, |rows| {
+    plain_outside(c, reach, live, journalled, |rows| {
         for (a, b) in rows {
             gone += delete.execute(params![&a[..], &b[..]])?;
         }

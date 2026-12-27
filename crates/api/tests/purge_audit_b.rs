@@ -538,6 +538,123 @@ async fn a_source_purge_leaves_no_name_in_the_database_file() {
     }
 }
 
+/// A hybrid torrent's info dict: its bytes and its two swarm hashes.
+fn hybrid(name: &str) -> (Vec<u8>, [u8; 20], [u8; 20]) {
+    use lodestar_bencode::{OwnedValue, to_vec};
+    let b = |s: &[u8]| OwnedValue::Bytes(s.to_vec());
+    let dict = |e: Vec<(&[u8], OwnedValue)>| {
+        OwnedValue::Dict(e.into_iter().map(|(k, v)| (k.to_vec(), v)).collect())
+    };
+    let file = dict(vec![(
+        b"",
+        dict(vec![
+            (b"length", OwnedValue::Int(5)),
+            (b"pieces root", b(&[5; 32])),
+        ]),
+    )]);
+    let raw = to_vec(&dict(vec![
+        (b"file tree", dict(vec![(name.as_bytes(), file)])),
+        (b"length", OwnedValue::Int(5)),
+        (b"meta version", OwnedValue::Int(2)),
+        (b"name", b(name.as_bytes())),
+        (b"piece length", OwnedValue::Int(16_384)),
+        (b"pieces", b(&[0; 20])),
+    ]));
+    let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+    let hashes: Vec<[u8; 20]> = info.swarm_hashes().map(|h| h.0).collect();
+    (raw, hashes[0], hashes[1])
+}
+
+/// How often any of `markers` occurs in the file `path` and its WAL.
+fn found(path: &Path, markers: &[Vec<u8>]) -> usize {
+    [path.to_path_buf(), side(path, "-wal")]
+        .iter()
+        .map(|p| {
+            let bytes = match std::fs::read(p) {
+                Ok(b) => b,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(e) => panic!("reading a store file: {e}"),
+            };
+            bytes
+                .windows(20)
+                .filter(|w| markers.iter().any(|m| m == w))
+                .count()
+        })
+        .sum()
+}
+
+/// A hybrid torrent only the purged source found leaves neither of its
+/// hashes, nor a record of the two together, in the database file, its WAL
+/// or a snapshot. One that's held keeps its record, and a hold under one
+/// hash still reaches the other.
+#[tokio::test]
+async fn a_source_purge_leaves_no_record_of_a_hybrids_hashes() {
+    let f = fixture();
+    let feed = SourceId::new(FEED).unwrap();
+    let (raw, v1, v2) = hybrid("Qxhybridpurged");
+    let (kept_raw, kept_v1, kept_v2) = hybrid("Qxhybridheld");
+    let mut markers = vec![v1.to_vec(), v2.to_vec()];
+    {
+        let mut s = f.store.lock().unwrap();
+        for raw in [&raw, &kept_raw] {
+            let info = lodestar_metainfo::Info::parse(raw).unwrap();
+            s.insert(&[NewTorrent {
+                info: &info,
+                raw_info: Some(raw),
+                discovered_at: T,
+                metadata_at: T,
+                extra_flags: 0,
+                source: feed,
+            }])
+            .unwrap();
+        }
+        for h in [v1, v2] {
+            let k = |sql: &str| -> Vec<u8> {
+                s.connection()
+                    .query_row(sql, [&h[..]], |r| r.get(0))
+                    .unwrap()
+            };
+            markers.push(k("SELECT pair_k(?1)"));
+            markers.push(k("SELECT sealed FROM swarm_pair_keys WHERE k = pair_k(?1)"));
+        }
+        s.floor_hashes(&[kept_v1], 1, T).unwrap();
+    }
+    let snap = take_snapshot(&f);
+    for m in &markers {
+        let one = std::slice::from_ref(m);
+        assert!(
+            found(&db(&f), one) > 0 && found(&snap, one) > 0,
+            "there before"
+        );
+    }
+    let start = now();
+    let mut s = f.store.lock().unwrap();
+    s.begin_source_purge(feed, start).unwrap();
+    let mut cursor = Some(PurgeCursor::START);
+    while let Some(from) = cursor {
+        cursor = s.purge_source(feed, from, 2).unwrap().next;
+    }
+    s.finish_source_purge(feed, start).unwrap();
+    // Past the margin in which a backup could still be written, so the
+    // journal lets go of what the pass has seen to.
+    let report = s.purge_snapshots(start + 1_200, i64::MIN);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    s.purge_filter(start, i64::MIN).unwrap();
+    assert_eq!(found(&db(&f), &markers), 0);
+    // The snapshot's own deletion journal lets go of them a pass after the
+    // live store's.
+    let report = s.purge_snapshots(start + 1_201, i64::MIN);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(found(&snap, &markers), 0);
+    assert_eq!(s.swarm_partners(&[kept_v1]).unwrap(), [kept_v2]);
+    assert_eq!(s.held_among(&[kept_v2]).unwrap(), [true]);
+    let c = lodestar_store::rusqlite::Connection::open(&snap).unwrap();
+    let left: i64 = c
+        .query_row("SELECT count(*) FROM swarm_pair_keys", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 2, "the held one's");
+}
+
 /// The snapshot a migration takes before a source purge, after the
 /// snapshot purge's pass, holds none of the torrents the purge deleted.
 #[tokio::test]

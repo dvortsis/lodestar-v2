@@ -611,6 +611,8 @@
 	"settings_logging_ev_pipeline_cs_origin_unknown_h": "A crowd-sourced rule came from an origin Lodestar doesn't know.",
 	"settings_logging_ev_pipeline_starting_n": "Pipeline starting",
 	"settings_logging_ev_pipeline_starting_h": "The processing pipeline is starting.",
+	"settings_logging_ev_pipeline_pair_records_checked_n": "Hybrid torrent records checked",
+	"settings_logging_ev_pipeline_pair_records_checked_h": "Lodestar dropped the records of torrents with two hashes that nothing uses. If it couldn't finish, it tries again at the next start.",
 	"settings_logging_ev_pipeline_torrents_counted_n": "Stored torrents counted",
 	"settings_logging_ev_pipeline_torrents_counted_h": "The torrents stored at start were counted. Until then, the stored count shows as unknown.",
 	"settings_logging_ev_pipeline_filter_rule_skipped_n": "Pipeline skipped a filter rule",
