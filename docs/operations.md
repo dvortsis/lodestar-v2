@@ -379,11 +379,16 @@ the `hot/` folder is a subfolder of it, not a separate place.
     - **Stays as it is now:** saved settings; sources with their consent and
       credentials; webhook tokens; companions; the cluster and its workers;
       filter rules, blocklists, exceptions and *Always allow*; and the settings
-      of an alert that both stores have.
+      of an alert that both stores have. One resumed since alerts only on
+      what comes after the rollback.
+    - **Isn't touched:** `config.toml`, because it isn't in the store.
     - **Goes back:** torrents, collections, marks on torrents, and alerts and
       API keys added since. Torrents, alerts, collections and API keys you
       deleted since stay deleted, and keys you revoked stay revoked. A torrent
       released from quarantine since can be held again: release it again.
+      It isn't held again where the blocklist that held it has been removed or
+      switched off since, the pack or its rule switched off, or your own filter
+      rule removed.
     - **Only gets stricter:** the child-safety core, with the blocklists that
       are part of the locked floor. One switched off or removed since comes
       back.
