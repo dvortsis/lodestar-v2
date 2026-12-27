@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-26T21:55:32Z",
+  "updated_at": "2026-12-27T00:42:15Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-26T21:55:32Z",
+  "last_heartbeat": "2026-12-27T00:42:15Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -9534,11 +9534,11 @@
         "status": "watch; act if it repeats in CI"
       }
     ],
-    "last_heartbeat_note": "2026-12-26T00:26Z: 1759f488 red on two flakes outside its change (companion pin tool's faked gpg time; companions limits.rs, a start without output), slice X-flake-companion-start; web green at 508c0ac4; newer runs in progress. Last green 8c879f21.",
+    "last_heartbeat_note": "2026-12-27T00:42:21Z: no real red jobs in CI; the weekly long run has one failing case, being looked into.",
     "last_green": {
-      "commit": "eae59a91455e6e455f8a1c2f344bfcdca9f1c201",
-      "at": "2026-12-26T21:40:40Z",
-      "note": "CI and Web green in full. The first weekly run of the long 1.0 checks is under way on it. The 24-hour qualification runs on 20211f27."
+      "commit": "6ea6534a10914d03936a1b4d05524f4c8326aeac",
+      "at": "2026-12-27T00:42:21Z",
+      "note": "CI and Web green in full. The first weekly run of the long 1.0 checks (on eae59a91) passed 8 of 9 items; the ninth is being looked into."
     }
   },
   "ops": [
@@ -11940,7 +11940,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-26T21:55:32Z",
+    "updated": "2026-12-27T00:42:15Z",
     "items": [
       {
         "slot": 1,
@@ -11966,11 +11966,11 @@
       },
       {
         "slot": 3,
-        "slice": "X-sec-SD-13",
+        "slice": "X-vs-bitmagnet-testerbox",
         "role": "build",
         "agent": "claude",
-        "doing": "SD-13's fix (small), until testerbox's result comes; then the comparison with bitmagnet",
-        "since": "2026-12-26T21:55:32Z",
+        "doing": "Rests until testerbox's 24-hour result; then the comparison with bitmagnet",
+        "since": "2026-12-27T00:42:15Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAAC7unWF5zsptM2Xj"
@@ -12013,11 +12013,11 @@
         "slice": "X-va-insights-phone-b",
         "role": "build",
         "agent": "claude",
-        "doing": "One row of five tiles at the top of Insights",
+        "doing": "Merged; rests until there is work 1.0 needs",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
         "since": "2026-12-26T21:55:32Z",
-        "status": "active"
+        "status": "idle"
       },
       {
         "slot": 8,
@@ -12170,7 +12170,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-26T21:55:32Z",
+  "heartbeat": "2026-12-27T00:42:15Z",
   "updated": "2026-12-24T05:39:52Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
@@ -13308,5 +13308,5 @@
     "state": "handed back to the runner at 2026-12-13T04:48:40Z; Duet builds paused on the owner's word (2026-12-13T02:54Z)",
     "at": "2026-12-13T04:32Z"
   },
-  "last_heartbeat_note": "The owner answered the open 1.0 decisions on 2026-12-26; six slots build what they released. G-cr-qual-2 runs since 18:09Z; its result comes about 19:30Z on 2026-12-27."
+  "last_heartbeat_note": "Main green at 6ea6534a, 73c200a0 running; #1827 merged; #1828 in review; the first weekly long run found one failing case, being looked into; the 24-hour crawl runs."
 }
