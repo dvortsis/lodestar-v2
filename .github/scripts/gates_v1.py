@@ -19,9 +19,16 @@ other seeds or a new round of fuzzing don't take a finding back.
 
 chaos, relevance and fuzz exit 1 unless each of their items passed.
 
+A failing chaos seed is run again, three times. "3 of 3 again" is a fault that
+comes back; "0 of 3 again" one that also needs luck with the timing. Either way
+the seed has failed.
+
 These logs are public and a failure may be a security problem, so a chaos
-failure gives the test and the seed, which reproduce it, and none of its
-output. A fuzz failure is fuzz/run-shard.sh's to report.
+failure gives the test and the seed, and none of its output. That goes, encrypted
+to fuzz/findings.pem, whose private key isn't in CI, into a file beside RESULTS
+and so into the same upload (fuzz/README.md has the command that opens one). If
+it can't be encrypted, it isn't kept, and the log says so. A fuzz failure is
+fuzz/run-shard.sh's to report.
 """
 
 import glob
@@ -49,6 +56,13 @@ CHAOS_SECONDS = 15 * 60
 SEED_TIMEOUT = 5 * 60
 # After this many failing seeds a test has said enough.
 MAX_FAILING = 5
+# How often a failing seed is run again, and the time all of a job's failing
+# seeds have for it: with seeds that hang, the job must still end.
+AGAIN = 3
+AGAIN_SECONDS = 15 * 60
+CERT = "fuzz/findings.pem"
+# The most of one run's output that's kept, from its end.
+OUTPUT_MAX = 4 * 1024 * 1024
 # The slowest test does about 90 in its time on a 4-core machine.
 MIN_SEEDS = 20
 RELEVANCE = {"synthetic": [], "real names": ["--dir", "bench/relevance/real"]}
@@ -110,21 +124,56 @@ def binary(target):
     return paths[-1] if paths else None
 
 
-def seed_passes(exe, test, seed):
-    """Whether `test` ran on `seed` and passed. A test name that matches
-    nothing also exits 0, so the count is read too."""
+def run_seed(exe, test, seed):
+    """Whether `test` ran on `seed` and passed, and what it printed, which is
+    never to be printed here. A test name that matches nothing also exits 0, so
+    the count is read too."""
     try:
         r = subprocess.run([exe, "--ignored", "--exact", test], cwd=ROOT / "crates/crawler-sim",
                            env={**os.environ, "LODESTAR_CHAOS_SEEDS": f"{seed}..{seed + 1}"},
-                           capture_output=True, text=True, errors="replace", timeout=SEED_TIMEOUT)
-    except subprocess.TimeoutExpired:
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=SEED_TIMEOUT)
+    except subprocess.TimeoutExpired as e:
+        return False, (e.stdout or b"") + b"\n(stopped: it ran out of time)\n"
+    ok = r.returncode == 0 and b"test result: ok. 1 passed;" in r.stdout
+    return ok, r.stdout + f"\n(exit {r.returncode})\n".encode()
+
+
+def keep(path, text):
+    """Writes `text`, encrypted to CERT as fuzz/run-shard.sh does it, to `path`.
+    False, with nothing written, unless the whole of it is there. Whatever
+    openssl says stays out of the log."""
+    try:
+        r = subprocess.run(["openssl", "cms", "-encrypt", "-binary", "-aes-256-gcm", "-recip", str(ROOT / CERT),
+                            "-keyopt", "rsa_padding_mode:oaep", "-keyopt", "rsa_oaep_md:sha256", "-outform", "PEM"],
+                           input=text, capture_output=True)
+    except OSError:
         return False
-    return r.returncode == 0 and "test result: ok. 1 passed;" in r.stdout
+    sealed = r.stdout.strip()
+    if r.returncode != 0 or not (sealed.startswith(b"-----BEGIN CMS-----") and sealed.endswith(b"-----END CMS-----")):
+        return False
+    path.write_bytes(sealed + b"\n")
+    return True
+
+
+def failed_seed(exe, test, seed, first, folder, left):
+    """What to say of `seed`, which failed and printed `first`: it's run again
+    while `left()` seconds are more than none, and all the runs' output is kept."""
+    outputs, again = [first], 0
+    while len(outputs) <= AGAIN and left() > 0:
+        ok, output = run_seed(exe, test, seed)
+        outputs.append(output)
+        again += not ok
+    ran = len(outputs) - 1
+    text = b"".join(f"=== {test}, seed {seed}, {f'run again, {n} of {ran}' if n else 'the first run'} ===\n".encode()
+                    + o[-OUTPUT_MAX:] for n, o in enumerate(outputs))
+    if not keep(folder / f"{test}-{seed}.pem", text):
+        print(f"::error::The output of {test} on seed {seed} couldn't be encrypted, so it isn't kept.", flush=True)
+    return f"{seed} ({f'{again} of {ran} again' if ran else 'no time to run it again'})"
 
 
 def chaos(results, seconds=CHAOS_SECONDS, now=None, clock=time.monotonic, least=MIN_SEEDS):
     first = first_seed(time.time() if now is None else now)
-    built = {}
+    built, again = {}, AGAIN_SECONDS
     for target, test in CHAOS:
         item = f"chaos: {test}"
         results.set(item, "running")
@@ -135,12 +184,18 @@ def chaos(results, seconds=CHAOS_SECONDS, now=None, clock=time.monotonic, least=
             continue
         end, seed, failing = clock() + seconds, first, []
         while (seed == first or clock() < end) and len(failing) < MAX_FAILING:
-            if not seed_passes(built[target], test, seed):
-                failing.append(seed)
+            ok, output = run_seed(built[target], test, seed)
+            if not ok:
+                began = clock()
+                failing.append(failed_seed(built[target], test, seed, output, results.path.parent,
+                                           lambda: again - (clock() - began)))
+                # It takes none of the time the other seeds have.
+                took = clock() - began
+                again, end = again - took, end + took
             seed += 1
         ran = f"seeds {first}..{seed}"
         if failing:
-            results.set(item, "failed", f"{ran}, failing: {' '.join(map(str, failing))}")
+            results.set(item, "failed", f"{ran}, failing: {', '.join(failing)}")
         elif seed - first < least:
             results.set(item, "failed", f"{ran}: fewer than {least} in {seconds // 60} min")
         else:
