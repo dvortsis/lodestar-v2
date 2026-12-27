@@ -14,6 +14,7 @@
 //! that follow an older write are no longer the queue's.
 
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use lodestar_metainfo::InfoHash;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -176,8 +177,15 @@ fn give_up(conn: &Connection) -> Result<()> {
 /// transaction of its own. Not in the batch's: a table that can't be written
 /// mustn't stop torrents from being stored. A fold that fails is tried again
 /// after the next batch.
+///
+/// So is one that panics (a bug): the batch is stored all the same, and the
+/// fold's own transaction is rolled back.
 pub(crate) fn fold_large(conn: &mut Connection) {
-    fold_from(conn, FOLD_AT);
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        #[cfg(test)]
+        crate::tests::panic_where("fold");
+        fold_from(conn, FOLD_AT);
+    }));
 }
 
 fn fold_from(conn: &mut Connection, fold_at: i64) {

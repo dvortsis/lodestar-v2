@@ -141,8 +141,12 @@ fn has_key(c: &Claims, keys: &HashSet<u64>) -> bool {
 /// that don't decode, which can't be judged and so can't be kept.
 fn matches(page: &[lodestar_store::unverified::ClaimsBlob], keys: &HashSet<u64>) -> Vec<usize> {
     let of = |first: usize, share: &[lodestar_store::unverified::ClaimsBlob]| -> Vec<usize> {
+        // One whose signature can't be computed is judged.
         let hit = |b: &lodestar_store::unverified::ClaimsBlob| {
-            lodestar_store::claims::decode(&b.data).map_or(true, |c| has_key(&c, keys))
+            crate::caught::unwound(|| {
+                lodestar_store::claims::decode(&b.data).map_or(true, |c| has_key(&c, keys))
+            })
+            .unwrap_or(true)
         };
         let hits = share.iter().enumerate().filter(|(_, b)| hit(b));
         hits.map(|(i, _)| first + i).collect()

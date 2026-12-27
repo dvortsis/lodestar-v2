@@ -62,8 +62,8 @@ pub const FILES_BOUND: FilesBound = FilesBound {
 pub const BREAKER_ROWS: usize = 16;
 
 /// What [`rejudge_stored`] fails with when the breaker stops a stalled
-/// range judged again ([`RETRY_PHASE`]): the caller waits before the next
-/// try.
+/// range judged again ([`RETRY_PHASE`]), and the backfill and the candidate
+/// sweep when it stops their batch: the caller waits before the next try.
 pub const BREAKER: &str = "too many stored torrents in one batch won't read";
 
 /// One batch of the core re-judge.
@@ -129,7 +129,8 @@ pub fn is_current(store: &mut Store) -> Result<bool, Error> {
 /// Whether a store error is about one torrent's own rows (they won't
 /// decode, or are bigger than [`FILES_BOUND`]), so that torrent can't be
 /// judged and is held, rather than the store failing (the batch is tried
-/// again). A missing compression dictionary is the store's fault.
+/// again). A missing compression dictionary is the store's fault, and so is
+/// a panic in the store: what judging panics on is caught where it's judged.
 pub(crate) fn row_level(e: &Error) -> bool {
     use lodestar_store::rusqlite::Error as Sql;
     match e {
@@ -914,6 +915,12 @@ fn retry_stall(
     }))
 }
 
+/// Whether `unjudged` of `all` are so many that something else is wrong than
+/// the torrents: more than [`BREAKER_ROWS`], and more than half.
+pub(crate) fn mostly(unjudged: usize, all: usize) -> bool {
+    unjudged > BREAKER_ROWS && unjudged * 2 > all
+}
+
 /// One batch's judgments, before anything is written.
 struct Batch {
     refilings: Vec<Refiling>,
@@ -968,7 +975,7 @@ impl Batch {
     /// Most of the batch wouldn't read: the store failing, not its
     /// torrents.
     fn tripped(&self) -> bool {
-        self.unjudged > BREAKER_ROWS && self.unjudged * 2 > self.judged + self.left
+        mostly(self.unjudged, self.judged + self.left)
     }
 
     /// What a batch the breaker stopped still holds: today's core's holds
@@ -1037,9 +1044,7 @@ pub(crate) fn judge_one(
     now: i64,
     judge: &Judge<'_>,
 ) -> Result<Row, Error> {
-    let row = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        judge_row(store, id, phase, engine, ctx, now, judge)
-    }));
+    let row = crate::caught::unwound(|| judge_row(store, id, phase, engine, ctx, now, judge));
     match row {
         Ok(Ok(row)) => Ok(row),
         Ok(Err(e)) if !row_level(&e) => Err(e),
@@ -1181,7 +1186,7 @@ pub(crate) struct Read {
     pub(crate) legacy: Option<lodestar_metainfo::TextEncoding>,
     also_adult: bool,
     pub(crate) not_junk: bool,
-    partners: Vec<[u8; 20]>,
+    pub(crate) partners: Vec<[u8; 20]>,
 }
 
 /// One stored torrent's rows, read for its judgment in `phase`.
