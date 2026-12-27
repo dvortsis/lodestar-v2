@@ -373,6 +373,25 @@ the `hot/` folder is a subfolder of it, not a separate place.
     `lodestar.before-rollback-<time>.db`, so you can undo it with
     `lodestar rollback <that name>`. This copy is also deleted after 90
     days.
+  - **A rollback brings back the library and keeps the choices made since**
+    (newer than v0.6.1). `lodestar rollback`, **Roll back** in the app and a
+    failed update's rollback all do this.
+    - **Stays as it is now:** saved settings; sources with their consent and
+      credentials; webhook tokens; companions; the cluster and its workers;
+      filter rules, blocklists, exceptions and *Always allow*; and the settings
+      of an alert that both stores have.
+    - **Goes back:** torrents, collections, marks on torrents, and alerts and
+      API keys added since. What you deleted or revoked since stays deleted or
+      revoked.
+    - **Only gets stricter:** the child-safety core. A core rule switched off
+      since comes back on.
+    - **A choice that can't be read** gets a safe value instead, or is refused
+      when it's used. The log says which kind of setting it was
+      (`update.rollback_choice_unreadable`): check your settings then.
+    - **Going back to a version before v0.6.0:** it doesn't know some newer
+      settings, and skips them. They apply again after the next update.
+    - **v0.6.1** keeps only some of this: most settings go back with the
+      snapshot. The VPN interface and each source's network setting stay.
   - **Snapshots get the same clean-up as the database.** Every hour while
     it runs, Lodestar also removes from the snapshots (and the copies
     rollbacks keep) the expired quarantine entries (with their hidden

@@ -101,6 +101,20 @@ describe('VpnQuestion', () => {
 		expect(t.started).not.toHaveBeenCalled();
 	});
 
+	it('says it is not known when the reply is lost twice for a chosen connection', async () => {
+		const t = show(START, {
+			'POST /crawler/start': lost,
+			'GET /crawler/start': { body: { ...START, waiting: false } }
+		});
+		await fireEvent.click(button('Yes'));
+		await fireEvent.click(screen.getByLabelText('wg0 (10.8.0.2)'));
+		await fireEvent.click(button('Start crawling'));
+		const alert = await screen.findByRole('alert');
+		expect(alert.textContent).toContain("isn't known whether your answer was saved");
+		expect(t.sent.filter((s) => s === 'POST /crawler/start')).toHaveLength(2);
+		expect(t.started).not.toHaveBeenCalled();
+	});
+
 	it('says it is not known when the server does not reply at all', async () => {
 		const t = show(START, { 'POST /crawler/start': lost, 'GET /crawler/start': lost });
 		await fireEvent.click(button('No, start now'));

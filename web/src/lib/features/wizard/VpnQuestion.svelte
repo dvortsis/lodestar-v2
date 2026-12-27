@@ -78,7 +78,11 @@
 				if (now.waiting) throw e;
 				// Closed, but maybe by another answer: the same one again says whether this connection
 				// is in use.
-				return vpn && picked ? post() : now;
+				if (!vpn || !picked) return now;
+				return post().catch((e2: unknown) => {
+					unknown = !refused(e2);
+					throw e2;
+				});
 			});
 			if (next.restart_required) {
 				await toRestart(next);
