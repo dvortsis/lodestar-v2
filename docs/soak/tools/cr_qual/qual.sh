@@ -117,19 +117,25 @@ first_setup() {  # container url password-file
     curl -s -m 20 -i -H 'Content-Type: application/json' --data-binary @- "$2/api/v1/setup" | tr -d '\r')
   [[ $(head -n 1 <<<"$answer") =~ ^HTTP/[0-9.]+\ 200 ]] || { echo "fail setup_done"; return 1; }
   echo "ok setup_done"
-  start_crawl "$2" "$answer" || { echo "fail crawl_started"; return 1; }
+  start_crawl "$2" "$answer"
 }
 
 # Answers "Do you use a VPN?", which a new version's first crawl waits for: this machine's network is
-# already the VPN's. A version up to 0.6.1 doesn't ask (404), and crawls. The session goes in on
-# standard input, never as an argument.
+# already the VPN's. A version up to 0.6.1 doesn't ask (404), and crawls. Whatever it answered,
+# Lodestar itself must then say that it crawls, or the run would find out after 25 hours. The
+# session goes in on standard input, never as an argument.
 start_crawl() {  # url setup-answer
-  local cookie page code
+  local cookie page session code until=$((SECONDS + ${QUAL_CRAWL_WAIT:-30}))
   cookie=$(grep -ioE '^set-cookie: [^;]+' <<<"$2" | head -n 1 | cut -d' ' -f2-)
   page=$(grep -oE '"page_value":"[^"]*"' <<<"$2" | head -n 1 | cut -d'"' -f4)
-  code=$(printf 'header = "Cookie: %s"\nheader = "X-Lodestar-Page: %s"\n' "$cookie" "${page:-none}" |
-    curl -s -m 20 -o /dev/null -w '%{http_code}' -K - -H 'Content-Type: application/json' -d '{"vpn":false}' "$1/api/v1/crawler/start")
-  [[ $code == 200 || $code == 404 ]]
+  session=$(printf 'header = "Cookie: %s"\nheader = "X-Lodestar-Page: %s"\n' "$cookie" "${page:-none}")
+  code=$(curl -s -m 20 -o /dev/null -w '%{http_code}' -K - -H 'Content-Type: application/json' -d '{"vpn":false}' "$1/api/v1/crawler/start" <<<"$session")
+  [[ $code == 200 || $code == 404 ]] || { echo "fail crawl_started"; return 1; }
+  until [[ $(curl -s -m 20 -K - "$1/api/v1/crawler" <<<"$session" | jq -r .state) == running ]]; do
+    ((SECONDS < until)) || { echo "fail crawler_running"; return 1; }
+    sleep 1
+  done
+  echo "ok crawler_running"
 }
 
 write_qual() {  # path; written before Lodestar starts, once the folder was seen empty

@@ -43,3 +43,7 @@ The release candidate's tests run on testerbox, not on lodestar-host (owner, 202
 
 ## The watch, after X-cr-qual-watch-start's review
 - **A clock set back during a run hides nothing that happens after it.** Each look at Docker's events reaches back over the time gone by on the monotonic clock too. Before, the rest of that 10 s interval was skipped, so a signal or a short health failure of the VPN container could go unseen. What X-cr-qual-watch-start names as its limit stays: an event dated before the watch's start isn't counted.
+
+## The question about a VPN (X-setup-vpn-first)
+- **The run answers it and then checks that Lodestar crawls,** by its own word, within 30 s. A 404 is accepted from a version that doesn't ask, so the answer alone proves nothing. Without the check, a crawler that waits would be noticed after 25 hours.
+- **The comparison answers it too, and checks nothing:** its containers have no network, and nothing crawls there.

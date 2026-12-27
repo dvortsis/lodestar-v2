@@ -136,8 +136,10 @@ systemd-run --collect --unit=cr-qual -p TimeoutStopSec=600 -p ExecStopPost="-/bi
 After about 15 minutes:
 
 ```sh
-cat "$R/qual.log"      # ok preflight, ok leak1, ok guard_held, ok lodestar_healthy, ok setup_done, ok crawling
+cat "$R/qual.log"      # ok preflight, ok leak1, ok guard_held, ok lodestar_healthy, ok setup_done, ok crawler_running, ok crawling
 ```
+
+**`fail crawl_started` or `fail crawler_running`** means that a new Lodestar still waits for the answer to "Do you use a VPN?", or doesn't crawl for another reason. The script answers it, and then asks Lodestar whether it crawls. Report the line: nothing was measured.
 
 **If `fail leak1` comes with `fail tunnel_started`, `fail tunnel_healthy` or `fail wireguard_handshake_never_completed` in `leak1.log`,** the connection didn't come back. No crawl starts. Tell the runner at once: only the owner can log in again.
 

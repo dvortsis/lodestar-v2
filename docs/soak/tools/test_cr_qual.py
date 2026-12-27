@@ -2029,6 +2029,7 @@ case "$*" in
   *api/v1/setup*) cat >"$S/setup"; echo setup >>"$S/log"
     printf 'HTTP/1.1 %s OK\r\nset-cookie: lodestar_session=abc; HttpOnly\r\n\r\n{"page_value":"pv"}' "${SETUP:-200}" ;;
   *api/v1/crawler/start*) { cat; echo "$*"; } >"$S/crawl-start"; echo "crawl started" >>"$S/log"; printf "${CRAWL_START:-200}" ;;
+  *api/v1/crawler) cat >"$S/crawler-asked"; printf '{"state":"%s"}' "${CRAWLER:-running}" ;;
 esac""",
     "systemctl": 'case "$*" in *cr-qual-backstop*) echo "${BACKSTOP:-active}" ;; *) echo "${TIMERS:-inactive}" ;; esac', "timedatectl": 'echo "${CLOCK:-yes}"',
     "ip": 'echo "1.1.1.1 via 192.0.2.1 dev eth9 src 192.0.2.2 uid 0"',
@@ -2194,8 +2195,21 @@ class ScriptTests(unittest.TestCase):
                 self.setUp()
                 _, out = self.run_it(CRAWL_START=answer)
                 self.assertEqual("fail crawl_started" not in out, passes, out)
+                self.assertEqual("ok crawler_running" in out, passes, out)
                 self.assertEqual(out[-1] == "PASS", passes, out)
                 self.assertCleanedUp()
+
+    def test_a_crawler_that_isnt_running_stops_the_run_whatever_the_answer_said(self):
+        self.run_it()
+        self.assertIn('header = "Cookie: lodestar_session=abc"', (self.s / "crawler-asked").read_text())
+        for answer in ("200", "404"):
+            for state in ("waiting", "paused", "vpn_down", "null"):
+                with self.subTest(answer=answer, state=state):
+                    self.setUp()
+                    _, out = self.run_it(CRAWL_START=answer, CRAWLER=state, QUAL_CRAWL_WAIT="1")
+                    self.assertIn("fail crawler_running", out)
+                    self.assertFalse(any("collector" in l for l in self.log), self.log)
+                    self.assertCleanedUp()
 
     def test_lodestar_gets_exactly_the_settings_under_test(self):
         for preset in ("balanced", "aggressive"):
