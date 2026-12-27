@@ -108,7 +108,7 @@ for (const skin of ['retro-90s', 'futuristic'])
 			themeId: `skin-${skin}-dark`,
 			colorMode: 'dark'
 		});
-		test(`search-${skin}-own-colors-dark-1440`, async ({ page, go, mock }) => {
+		test(`search-${skin}-own-dark-1440`, async ({ page, go, mock }) => {
 			serveSearch(mock);
 			await dress(page, skin);
 			await go('/search?q=lantern+res%3A1080p');
@@ -118,7 +118,7 @@ for (const skin of ['retro-90s', 'futuristic'])
 			await expect(page.getByTestId('detail-files')).toBeVisible();
 			await page.mouse.move(0, 0);
 			await page.clock.runFor(2_000);
-			await shoot(page, `search-${skin}-own-colors-dark-1440`);
+			await shoot(page, `search-${skin}-own-dark-1440`);
 		});
 	});
 
