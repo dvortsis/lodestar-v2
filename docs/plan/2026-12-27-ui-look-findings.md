@@ -29,13 +29,17 @@ Compressed (gzip), bare Search page, measured on a normal build with the size ch
 4. **Density isn't the same thing.** The kit's is row padding (compact, comfortable, spacious); ours picks a view (compact, comfortable, cards). The look keeps ours. Needs a ruling.
 5. **The account has no field** for skin and text size. They are in the browser here. Colors need no change: the server takes any theme id.
 6. **Text size needs `rem`.** The type tokens were in px; the look changes them.
-7. **Fixed frame colors.** '90s Retro and Futuristic keep navy and neon in the dark whatever the palette. Modern's dark navy is replaced by a darker tone of the palette in the look; the kit doesn't do that.
+7. **Fixed frame colors.** '90s Retro and Futuristic keep navy and neon in the dark whatever the palette. Modern's dark navy is replaced by a slightly darker tone of the palette in the look; the kit doesn't do that.
 8. **The filter column has no room** beside the rail and the details. It's a button with a wide panel, and the types are tabs. The tabs ask for the counts with every search, on phones too, where 1.0 asked only on opening the filters.
 9. **The query field on other pages** is a plain one without suggestions. The full one everywhere would put the editor on every page.
 10. **Esc.** In 1.0 it closes the details. The kit leaves a docked panel open, so here Esc goes back to the row, and `i` or the button closes it.
 11. **Skin files have no version in their name,** so an update could meet an old one in the cache. And the script before the first drawing changed, so the fixed hash in a test of `web.rs` has to follow.
 12. **Icons.** The kit has none for a table or for compact rows; two are drawn in its style.
-13. **The table** is wider than the page at 1440 px with its default columns and scrolls sideways in its box. The kit drops columns instead.
+13. **The table** was wider than the page at 1440 px. Now its columns leave by its own width: trackers, versions, raw name, resolution and leechers, files and type, discovered. One that was switched on by hand can leave too, without a word about it.
+14. **"Filters" meant two things.** The section in the rail is now "Rules"; its page still says "Filters" until the glossary changes.
+15. **A skin's picture in the top bar** ran under the menu. It has the free room between search and widgets now, and is gone where there is none.
+16. **A skin beside a palette that isn't its own** looks half of each. Each skin's card offers "Use its own colors".
+17. **Four views are too many buttons for a phone:** under 480 px they are one menu.
 
 ## Left for later
 - **Frame:** the tray, right-click menus, the kit's tooltips and Undo message, `r` and `t`, the collapsed menu bar, arrows to top and bottom, attention numbers in the rail. The bell lists only this visit's messages. The static page before the scripts has the sections without icons.
@@ -46,10 +50,11 @@ Compressed (gzip), bare Search page, measured on a normal build with the size ch
 ## What was checked
 - axe on Search with details open: no findings in all five skins, light and dark (Riverstone).
 - No sideways scrolling at 320, 390 (125 % text), 768 (125 %), 1024, 1440 (125 %) and 2250 px, Futuristic only.
+- The table doesn't scroll sideways from 320 to 2250 px, with the fixtures' short names.
 - A skin survives a reload; a dark palette turns the page dark.
-- Existing browser tests, five Search files: 54 of 60 passed. Of the six, three look for controls that moved, two expect Esc to close the details, one timed out and passed alone.
+- Before the runner's second round, and not run again since: existing browser tests, five Search files: 54 of 60 passed. Of the six, three look for controls that moved, two expect Esc to close the details, one timed out and passed alone.
 - A wider run (459 tests) was stopped after about 138: too slow. Its failures weren't all read; those read were old measurements or test pages missing from the build.
-- Unit tests: 101 of 5,266 fail, in 19 files, nearly all about the frame, toolbar, Appearance and themes. Not every one was read.
+- Unit tests (also before that round): 101 of 5,266 fail, in 19 files, nearly all about the frame, toolbar, Appearance and themes. Not every one was read.
 - The type check fails only in three test files. The lint ban on fixed sizes and hex values fails, mostly on the compiled kit files.
 - **Not checked:** Chinese in pictures, forced colors, reduced motion, very long and right-to-left names, a real server, Firefox and Safari. Appearance had no axe run.
 
