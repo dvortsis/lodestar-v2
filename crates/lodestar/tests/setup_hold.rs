@@ -351,6 +351,13 @@ fn an_existing_install_crawls() -> Duration {
     server.crawls(&tracker);
     let took = start.elapsed();
     let cookie = server.login_with("v061 fixture password");
+    // The notice is newer than the one 0.6.1 stored: confirmed once.
+    let r = server.send(
+        "/api/v1/legal/accept",
+        &cookie,
+        &format!(r#"{{"version":{}}}"#, lodestar_api::legal::NOTICE_VERSION),
+    );
+    assert!(r.starts_with("HTTP/1.0 200"), "{r}");
     let asked = server.get("/api/v1/crawler/start", &cookie);
     assert!(asked.contains(r#""waiting":false"#), "{asked}");
     assert!(asked.contains(r#""restart_required":false"#), "{asked}");
