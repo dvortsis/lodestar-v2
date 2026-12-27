@@ -1655,3 +1655,47 @@ fn a_turn_that_panics_starts_the_scan_over() {
         }
     }
 }
+
+/// A look that panics each time doesn't go on for ever: after a few the
+/// re-judge of every stored torrent stands for the scan, and once it has,
+/// nothing more is looked for until the rules change.
+#[test]
+fn a_look_that_panics_each_time_stops() {
+    let (_dir, mut store) = on_disk();
+    let (path, _) = store.reopen_args().unwrap();
+    malware_library(&mut store);
+    judged_and_covered(&mut store);
+    let filter = loaded(&store);
+    crate::caught::tests::crash_on(&path, "scan_look", 1_000);
+    let mut scan = ChangeScan::new();
+    let turn = |store: &mut Store, scan: &mut ChangeScan, core_due| {
+        let r = crate::caught::step(store, "change_scan", |store| {
+            scan.turn(store, &filter.current(), core_due, None)
+        });
+        if matches!(r, Err(Error::Panicked)) {
+            scan.start_over();
+        }
+        r
+    };
+    for _ in 0..FAILURES_OFF {
+        assert!(turn(&mut store, &mut scan, false).is_err());
+    }
+    assert!(turn(&mut store, &mut scan, false).unwrap().stopped);
+    let due = |s: &mut Store| s.core_rejudge_due(lodestar_filter::CORE_VERSION).unwrap();
+    assert!(due(&mut store).is_some());
+    // The re-judge runs, then is done.
+    assert_eq!(turn(&mut store, &mut scan, true).unwrap(), Turn::default());
+    judged_and_covered(&mut store);
+    for _ in 0..FAILURES_OFF {
+        assert!(turn(&mut store, &mut scan, false).is_err());
+    }
+    for _ in 0..3 {
+        assert_eq!(turn(&mut store, &mut scan, false).unwrap(), Turn::default());
+    }
+    assert!(due(&mut store).is_none());
+    scan.engine_changed();
+    assert!(
+        turn(&mut store, &mut scan, false).is_err(),
+        "looked at again"
+    );
+}

@@ -655,6 +655,8 @@ pub struct ChangeScan {
     pub(crate) fail_look: u32,
     /// Turns that panicked since a write last landed ([`Self::start_over`]).
     crashes: u32,
+    /// Panics stopped it under these rules already.
+    crashed_out: bool,
 }
 
 impl std::fmt::Debug for ChangeScan {
@@ -691,6 +693,7 @@ impl ChangeScan {
     /// The engine reloaded: look at the rules again.
     pub fn engine_changed(&mut self) {
         self.look_due = true;
+        self.crashed_out = false;
     }
 
     /// The writer's turn, on its store: looks after a reload (`core_due`:
@@ -706,7 +709,22 @@ impl ChangeScan {
     ) -> Result<Turn, Error> {
         self.permit.set_core(core_due);
         let mut turn = Turn::default();
+        if self.crashes >= FAILURES_OFF && !core_due {
+            self.crashes = 0;
+            if self.crashed_out {
+                // The re-judge has stood for it under these rules: nothing
+                // is left to look for until they change.
+                self.look_due = false;
+                return Ok(turn);
+            }
+            self.crashed_out = true;
+            // It ends whichever scan is under way.
+            let generation = self.scan.as_ref().map_or(0, |s| s.generation);
+            return self.stop_scan(store, generation);
+        }
         if self.look_due && !core_due {
+            #[cfg(test)]
+            crate::caught::tests::crash(store, "scan_look");
             #[cfg(test)]
             if self.fail_look > 0 {
                 self.fail_look -= 1;
@@ -721,10 +739,6 @@ impl ChangeScan {
         let Some(scan) = self.scan.clone() else {
             return Ok(turn);
         };
-        if self.crashes >= FAILURES_OFF {
-            self.crashes = 0;
-            return self.stop_scan(store, scan.generation);
-        }
         let posted = match &self.readers {
             Some(r) => r.take_posted(),
             // No readers (a store with no file to open again): a chunk

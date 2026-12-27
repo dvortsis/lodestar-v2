@@ -1789,6 +1789,7 @@ impl Pipeline {
             hold_retry: Default::default(),
             retained: None,
             ingest_backoff: Default::default(),
+            upkeep: Default::default(),
             stopping: false,
             sweep: Default::default(),
             gate_claims: Default::default(),
@@ -3045,6 +3046,21 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         monitor.stages.stopping.store(true, Ordering::Release);
+        assert_eq!(monitor.stopped_stages(), Vec::<&str>::new());
+    }
+
+    /// An orderly stop ends every stage, and names none.
+    #[tokio::test]
+    async fn a_stop_names_no_stage() {
+        let store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let pipeline = Pipeline::start(PipelineConfig::default(), store, Vec::new())
+            .await
+            .unwrap();
+        let monitor = pipeline.monitor();
+        pipeline.stop().await.unwrap();
+        for (name, task) in &monitor.stages.tasks {
+            assert!(task.is_finished(), "{name}");
+        }
         assert_eq!(monitor.stopped_stages(), Vec::<&str>::new());
     }
 

@@ -3407,6 +3407,72 @@ pub(crate) fn note_core_written(c: &Connection, judged: i64, ids: &[i64]) -> Res
 mod tests {
     use super::*;
 
+    thread_local! {
+        static PANICS_AFTER_COMMIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static PANICKED: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    pub(crate) fn panic_after_commit(what: &'static str) {
+        if PANICS_AFTER_COMMIT.with(|p| p.get()) {
+            PANICKED.with(|p| p.borrow_mut().push(what));
+            panic!("injected");
+        }
+    }
+
+    /// What follows a batch's commit can't take it back: a panic there
+    /// leaves it written, and the connection as it was.
+    #[test]
+    fn a_batch_stands_when_what_follows_it_panics() {
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let source = store.register_source("dht", "1", 0).unwrap();
+        let key = InfoHash([1; 20]);
+        let hashes = [[2; 20]];
+        let ended = [(key, source)];
+        let batch = WriteBatch {
+            queue: QueueDelta {
+                ended: &ended,
+                added: &[],
+            },
+            cohorts: &[CohortCount {
+                cohort: 1,
+                source,
+                stage: 1,
+                reason: 0,
+                count: 5,
+            }],
+            filtered: &[Filtered {
+                hashes: &hashes,
+                rule: "CS-4a",
+                action: 0,
+                held: Some(Held::Quarantine),
+                sealed: None,
+                evidence: &[],
+                at: 1,
+                expires_at: 10,
+                adult_hold: false,
+            }],
+            ..WriteBatch::default()
+        };
+        PANICS_AFTER_COMMIT.with(|p| p.set(true));
+        let written = store.write(&batch);
+        store.scrub_wal();
+        PANICS_AFTER_COMMIT.with(|p| p.set(false));
+        written.unwrap();
+        assert_eq!(PANICKED.with(|p| p.take()), ["fold", "scrub"]);
+        assert!(store.scrub_pending);
+        assert_eq!(
+            store.quarantine_rule(&hashes[0]).unwrap().as_deref(),
+            Some("CS-4a")
+        );
+        let busy: i64 = store
+            .conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(busy, schema::BUSY_TIMEOUT.as_millis() as i64);
+        store.scrub_wal();
+        assert!(!store.scrub_pending);
+    }
+
     #[test]
     fn reads_alike_cases() {
         let gbk = TextEncoding::for_label(b"gbk").unwrap();

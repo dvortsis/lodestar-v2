@@ -62,8 +62,8 @@ pub const FILES_BOUND: FilesBound = FilesBound {
 pub const BREAKER_ROWS: usize = 16;
 
 /// What [`rejudge_stored`] fails with when the breaker stops a stalled
-/// range judged again ([`RETRY_PHASE`]): the caller waits before the next
-/// try.
+/// range judged again ([`RETRY_PHASE`]), and the backfill and the candidate
+/// sweep when it stops their batch: the caller waits before the next try.
 pub const BREAKER: &str = "too many stored torrents in one batch won't read";
 
 /// One batch of the core re-judge.
@@ -129,13 +129,13 @@ pub fn is_current(store: &mut Store) -> Result<bool, Error> {
 /// Whether a store error is about one torrent's own rows (they won't
 /// decode, or are bigger than [`FILES_BOUND`]), so that torrent can't be
 /// judged and is held, rather than the store failing (the batch is tried
-/// again). A missing compression dictionary is the store's fault. A step
-/// that panicked counts as about the rows it was at.
+/// again). A missing compression dictionary is the store's fault, and so is
+/// a panic in the store: what judging panics on is caught where it's judged.
 pub(crate) fn row_level(e: &Error) -> bool {
     use lodestar_store::rusqlite::Error as Sql;
     match e {
         Error::Compression(e) => e.kind() != std::io::ErrorKind::NotFound,
-        Error::Codec(_) | Error::Corrupt(_) | Error::Invalid(_) | Error::Panicked => true,
+        Error::Codec(_) | Error::Corrupt(_) | Error::Invalid(_) => true,
         Error::Sqlite(e) => matches!(
             e,
             Sql::FromSqlConversionFailure(..)
@@ -915,6 +915,12 @@ fn retry_stall(
     }))
 }
 
+/// Whether `unjudged` of `all` are so many that something else is wrong than
+/// the torrents: more than [`BREAKER_ROWS`], and more than half.
+pub(crate) fn mostly(unjudged: usize, all: usize) -> bool {
+    unjudged > BREAKER_ROWS && unjudged * 2 > all
+}
+
 /// One batch's judgments, before anything is written.
 struct Batch {
     refilings: Vec<Refiling>,
@@ -969,7 +975,7 @@ impl Batch {
     /// Most of the batch wouldn't read: the store failing, not its
     /// torrents.
     fn tripped(&self) -> bool {
-        self.unjudged > BREAKER_ROWS && self.unjudged * 2 > self.judged + self.left
+        mostly(self.unjudged, self.judged + self.left)
     }
 
     /// What a batch the breaker stopped still holds: today's core's holds

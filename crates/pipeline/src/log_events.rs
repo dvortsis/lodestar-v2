@@ -340,13 +340,13 @@ lodestar_log::catalogue! {
         fields: { key: Hash },
     }
     /// Judging something panicked (a bug): what it was (`claims`,
-    /// `candidate`, `stored`, `commit`), never its text. It's refused or
-    /// held, and the next one is judged.
+    /// `candidate`, `stored`, `commit`), never its text. It's refused,
+    /// held or left as it's stored, and the next one is judged.
     JUDGE_CRASHED {
         id: "pipeline.judge_crashed",
         component: Pipeline,
         level: Warn,
-        message: "Lodestar failed to check one item, and refused or held it",
+        message: "Lodestar failed to check an item, and saved nothing new from it",
         fields: { what: Label },
     }
     /// A step of the store's writer panicked (a bug). The step is lost or

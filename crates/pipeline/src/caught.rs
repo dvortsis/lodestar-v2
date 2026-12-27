@@ -18,17 +18,25 @@ use lodestar_store::{Error, Store};
 /// one judgment to the next is dropped then: the next one never reads what
 /// this one was writing.
 pub(crate) fn unwound<T>(f: impl FnOnce() -> T) -> std::thread::Result<T> {
-    catch_unwind(AssertUnwindSafe(f)).inspect_err(|_| lodestar_filter::memory::start_over())
+    catch_unwind(AssertUnwindSafe(f)).inspect_err(|_| {
+        lodestar_filter::memory::start_over();
+        #[cfg(test)]
+        tests::STARTED_OVER.with(|n| n.set(n.get() + 1));
+    })
 }
 
 /// Runs a judgment of `what`: `None` when it panicked, which is logged by
 /// `what` alone. The caller then holds what it was judging.
 pub(crate) fn judged<T>(what: &'static str, f: impl FnOnce() -> T) -> Option<T> {
-    let r = unwound(f);
-    if r.is_err() {
-        lodestar_log::log_event!(crate::log_events::JUDGE_CRASHED, what = what);
-    }
-    r.ok()
+    unwound(f).inspect_err(|_| crashed(what)).ok()
+}
+
+/// Logs that judging `what` panicked: once for what's judged as one, however
+/// many of its parts did.
+pub(crate) fn crashed(what: &'static str) {
+    #[cfg(test)]
+    tests::LOGGED.with(|n| n.set(n.get() + 1));
+    lodestar_log::log_event!(crate::log_events::JUDGE_CRASHED, what = what);
 }
 
 /// What holds something under `hashes` whose judging failed: the hash
@@ -71,8 +79,55 @@ pub(crate) fn step<T>(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::cell::Cell;
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
+
+    thread_local! {
+        /// How often this thread's judging state was started over, and how
+        /// often a judgment's panic was logged on it.
+        pub(super) static STARTED_OVER: Cell<usize> = const { Cell::new(0) };
+        pub(super) static LOGGED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// The log lines of judgments that panicked while `f` ran, on this
+    /// thread.
+    pub(crate) fn logged<T>(f: impl FnOnce() -> T) -> (T, usize) {
+        let before = LOGGED.with(Cell::get);
+        let out = f();
+        (out, LOGGED.with(Cell::get) - before)
+    }
+
+    /// What judging keeps on its thread is dropped after a panic, and only
+    /// then.
+    #[test]
+    fn a_panic_starts_the_threads_judging_over() {
+        let n = || STARTED_OVER.with(Cell::get);
+        let before = n();
+        assert!(super::unwound(|| 1).is_ok());
+        assert_eq!(n(), before);
+        assert!(super::unwound(|| panic!("injected")).is_err());
+        assert_eq!(n(), before + 1);
+    }
+
+    /// What can't be judged is held by a list its hash is on, before CS-0a.
+    #[test]
+    fn a_listed_hash_holds_what_cannot_be_judged() {
+        use lodestar_filter::{Action, CoreRule, Origin, RuleRef};
+        let (listed, other) = ([7; 20], [8; 20]);
+        let mut e = (*crate::default_filter().current()).clone();
+        let of = |e: &lodestar_filter::Engine, h: [u8; 20]| {
+            let d = super::cannot_judge(e, &[h]).decision.unwrap();
+            (d.rule, d.action)
+        };
+        let unread = (RuleRef::Core(CoreRule::Cs0a), Action::Quarantine);
+        assert_eq!(of(&e, listed), unread);
+        e.core.cs.add_hash(listed, Origin::Imported);
+        let held = of(&e, listed);
+        assert_eq!(held.1, Action::Drop);
+        assert_ne!(held.0, unread.0);
+        assert_eq!(of(&e, other), unread);
+    }
 
     /// A step's panic leaves nothing of what it wrote, and the store takes
     /// the next write.
