@@ -115,6 +115,31 @@ describe('VpnQuestion', () => {
 		expect(t.started).not.toHaveBeenCalled();
 	});
 
+	it('says it is not known when the reply was lost and the second try is refused', async () => {
+		const t = show(START, { 'POST /crawler/start': lost });
+		// Its first reply is lost; by the time it asks again, the session has ended.
+		const real = fetch;
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+				const answer = await real(url, init);
+				if (init?.method === 'POST')
+					t.at['POST /crawler/start'] = {
+						status: 403,
+						body: { error: { code: 'forbidden', message: 'No longer allowed.' } }
+					};
+				return answer;
+			})
+		);
+		t.at['GET /crawler/start'] = { body: { ...START, waiting: false } };
+		await fireEvent.click(button('Yes'));
+		await fireEvent.click(screen.getByLabelText('wg0 (10.8.0.2)'));
+		await fireEvent.click(button('Start crawling'));
+		const alert = await screen.findByRole('alert');
+		expect(alert.textContent).toContain("isn't known whether your answer was saved");
+		expect(t.sent.filter((s) => s === 'POST /crawler/start')).toHaveLength(2);
+	});
+
 	it('says it is not known when the server does not reply at all', async () => {
 		const t = show(START, { 'POST /crawler/start': lost, 'GET /crawler/start': lost });
 		await fireEvent.click(button('No, start now'));

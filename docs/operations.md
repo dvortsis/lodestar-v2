@@ -382,7 +382,8 @@ the `hot/` folder is a subfolder of it, not a separate place.
       of an alert that both stores have.
     - **Goes back:** torrents, collections, marks on torrents, and alerts and
       API keys added since. Torrents, alerts, collections and API keys you
-      deleted since stay deleted, and keys you revoked stay revoked.
+      deleted since stay deleted, and keys you revoked stay revoked. A torrent
+      released from quarantine since can be held again: release it again.
     - **Only gets stricter:** the child-safety core, with the blocklists that
       are part of the locked floor. One switched off or removed since comes
       back.

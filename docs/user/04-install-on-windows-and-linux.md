@@ -611,6 +611,8 @@ This applies when a rollback restores a snapshot. An update that didn't change y
 | **Filter rules, other blocklists, exceptions and *Always allow*** | As they are now. |
 | **Child-safety rules, and blocklists that are part of the locked floor** | These only get stricter. One you switched off or removed since comes back. |
 
+A torrent you released from quarantine since can be held again. If so, release it again.
+
 **With v0.6.1,** most settings go back to what they were before the update. Your VPN interface, each source's and companion's own network setting and your webhook tokens stay as they are now. Check your settings after the rollback.
 
 **Which of the two applies?** On Windows, the version you're leaving does the rollback. Going back from v0.6.1 follows the v0.6.1 rule. Going back to v0.6.1 from a newer version follows the table. The dialog of **Roll back to** says which.
