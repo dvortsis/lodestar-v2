@@ -246,7 +246,18 @@ impl Fixture {
             .insert(ConnectInfo(SocketAddr::from(([10, 9, 0, 2], 1))));
         let resp = self.app.clone().oneshot(req).await.unwrap();
         let cookie = resp.headers()[header::SET_COOKIE].to_str().unwrap();
-        cookie.split(';').next().unwrap().to_string()
+        let cookie = cookie.split(';').next().unwrap().to_string();
+        // The first crawl waits for this answer.
+        if uri == "/api/v1/setup" {
+            let answer = req(
+                "POST",
+                "/api/v1/crawler/start",
+                &cookie,
+                Some(r#"{"vpn":false}"#),
+            );
+            assert_eq!(self.send(answer).await.0, 200);
+        }
+        cookie
     }
 
     fn events(&self, kind: u32) -> Vec<String> {
