@@ -3149,10 +3149,15 @@ fn write_claims(
 
 /// Whether a deleted claims blob could have shaped its torrent's record or
 /// index entry ([`Claims::shapes_the_record`](crate::claims::Claims::shapes_the_record)).
-/// One that doesn't decode counts: re-deriving and reindexing is the safe
-/// side.
+/// One that doesn't decode, or that makes this panic (a bug), counts:
+/// re-deriving and reindexing is the safe side.
 fn shaped_or_unreadable(data: &[u8]) -> bool {
-    !matches!(crate::claims::decode(data), Ok(c) if !c.shapes_the_record())
+    std::panic::catch_unwind(|| {
+        #[cfg(test)]
+        crate::tests::panic_where("shape");
+        !matches!(crate::claims::decode(data), Ok(c) if !c.shapes_the_record())
+    })
+    .unwrap_or(true)
 }
 
 /// Deletes one claims row and marks its torrent for the backfill, and

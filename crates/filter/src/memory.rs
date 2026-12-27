@@ -33,6 +33,7 @@ struct Share {
 
 thread_local! {
     static SHARE: Cell<Option<Share>> = const { Cell::new(None) };
+    static STARTED_OVER: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Runs `judge`, a judgment on this thread, with `most` bytes for what
@@ -62,6 +63,13 @@ pub fn within<T>(most: usize, judge: impl FnOnce() -> T) -> Judgment<T> {
 /// may be half done, and the next one mustn't read it.
 pub fn start_over() {
     crate::normalize::start_over();
+    STARTED_OVER.set(STARTED_OVER.get() + 1);
+}
+
+/// How often this thread has started over, for the callers' tests.
+#[doc(hidden)]
+pub fn times_started_over() -> u64 {
+    STARTED_OVER.get()
 }
 
 /// Asks for `bytes` more, before they're taken. False once the judgment

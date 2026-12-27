@@ -1238,6 +1238,7 @@ fn gated() -> Vec<(Arc<dyn SourcePlugin>, Arc<std::sync::atomic::AtomicBool>)> {
 struct GatedFixture {
     app: Router,
     ops: Arc<Ops>,
+    registry: Arc<Registry>,
     /// The store `Control` locks for every read.
     control_store: Arc<Mutex<Store>>,
     auth: Arc<Auth>,
@@ -1272,13 +1273,20 @@ async fn gated_fixture(
     )
     .await
     .unwrap();
-    let ops = Arc::new(Ops::new(
-        control,
-        registry.subscribe(),
-        pipeline.monitor(),
-        None,
-        dir.path().to_path_buf(),
-    ));
+    let ops = Arc::new(
+        Ops::new(
+            control,
+            registry.subscribe(),
+            pipeline.monitor(),
+            None,
+            dir.path().to_path_buf(),
+        )
+        // As serve wires it.
+        .on_source_saved({
+            let registry = registry.clone();
+            move || registry.source_saved()
+        }),
+    );
     let auth = Arc::new(Auth::load(&dir.path().join("auth.json"), false).unwrap());
     let reader = Store::open_reader(&db, StoreConfig::default()).unwrap();
     let app = Router::new().nest(
@@ -1288,7 +1296,7 @@ async fn gated_fixture(
             index: None,
             reader: Arc::new(Mutex::new(reader)),
             filters: None,
-            settings: Some(registry),
+            settings: Some(registry.clone()),
             ops: Some(ops.clone()),
             user_data: None,
             adult: Default::default(),
@@ -1300,6 +1308,7 @@ async fn gated_fixture(
     GatedFixture {
         app,
         ops,
+        registry,
         control_store,
         auth,
         pipeline,
@@ -2379,4 +2388,143 @@ async fn an_idle_pipeline_without_the_dht_says_so() {
     );
     assert!(!lodestar_api::ops::OpsApi::stats(&*f.ops).await.dht_enabled);
     f.pipeline.shutdown().await.unwrap();
+}
+
+/// The Prowlarr source with its address saved on port 9696, and a listener
+/// approved there.
+struct ApprovedSource {
+    f: GatedFixture,
+    id: u8,
+    approved: Arc<lodestar_companions::loopback::Approved>,
+}
+
+const LISTENER: lodestar_companions::loopback::Listener =
+    lodestar_companions::loopback::Listener::Account(lodestar_companions::loopback::Account::Uid(
+        4242,
+    ));
+
+fn prowlarr_at(port: u16) -> Value {
+    json!({ "url": format!("http://127.0.0.1:{port}"), "manager": "prowlarr" })
+}
+
+impl ApprovedSource {
+    async fn new() -> ApprovedSource {
+        use lodestar_sources_plugins::{StaticCredentials, prowlarr::Prowlarr};
+        let keys = Arc::new(StaticCredentials::new([]));
+        let plugin = Arc::new(Prowlarr::unconfigured(keys)) as Arc<dyn SourcePlugin>;
+        let f = gated_fixture(tempfile::tempdir().unwrap(), vec![plugin]).await;
+        let id = f.ops.sources().await.unwrap()[0].id;
+        f.ops
+            .patch_source(id, Self::address(9696), true)
+            .await
+            .unwrap();
+        let row = lodestar_companions::guided::StoredListener::of(9696, &LISTENER).to_row();
+        f.control_store
+            .lock()
+            .unwrap()
+            .set_settings_text(&[("integrations.listener.9696", &row)])
+            .unwrap();
+        let approved = Arc::new(lodestar_companions::loopback::Approved::new());
+        f.registry.attach_listeners(approved.clone());
+        assert_eq!(approved.get(9696), Some(LISTENER));
+        ApprovedSource { f, id, approved }
+    }
+
+    fn address(port: u16) -> SourcePatch {
+        SourcePatch {
+            config: Some(prowlarr_at(port)),
+            ..SourcePatch::default()
+        }
+    }
+
+    /// A companion's hand-over of its own address, on another port.
+    fn handed_over(&self) -> BoxFuture<'_, Result<bool, OpsError>> {
+        let expected = {
+            let saved = self.f.control_store.lock().unwrap();
+            crate::settings::listeners::source_config(&saved).unwrap()
+        };
+        self.f.ops.hand_over_source(
+            self.id,
+            expected,
+            prowlarr_at(9697).to_string(),
+            ("api_key", Secret::new("0123456789abcdef".to_owned())),
+            ("companions.test", "handed".to_owned()),
+        )
+    }
+
+    /// Begins the purge and removes what the source found.
+    async fn purge_begun(&self) {
+        self.f.ops.begin_purge(self.id, true).await.unwrap();
+        let mut from = lodestar_store::unverified::PurgeCursor::START;
+        loop {
+            let step = self.f.ops.purge_step(self.id, from).await.unwrap();
+            match step.next {
+                Some(next) => from = next,
+                None => break,
+            }
+        }
+    }
+}
+
+/// Starts `request` and drops it before it's answered, as a browser that
+/// disconnects does.
+async fn dropped<T>(mut request: BoxFuture<'_, T>) {
+    std::future::poll_fn(|cx| {
+        assert!(request.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+}
+
+/// X-source-says-listener: taking back an approval is part of saving
+/// another address, finishing a purge and a companion's hand-over, also
+/// when nobody waits for the answer any more.
+#[tokio::test]
+async fn an_approval_ends_with_the_save_that_leaves_its_port() {
+    // Saving the same port keeps it.
+    let a = ApprovedSource::new().await;
+    let ops = &a.f.ops;
+    let same = ops.patch_source(a.id, ApprovedSource::address(9696), true);
+    same.await.unwrap();
+    assert_eq!(a.approved.get(9696), Some(LISTENER));
+    let other = ops.patch_source(a.id, ApprovedSource::address(9697), true);
+    other.await.unwrap();
+    assert_eq!(a.approved.get(9696), None);
+
+    let a = ApprovedSource::new().await;
+    a.purge_begun().await;
+    a.f.ops.finish_purge(a.id).await.unwrap();
+    assert_eq!(a.approved.get(9696), None);
+
+    let a = ApprovedSource::new().await;
+    assert_eq!(a.handed_over().await, Ok(true));
+    assert_eq!(a.approved.get(9696), None);
+}
+
+/// The same three, dropped before their answer.
+#[tokio::test]
+async fn a_dropped_request_still_ends_the_approval() {
+    let gone = |a: &ApprovedSource, what: &'static str| {
+        let approved = a.approved.clone();
+        async move {
+            let seen = || format!("{what}: {:?}", approved.get(9696));
+            eventually(what, seen, || approved.get(9696).is_none()).await;
+        }
+    };
+    let a = ApprovedSource::new().await;
+    dropped(
+        a.f.ops
+            .patch_source(a.id, ApprovedSource::address(9697), true),
+    )
+    .await;
+    gone(&a, "after a save").await;
+
+    let a = ApprovedSource::new().await;
+    a.purge_begun().await;
+    dropped(a.f.ops.finish_purge(a.id)).await;
+    gone(&a, "after a purge").await;
+
+    let a = ApprovedSource::new().await;
+    dropped(a.handed_over()).await;
+    gone(&a, "after a hand-over").await;
 }

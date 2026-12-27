@@ -305,9 +305,13 @@ network.
 
 ### 4.5 Home routers and connection tracking
 The crawler opens hundreds of short outbound TCP connections at once
-(about 400 at `balanced`, about 1000 at `aggressive`). Consumer routers have
-small connection-tracking tables. When one fills, the whole household's
-network gets slow or drops connections. Start at `low`, raise the intensity
+(about 400 at `balanced`, about 1000 at `aggressive`). It also asks other
+BitTorrent users questions over UDP: up to 50 a second at `low`, 250 at
+`balanced` (200 up to v0.6.1) and 1000 at `aggressive`, most of them to a
+different address. A router often remembers each address for 30 seconds or
+more, so that can be several thousand entries at `balanced`. Consumer
+routers have small connection-tracking tables. When one fills, the whole
+household's network gets slow or drops connections. Start at `low`, raise the intensity
 step by step, and watch the router's connection count. The VPN variant avoids
 this on the home side because the tunnel carries the load.
 
@@ -373,6 +377,41 @@ the `hot/` folder is a subfolder of it, not a separate place.
     `lodestar.before-rollback-<time>.db`, so you can undo it with
     `lodestar rollback <that name>`. This copy is also deleted after 90
     days.
+  - **A rollback brings back the library and keeps the choices made since**
+    (newer than v0.6.1). `lodestar rollback`, **Roll back** in the app and a
+    failed update's rollback all do this.
+    - **Stays as it is now:** saved settings; sources with their consent and
+      credentials; webhook tokens; companions; the cluster and its workers;
+      filter rules, blocklists, exceptions and *Always allow*; and the settings
+      of an alert that both stores have. One resumed since alerts only on
+      what comes after the rollback.
+    - **Isn't touched:** `config.toml`, because it isn't in the store.
+    - **Goes back:** torrents, collections, marks on torrents, and alerts and
+      API keys added since. Torrents, alerts, collections and API keys you
+      deleted since stay deleted, and keys you revoked stay revoked. A torrent
+      released from quarantine since can be held again: release it again.
+      It isn't held again where the blocklist that held it has been removed or
+      switched off since, the pack or its rule switched off, or your own filter
+      rule removed.
+    - **Only gets stricter:** the child-safety core, with the blocklists that
+      are part of the locked floor. One switched off or removed since comes
+      back.
+    - **A setting that can't be read** isn't kept. A safe value is used
+      instead, and the log says which kind it was
+      (`update.rollback_choice_unreadable`): check your settings then. If the
+      cluster's records can't be read, its workers join again. A saved
+      credential that can't be read is refused when it's used. With a VPN
+      interface that can't be read, Lodestar doesn't start.
+    - **Going back to a version before v0.6.0:** it doesn't know some newer
+      settings, and skips them. They apply again after the next update. An
+      alert whose search it can't read gets its search from before the update
+      back, and is paused. It stays paused after the next update.
+    - **The version that runs the restore decides.** For an update that
+      Lodestar installed itself on Linux, that's the version of the base
+      install or image, not the update's.
+    - **With v0.6.1,** most settings go back with the snapshot. The VPN
+      interface, each source's and companion's own network setting and the
+      webhook tokens stay.
   - **Snapshots get the same clean-up as the database.** Every hour while
     it runs, Lodestar also removes from the snapshots (and the copies
     rollbacks keep) the expired quarantine entries (with their hidden
@@ -454,7 +493,7 @@ lodestar import resume 1 --source magnetico --path /import/database.sqlite3
 - **Ctrl-C pauses the job at the last saved batch.** A second Ctrl-C quits at once. Either way, `resume` carries on from the last saved batch, with the same source flags. Nothing is imported twice.
 - **`resume` checks the source is the same database** the job started on. If it changed, the job is blocked and says why. Start a new job for the new database.
 - **Start Lodestar again afterwards.** It indexes the imported torrents. Search shows them as imported, not verified, until Lodestar has fetched each one's info dict from other BitTorrent users and checked it against the torrent's hash.
-- **Verifying takes time, and needs nothing from you.** Lodestar fetches the info dicts in the background. It gives the work an eighth of its peer lookups, and up to a quarter while nothing new is waiting, so finding new torrents keeps most of its capacity. An imported torrent you open goes next, then the ones the crawler sees again, with one place in four kept for the rest. Those follow in order, slowly: beside a busy crawl about three weeks for each million at the Balanced intensity, sometimes much longer. A torrent no one shares any more can't be verified: it stays imported, and Lodestar tries again about a month after each full pass. A torrent marked private is never looked up, nor is one that only a private source reported; for one whose source doesn't say, Lodestar can't know (see **Leave out private torrents that aren't marked**, above). To follow the progress, see `verify_feed_cursor` and `verify_feed_upgraded_total` in [docs/metrics.md](metrics.md#verify-feeder-x-import-verify-refetch-2026-12-18).
+- **Verifying takes time, and needs nothing from you.** Lodestar fetches the info dicts in the background. It gives the work an eighth of its peer lookups, and up to a quarter while nothing new is waiting, so finding new torrents keeps most of its capacity. An imported torrent you open goes next, then the ones the crawler sees again, with one place in four kept for the rest. Those follow in order, slowly: beside a busy crawl about two weeks for each million at the Balanced intensity, sometimes much longer. A torrent no one shares any more can't be verified: it stays imported, and Lodestar tries again about a month after each full pass. A torrent marked private is never looked up, nor is one that only a private source reported; for one whose source doesn't say, Lodestar can't know (see **Leave out private torrents that aren't marked**, above). To follow the progress, see `verify_feed_cursor` and `verify_feed_upgraded_total` in [docs/metrics.md](metrics.md#verify-feeder-x-import-verify-refetch-2026-12-18).
 - **Every imported torrent goes through your content filters,** as found torrents do. A torrent the filters removed earlier is never brought back.
 - Add `--json` to `inspect`, `start`, `resume`, `status` and `remove` for output a script can read.
 
@@ -546,6 +585,10 @@ answers `/healthz`, and 1 with the reason otherwise:
 - `stopped: dht`: the crawler should be running and isn't. Turned off, it
   doesn't count. Nor does any other source: when one can't reach its service,
   or its key or address is wrong, **Settings → Sources** says so.
+- `stopped: writer` (or `intake`, `pool` or `prepare`): part of Lodestar
+  stopped because of an internal error, so new torrents aren't saved. Search
+  and the web UI still work. Restart Lodestar. If it happens again, open
+  **Settings → About**, choose **Copy diagnostics** and report the problem.
 - `store_writes_failing`: saving to the database has
   kept failing for a minute, most often because the disk is full. See below.
 
@@ -758,7 +801,7 @@ Some trackers inflate their counts. Lodestar checks swarms against each other:
 
 ### Hot columns
 
-- Seeders, leechers, trackers, the DHT estimate and last seen live in in-memory arrays, so searches can filter and sort on them with no locks. They cost about 20 bytes per torrent of RAM, about 200 MB at 10 million torrents, which counts against the 1 GB budget.
+- Seeders, leechers, trackers, the DHT estimate and last seen live in in-memory arrays, so searches can filter and sort on them with no locks. They cost about 24 bytes per torrent of RAM, about 240 MB at 10 million torrents, which counts against the 1 GB budget.
 - On a clean shutdown they're snapshotted to `data/hot/*.col` with a stamp.
 - After a crash, or if the stamp doesn't match the database, they're rebuilt from SQLite at startup. That takes longer on big corpora, so expect a slower start.
 - SQLite stays the source of truth. Nothing is lost if the snapshot is deleted.

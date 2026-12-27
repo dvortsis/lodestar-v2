@@ -318,9 +318,25 @@ pub struct Assessment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub pack_acceptance: Option<Vec<PackAcceptance>>,
+    /// For `confirm` and `report_abuse`: it also blocks every torrent with
+    /// the same file sizes. Left out when it blocks only the torrents
+    /// named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub blocks_sizes: Option<BlocksSizes>,
     /// All of them, for applying.
     #[serde(skip)]
     pub(crate) settles: Option<Vec<[u8; 20]>>,
+}
+
+/// The payload whose file sizes a confirmation blocks: null for one held
+/// before its sizes were kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BlocksSizes {
+    #[schema(required = true)]
+    pub bytes: Option<u64>,
+    #[schema(required = true)]
+    pub files: Option<u64>,
 }
 
 /// What accepting one pending pack-rule version does (RP-3). Torrent
@@ -388,7 +404,8 @@ pub struct ApplyResponse {
     pub name: Option<String>,
     /// `core_switch` off, `remove_rule`, `unsubscribe`,
     /// `pause_subscription` off, `resolve_held` accepted: hashes released
-    /// from quarantine and tombstones.
+    /// from quarantine and tombstones. `remove_cs1`: hashes only its file
+    /// sizes had dropped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub released: Option<usize>,
@@ -845,7 +862,7 @@ pub struct SubscriptionEntry {
 pub struct QueueQuery {
     /// The previous page's `next_cursor`.
     pub cursor: Option<String>,
-    /// Quarantine rows per page: 1–1000, 1000 by default.
+    /// Rows per page: 1–1000, 1000 by default.
     #[param(minimum = 1, maximum = 1000)]
     pub limit: Option<usize>,
 }
@@ -863,6 +880,60 @@ pub struct TombstonesQuery {
     /// Tombstones per page: 1–1000, 1000 by default.
     #[param(minimum = 1, maximum = 1000)]
     pub limit: Option<usize>,
+}
+
+/// `GET /filters/confirmed`: the torrents you confirmed or reported as
+/// abuse material (no names: none is kept).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Confirmed {
+    pub entries: Vec<ConfirmedEntry>,
+    /// The next page, if there is one: pass as `cursor`.
+    #[schema(required = true)]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ConfirmedEntry {
+    pub added_at: i64,
+    /// What it blocks by file sizes besides the torrent itself.
+    pub by_sizes: Vec<ConfirmedSizes>,
+    /// The torrent's hashes on the list: both of a hybrid's.
+    pub hashes: Vec<String>,
+    /// Reported from the library, rather than confirmed in the review
+    /// queue.
+    pub reported: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ConfirmedSizes {
+    /// The files' size together; null when it was marked before sizes were
+    /// kept.
+    #[schema(required = true)]
+    pub bytes: Option<u64>,
+    /// Hashes dropped for these sizes that are still blocked.
+    pub dropped: u64,
+    #[schema(required = true)]
+    pub files: Option<u64>,
+    /// Another entry blocks the same sizes: they stay blocked when this
+    /// one is taken back.
+    pub shared: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
+pub struct SameSizesQuery {
+    /// A 40-character hex info hash.
+    pub hash: String,
+}
+
+/// `GET /filters/same-sizes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SameSizes {
+    /// Stored torrents with the same file sizes, 100,000 at most; null when
+    /// the search index can't say, or when it would block no others.
+    #[schema(required = true)]
+    pub stored: Option<usize>,
 }
 
 /// `GET /filters/tombstones`: dropped torrents, by hash and rule (no

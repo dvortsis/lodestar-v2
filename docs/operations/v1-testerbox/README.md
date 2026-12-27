@@ -4,7 +4,7 @@ testerbox runs these for 1.0's release candidate, one after another. This page h
 
 | | Test | Starts when | Takes about | Afterwards |
 |---|---|---|---|---|
-| 1 | The 24-hour run: the Linux test and the crawl, measured again. Its sheet comes in the next pull request, once G-cr-qual has ended | the candidate's images are public, and G-cr-qual has passed | 26 h | the run's library and passwords go; the VPN container stays |
+| 1 | [The 24-hour run](crawl.md): the Linux test and the crawl, measured again | the candidate's images are public, and G-cr-qual has passed | 26 h | the run's library and passwords go; the VPN container stays |
 | 2 | [The comparison with bitmagnet](bitmagnet.md), and the search-quality figures | 1 is reported and cleaned up | 3 to 12 h on the day; the preparation, about a day, is done before the candidate exists | both systems, the copy and the query lists go, once the runner has the results |
 | 3 | [The 10M benchmark](bench.md) | 2 is reported | 4 to 6 h; under 1½ h when its library can be used again | the dataset stays for the weekly run |
 
@@ -48,6 +48,6 @@ G-v1-relevance's limits are on the two committed sets, which CI checks on the ca
 ## Before the candidate exists
 
 - **G-cr-qual,** and CR-COMB, which makes the settings it qualified the defaults.
-- **The dry run of the 24-hour run** with a build of `main` that has CR-COMB. It needs no VPN and takes about 5 minutes.
+- **The dry run of [the 24-hour run](crawl.md)** (its steps 1 to 3) with a build of `main` that has CR-COMB. It needs no VPN and takes about 5 minutes.
 - **The comparison's steps 1 to 4:** the copy, bitmagnet's side, the queries, and a rehearsal with a build of `main`.
 - **One full 10M benchmark on `main`,** [its sheet's first part](bench.md).

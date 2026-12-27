@@ -81,7 +81,7 @@ EXPERIMENT_SWITCHES = tuple(s for s in collect.SWITCH_ENV if s != "safe_restart"
 # own 5 % share on top (VERIFY_SHARE, crates/dht/src/node/actor.rs), and both buckets
 # hold one second's burst. An interval may also be up to a second long at each end
 # against the scrape's own clock, so the bound is rate × 1.05 × (interval + 2 s).
-PRESET_QUERY_RATE = {"low": 50, "balanced": 200, "aggressive": 1000}
+PRESET_QUERY_RATE = {"low": 50, "balanced": 250, "aggressive": 1000}
 VERIFY_SHARE = 0.05
 RATE_SLACK_SECONDS = 2.0
 A1_SLOTS = 32
@@ -89,7 +89,7 @@ LEDGER = collect.LEDGER
 # Round 1 (docs/plan/2026-11-27-revised-path-to-100.md §5.2, §6, §8; X-cr-round1-gate).
 # Each preset's caps: Intensity::max_outstanding and CR-1c's slots (crates/dht/src/node/mod.rs).
 PRESET_OUTSTANDING = analyze_cr0.OUTSTANDING_RPCS
-PRESET_SLOTS = {"low": 32, "balanced": 80, "aggressive": 256}
+PRESET_SLOTS = {"low": 32, "balanced": 128, "aggressive": 256}
 # §6.1's evidence table, the rows that are one series above 0. Proposed in the step-0 note
 # (2026-11-27); the runner freezes the names in the CR-SPEC decisions file. A gauge row is
 # read at every window scrape (its maximum); a counter row as the window's delta.

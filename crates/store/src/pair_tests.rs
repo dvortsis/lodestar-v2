@@ -267,6 +267,80 @@ fn a_release_lifts_the_copy_its_partner_was_given() {
     }
 }
 
+/// Two paired hashes, a row under each, and the signatures that dropped
+/// each; only signature 1 is on the floor.
+fn dropped_pair(rows: [(&str, i64); 2], sigs: [Option<i64>; 2]) -> Store {
+    let s = store();
+    pairs::record(&s.conn, &[[0x47; 20], [0x48; 20]]).unwrap();
+    s.conn
+        .execute("INSERT INTO cs_sigs (sig, added_at) VALUES (1, 0)", [])
+        .unwrap();
+    for ((h, (rule, at)), sig) in [[0x47u8; 20], [0x48; 20]].iter().zip(rows).zip(sigs) {
+        s.conn
+            .execute(
+                "INSERT INTO tombstones (hash, rule, at) VALUES (?1, ?2, ?3)",
+                params![&h[..], rule, at],
+            )
+            .unwrap();
+        if let Some(sig) = sig {
+            s.conn
+                .execute(
+                    "INSERT INTO cs_sig_drops (hash, sig) VALUES (?1, ?2)",
+                    params![&h[..], sig],
+                )
+                .unwrap();
+        }
+    }
+    s
+}
+
+/// A drop by sizes whose signature is gone goes with the copy its partner
+/// was given, and with nothing else: not a partner's drop of its own, nor
+/// another rule's hold or its copy. While either's signature is on the
+/// floor, both stand.
+#[test]
+fn a_drop_by_sizes_and_its_partners_go_and_stand_together() {
+    let (x, y) = ([0x47u8; 20], [0x48u8; 20]);
+    let (a, b) = (("CS-8a", 5), ("CS-3a+adult", 5));
+    for (rows, sigs, free) in [
+        ([a, a], [Some(2), None], vec![x, y]),
+        ([a, a], [Some(2), Some(2)], vec![x, y]),
+        ([a, ("CS-8a", 6)], [Some(2), Some(2)], vec![x, y]),
+        // Another rule's row, and its copy.
+        ([b, b], [Some(2), None], vec![]),
+        ([b, b], [Some(2), Some(2)], vec![]),
+        // The partner's own hold, by another rule or at another time.
+        ([a, ("P-2", 5)], [Some(2), None], vec![]),
+        ([a, ("CS-8a", 6)], [Some(2), None], vec![]),
+        // A signature on the floor dropped one of them.
+        ([a, a], [Some(2), Some(1)], vec![]),
+        ([a, a], [Some(1), Some(2)], vec![]),
+        ([a, ("CS-8a", 6)], [Some(2), Some(1)], vec![]),
+    ] {
+        let what = format!("{rows:?} {sigs:?}");
+        let mut s = dropped_pair(rows, sigs);
+        let mut got = Vec::new();
+        s.release_unfounded(|hs| got.extend_from_slice(hs)).unwrap();
+        got.sort_unstable();
+        assert_eq!(got, free, "{what}");
+        let left = count(&s, "SELECT count(*) FROM tombstones");
+        let stand = sigs.contains(&Some(1)) || rows == [b, b];
+        let want = if stand { 2 } else { i64::from(free.is_empty()) };
+        assert_eq!(left, want, "{what}");
+        assert_eq!(
+            count(&s, "SELECT count(*) FROM cs_sig_drops WHERE sig = 2"),
+            0
+        );
+        if sigs.contains(&Some(1)) {
+            // They go together once that one leaves too.
+            s.conn.execute("DELETE FROM cs_sigs", []).unwrap();
+            s.release_unfounded(|hs| got.extend_from_slice(hs)).unwrap();
+            got.sort_unstable();
+            assert_eq!(got, [x, y], "{what}");
+        }
+    }
+}
+
 /// A release leaves a partner held by a hold of its own, and doesn't
 /// call the released hash free while it is.
 #[test]

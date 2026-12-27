@@ -1203,6 +1203,15 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
 140. **The Account sources' sentence about private results** (owner, 2026-12-27, about 01:32Z, in the runner session: "Approve the sentence").
     - The Account dialog's second paragraph is the "After" text in §2.49. The class's short description says "results from private indexers stay on this server".
 
+141. **When a torrent is purged, Lodestar also forgets that its two hashes belong together** (owner, 2026-12-27, about 14:59Z, in the runner session, asked what a purge should do with that record: "Forget it completely").
+    - A hybrid torrent has two hashes. The record that ties them together lasts as long as the store uses either, and then goes (X-sec-PURGE-H4).
+
+142. **The new design** (owner, 2026-12-27, about 22:50Z, in the runner session, with a design kit attached: "Use ui-design-skills in the repo with the attached design kit. Implement the designs outlined in the design kit.").
+    - **When** (asked: "Right after 1.0"): 1.0 ships with today's look. The new design is the main part of 1.1. A first look is built on the side.
+    - **How it starts** (asked: "Kit with Riverstone"): the kit's layout, shapes and five skins, but Lodestar opens in Riverstone, with the Atkinson fonts and its own logo. The kit's 30 palettes come beside the 24 color families, orange included.
+    - **What it replaces from 1.1 on:** the flat look for every screen (§1.5.3, now the skin Minimalistic only), the navigation at the top, and Search as the first page.
+    - The plan, the kit and what the first look taught are on the branch `runner/ui-new-design` until `release/v1.0` is cut (UI-0).
+
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.
 - **First-load budget.** The approved plan said JS < 200 KB gzipped; the later UI plan (§10.1) uses ≤ 100 KB total first load (JS ≤ 45 KB). The stricter §10.1 figures apply until the owner says otherwise.

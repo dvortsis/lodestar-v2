@@ -70,6 +70,7 @@ const LEFT_OUT: Readonly<Record<string, string>> = {
 	'about-updates': 'a link to Updates, which is found',
 	'ed-title': 'the theme editor, behind Theme',
 	'filters-floor-h': 'only while entries wait; the screen shows it at its top',
+	'filters-mine-h': 'behind Child-safety core rules, once something was marked',
 	'filters-packs-detail-h': 'behind Packs',
 	'logging-danger': 'only with files that hold torrent details; Log files is found',
 	'logging-never': 'a list with nothing to set, under Data in log lines',

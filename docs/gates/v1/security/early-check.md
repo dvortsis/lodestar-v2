@@ -30,7 +30,7 @@ The owner asked for this check on 2026-12-22 (`docs/owner-decisions.md` §2.128)
 | SD-21 | important | fixed on main, held | the cluster | X-sec-SD-21 |
 | SD-22 | important | fixed on main, held | sign-in | X-sec-SD-22 |
 | SD-23 | important | fixed on main, held | updates on Linux and Docker | X-sec-SD-23 |
-| SD-25 | important | held | updates | X-sec-SD-25 |
+| SD-25 | important | fixed on main, held | updates | X-sec-SD-25 |
 | SD-26 | important | fixed on main, held | notifications | X-sec-SD-26 |
 | SD-27 | important | fixed on main, held | sources | X-sec-SD-27 |
 | SD-28 | important | fixed on main, held | the companion manager | X-sec-SD-28 |

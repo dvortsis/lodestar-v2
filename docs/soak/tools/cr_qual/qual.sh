@@ -6,6 +6,10 @@
 #   qual.sh         STACK REPORT ENTRY PRESET IMAGE_ID COMMIT NOTICE   the run, straight after it
 #   qual.sh --end   STACK REPORT ENTRY PRESET IMAGE_ID COMMIT NOTICE   only the end, if the run was cut off
 #
+# An entry called G-v1-crawl-<n> is the 1.0 release candidate's run (docs/operations/v1-testerbox/
+# crawl.md). It takes one more argument, the REPORT folder of the qualification that passed.
+# Lodestar then gets no crawler setting at all, and must show that run's preset and switches by itself.
+#
 # --check starts the same image with the same settings on a scratch folder, on a Docker network
 # with no way out, and takes the collector and the verdict through a rehearsal of a few minutes. It
 # touches neither the VPN, the host guard nor the stack's data, and removes what it made.
@@ -16,17 +20,20 @@
 # the watch. At the end, or the watch's first stop: Lodestar stopped, the guard released, the second
 # leak test, the verdict. Nothing crawls unless the first leak test passed.
 #
-# Output is fixed names only (`ok|fail <name>`, `count <name> <n>`) and the verdict's own text: no
-# address, port, path or torrent name.
+# Output is fixed names only (`ok|fail <name>`, `count <name> <n>`, and `saw <stop>: ...`, what made
+# the watch stop at a container) and the verdict's own text: no address, port, path or torrent name.
 #
 # Exit: the verdict's (0 PASS, 3 FAIL, 4 NO VERDICT, 5 withheld); 1 when there's none.
 set -uo pipefail
 umask 077
 mode=run
 case ${1:-} in --check) mode=check; shift ;; --end) mode=end; shift ;; esac
-STACK=${1:?stack} REPORT=${2:?report} ENTRY=${3:?entry} PRESET=${4:?preset} IMAGE_ID=${5:?image id} COMMIT=${6:?commit} NOTICE=${7:?notice version}
-[[ $ENTRY =~ ^G-cr-qual-[0-9]{1,3}$ && $PRESET =~ ^(balanced|aggressive)$ && $IMAGE_ID =~ ^sha256:[0-9a-f]{64}$ &&
+STACK=${1:?stack} REPORT=${2:?report} ENTRY=${3:?entry} PRESET=${4:?preset} IMAGE_ID=${5:?image id} COMMIT=${6:?commit} NOTICE=${7:?notice version} QUALIFIED=${8:-}
+[[ $ENTRY =~ ^G-(cr-qual|v1-crawl)-[0-9]{1,3}$ && $PRESET =~ ^(balanced|aggressive)$ && $IMAGE_ID =~ ^sha256:[0-9a-f]{64}$ &&
   $COMMIT =~ ^[0-9a-f]{40}$ && $NOTICE =~ ^[1-9][0-9]{0,2}$ ]] || { echo "fail args_valid"; exit 1; }
+candidate=""
+[[ $ENTRY != G-v1-* ]] || candidate=1
+[[ -n $candidate && -d $QUALIFIED || -z $candidate && -z $QUALIFIED ]] || { echo "fail args_valid"; exit 1; }
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 TOOLS=$(dirname "$HERE")
 ROOT=$(cd "$TOOLS/../../.." && pwd)
@@ -48,9 +55,14 @@ die() { echo "fail $1"; exit 1; }
 # leak test keeps the lock, so it holds even if this script is killed over it.
 exec 9>"$REPORT/lock"
 flock -n 9 || die already_running
-settings=()
-mapfile -t settings < <("${PY[@]}" "$HERE/watch.py" env "$PRESET")
-((${#settings[@]} >= 13)) || die settings
+settings=() expected=""
+if [[ -n $candidate ]]; then
+  expected=$("${PY[@]}" "$HERE/watch.py" qualified "$QUALIFIED") || die qualified
+  [[ $(jq -r .preset <<<"$expected") == "$PRESET" ]] || die qualified_preset
+else
+  mapfile -t settings < <("${PY[@]}" "$HERE/watch.py" env "$PRESET")
+  ((${#settings[@]} >= 13)) || die settings
+fi
 tools_commit=$(git -C "$ROOT" rev-parse HEAD) && [[ $tools_commit =~ ^[0-9a-f]{40}$ ]] || die tools_commit
 changed=$(git -C "$ROOT" status --porcelain) && [[ -z $changed ]] || die tools_unchanged
 SPEC_COMMIT=$tools_commit
@@ -105,24 +117,30 @@ first_setup() {  # container url password-file
     curl -s -m 20 -i -H 'Content-Type: application/json' --data-binary @- "$2/api/v1/setup" | tr -d '\r')
   [[ $(head -n 1 <<<"$answer") =~ ^HTTP/[0-9.]+\ 200 ]] || { echo "fail setup_done"; return 1; }
   echo "ok setup_done"
-  start_crawl "$2" "$answer" || { echo "fail crawl_started"; return 1; }
+  start_crawl "$2" "$answer"
 }
 
 # Answers "Do you use a VPN?", which a new version's first crawl waits for: this machine's network is
-# already the VPN's. A version up to 0.6.1 doesn't ask (404), and crawls. The session goes in on
-# standard input, never as an argument.
+# already the VPN's. A version up to 0.6.1 doesn't ask (404), and crawls. Whatever it answered,
+# Lodestar itself must then say that it crawls, or the run would find out after 25 hours. The
+# session goes in on standard input, never as an argument.
 start_crawl() {  # url setup-answer
-  local cookie page code
+  local cookie page session code until=$((SECONDS + ${QUAL_CRAWL_WAIT:-30}))
   cookie=$(grep -ioE '^set-cookie: [^;]+' <<<"$2" | head -n 1 | cut -d' ' -f2-)
   page=$(grep -oE '"page_value":"[^"]*"' <<<"$2" | head -n 1 | cut -d'"' -f4)
-  code=$(printf 'header = "Cookie: %s"\nheader = "X-Lodestar-Page: %s"\n' "$cookie" "${page:-none}" |
-    curl -s -m 20 -o /dev/null -w '%{http_code}' -K - -H 'Content-Type: application/json' -d '{"vpn":false}' "$1/api/v1/crawler/start")
-  [[ $code == 200 || $code == 404 ]]
+  session=$(printf 'header = "Cookie: %s"\nheader = "X-Lodestar-Page: %s"\n' "$cookie" "${page:-none}")
+  code=$(curl -s -m 20 -o /dev/null -w '%{http_code}' -K - -H 'Content-Type: application/json' -d '{"vpn":false}' "$1/api/v1/crawler/start" <<<"$session")
+  [[ $code == 200 || $code == 404 ]] || { echo "fail crawl_started"; return 1; }
+  until [[ $(curl -s -m 20 -K - "$1/api/v1/crawler" <<<"$session" | jq -r .state) == running ]]; do
+    ((SECONDS < until)) || { echo "fail crawler_running"; return 1; }
+    sleep 1
+  done
+  echo "ok crawler_running"
 }
 
 write_qual() {  # path; written before Lodestar starts, once the folder was seen empty
-  printf '{"schema":1,"kind":"cr_qual_run","entry_id":"%s","preset":"%s","commit":"%s","image_id":"%s","tools_commit":"%s","notice_version":%s,"fresh_folder":true,"written_utc":"%s"}\n' \
-    "$ENTRY" "$PRESET" "$COMMIT" "$IMAGE_ID" "$tools_commit" "$NOTICE" "$(date -u +%FT%TZ)" >"$1.part" && mv -- "$1.part" "$1"
+  printf '{"schema":1,"kind":"cr_qual_run","entry_id":"%s","preset":"%s","commit":"%s","image_id":"%s","tools_commit":"%s","notice_version":%s,"fresh_folder":true,"written_utc":"%s"%s}\n' \
+    "$ENTRY" "$PRESET" "$COMMIT" "$IMAGE_ID" "$tools_commit" "$NOTICE" "$(date -u +%FT%TZ)" "${expected:+,\"qualified\":$expected}" >"$1.part" && mv -- "$1.part" "$1"
 }
 
 collect_args() {  # root url password-file salt-file
@@ -139,7 +157,7 @@ GOOD_START='.network.gluetun_network_parent == true and .clock.ntp_start.synchro
   and (.clock.ntp_start.offset_seconds | type) == "number" and (.config.unknown_switch_env // []) == []
   and .config.config_file == "absent"'
 # What the dry run tested, for the run to compare: another image, preset or entry needs its own.
-CHECKED="$ENTRY $PRESET $IMAGE_ID $COMMIT $NOTICE $tools_commit"
+CHECKED="$ENTRY $PRESET $IMAGE_ID $COMMIT $NOTICE $tools_commit${expected:+ $expected}"
 
 # The run's own Compose step, up to creating the containers: under another project and other
 # names, on empty folders, and never started. It shows that Compose takes a local image by its id.
@@ -173,7 +191,8 @@ if [[ $mode == check ]]; then
   iptables -S INPUT >/dev/null && iptables -t "$ICMP_TABLE" -S "$ICMP_CHAIN" >/dev/null || die iptables
   env LODESTAR_IMAGE="$IMAGE_ID" DOCKER_GID=unused docker compose -f "$STACK/compose.yaml" --project-directory "$STACK" \
     --profile block config --quiet || die compose
-  ! (exec 3<>/dev/tcp/127.0.0.1/8090) 2>/dev/null || die port_free
+  # The candidate's stack holds the VPN connection already, and with it the run's port.
+  [[ -n $candidate ]] || ! (exec 3<>/dev/tcp/127.0.0.1/8090) 2>/dev/null || die port_free
   name=cr-qual-check-$$
   # shellcheck disable=SC2329 # run by the trap
   clean() {

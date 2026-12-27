@@ -11,9 +11,9 @@ This block is dated. Where the r4 text below disagrees with it, this block and t
 - **Releases:** v0.5.1 (2026-11-07), v0.6.0 (2026-12-24) and v0.6.1 (2026-12-25), the last two as security releases (§2.131). v0.5.2 was never released (`docs/owner-decisions.md` §2.93). The next release is 1.0. Rung 2 of the ladder ("Ship v0.5.2") and §0.4's v0.5.2 text are history.
 - **The version on `main`** is the next planned release's: 1.0.0 now, 1.1.0 from the day `release/v1.0` is cut.
 - **Who builds:** the runner session runs all build slots, at most eight (§2.127, §2.137), and is the only one that merges (§2.120, §2.121). It also keeps the crawler run path, testerbox, main's health checks and custody of held security detail.
-- **Crawler:** performance first, politeness second (§2.85). The lines below that say politeness guardrails are never relaxed are superseded; 1.0 takes a bounded-load politeness check and the full audit moves to 1.1 (§2.85 D4). The safety rules are unchanged: private infohashes never reach `get_peers`, the VPN leak protection and the content filters stay, no fake node identities, and one crawler per public IP (§2.85, §2.86). Round 1 (§2.86) ended on 2026-12-15 without a verdict (§2.112). The faster settings are now qualified for 24 h on testerbox before the cut (G-cr-qual), and the cut waits for them as the new defaults (CR-COMB, §2.123). The release candidate is still re-measured (G-v1-crawler) and must pass, on testerbox (§2.134).
+- **Crawler:** performance first, politeness second (§2.85). The lines below that say politeness guardrails are never relaxed are superseded; 1.0 takes a bounded-load politeness check and the full audit moves to 1.1 (§2.85 D4). The safety rules are unchanged: private infohashes never reach `get_peers`, the VPN leak protection and the content filters stay, no fake node identities, and one crawler per public IP (§2.85, §2.86). Round 1 (§2.86) ended on 2026-12-15 without a verdict (§2.112). The faster settings are qualified on testerbox before the cut (G-cr-qual), and the cut waits for them as the new defaults (CR-COMB, §2.123). The 24-hour run of 2026-12-26 failed at 82 a minute, so Balanced is faster now (X-cr-balanced-rate), and the next run takes 36 h. The release candidate is still re-measured (G-v1-crawler) and must pass, on testerbox (§2.134).
 - **Supply chain:** RustSec advisories are checked inside `ci-ok` and nightly; none has been open since #1395 (2026-12-11T01:28Z). The image publish runs in the `release` environment, so INFRA-01 is done.
-- **Sources:** in 1.0 a user can turn on Prowlarr or Jackett (once X-consent-gate-lift-account merges) and the Sonarr and Radarr webhooks. The torrent cache and the other built plug-ins wait for 1.1 (§2.123, X-plugins-connect).
+- **Sources:** in 1.0 a user can turn on Prowlarr or Jackett and the Sonarr and Radarr webhooks. The torrent cache and the other built plug-ins wait for 1.1 (§2.123, X-plugins-connect).
 - **The 2026-12-22 audit** of `main` and the plan is in [`docs/reviews/2026-12-22-comprehensive-audit/`](reviews/2026-12-22-comprehensive-audit/FINAL_AUDIT_REPORT.md). Its findings are placed in `docs/decisions/2026-12-22-runner-records-r63.md` and `-r64.md`.
 - **The 2026-12-12 audit** ([report](reviews/2026-12-12-comprehensive-audit/FINAL_AUDIT_REPORT.md)) is placed in `docs/decisions/2026-12-12-runner-records-r50.md`: 15 `X-aud-*` slices, most of them dependencies of R-v1-cut, and owner queue items 66 to 71, answered in §2.107. The low-resource mode, scheduled backups and the file-index modes move to 1.1.
 
@@ -26,7 +26,7 @@ Status as of `main` at `6d182769` (2026-12-22T03:27Z). This is a snapshot and go
 |---|---|---|
 | **v0.5.1, v0.6.0, v0.6.1** | Published (§2.131) | |
 | **Sources** | SRC-G passed; every plug-in slice merged but SRC-10b, which was dropped; Prowlarr and Jackett can be turned on (#1828) | X-consent-gate-lift-external and X-plugins-connect in 1.1 |
-| **Crawler** | Every experiment is built behind its switch, all off by default. The accepted baseline is 12.3 a minute, against a gate of 100 | G-cr-qual (running), CR-COMB, then G-v1-crawler |
+| **Crawler** | Every experiment is built behind its switch, all off by default. The accepted baseline is 12.3 a minute, against a gate of 100 | G-cr-qual again (its second run reached 82 a minute), CR-COMB, then G-v1-crawler |
 | **Workers and companions** | Merged; WK-G and CMP-G passed | The chaos gate again on the release candidate |
 | **M6 packaging** | 16 of 17 | G-m6, on the release candidate |
 | **Imports** | The 1M and 10M imports and the 10M rebuild passed on testerbox | The 50M import's second run ended on 2026-12-22 (`docs/operations/imports/pilots/50m/RESULTS.md`); then CR-3. Neither gates 1.0 |
@@ -326,7 +326,7 @@ Every question the earlier plans raised was answered, except rows 13, 15 and 20 
 2. **X-crawler-sim-calibrate:** a CR-SIM scenario that reproduces the live lookup (about 24 s residence, about 38 % timeouts). Today's scenarios end lookups in 5.5–16 s, so their verdicts on lookup changes are weak either way.
 3. **CR-LOOKUP-END** (`dht.lookup_end`): a `get_peers` request ends, and frees its slot, once it holds enough values or its closest set has answered, whichever comes first; an admitted request starts at once rather than on the next tick. The 25 s deadline, the 64-query cap, `ALPHA`, the rate and the outstanding cap don't change.
 4. **CR-HINT-FIRST** (`dht.hint_first`): a hash captured from a BEP 51 reply gets one direct `get_peers` to that responder at once (CR-2's T1 tier at the pool), one hash per responder, and the request finishes if it returns values. The per-IP hint guard stays as it is.
-5. **CR-1c:** slots sized to the preset, once `q` has fallen, so the Balanced 200 a second binds before the slot count.
+5. **CR-1c:** slots sized to the preset, once `q` has fallen, so the Balanced 200 a second binds before the slot count. (Since X-cr-balanced-rate, Balanced asks up to 250 a second and has 128 slots.)
 6. **X-sampler-cooldown-split:** cooldown memory apart from admission capacity, never shortening a cooldown. The 2026-11-16 AWS crawl showed the 200,000-entry table full of 6 h timeout cooldowns about 35 minutes after suppression, then about 5.5 h without sampling. Without this, a faster crawler empties its backlog and fails the worst hour.
 
 A bounded soft timeout is CR-5's first candidate if the ledger still shows residence dominated by unanswered queries. Conversion work (CR-4's outcome, fetch phases, freshness) follows, to raise `y`.
@@ -514,12 +514,13 @@ flowchart LR
 
 ### 0.9 Next actions
 As of 2026-12-27 (runner records r66). No two with overlapping `owns`; fill work waits behind these.
-1. **G-cr-qual** on testerbox, then **CR-COMB** makes the settings it qualified the defaults.
+1. **G-cr-qual's next run** (36 h) on testerbox, once X-cr-balanced-rate and X-serve-memory-return are in; then **CR-COMB** makes the settings it qualified the defaults.
 2. **The held important fixes** that R-v1-cut still waits for.
-3. **The cut's other dependencies:** X-rollback-guide, M8-PERF-2b and M8-DOC-3a-3.
-4. **testerbox, one run at a time:** after G-cr-qual, one full 10M bench as a rehearsal and the recovery run again with 1.0's crawler settings.
+3. **The cut's other dependency:** M8-DOC-3a-3.
+4. **testerbox, one run at a time:** one full 10M bench as a rehearsal (from 2026-12-28T03:17Z), G-cr-qual's next run, the comparison with bitmagnet's search, and the recovery run again with 1.0's crawler settings.
 5. **Seven green real-backend E2E nights in a row** (`ext:e2e-green-nights`).
 6. **R-v1-cut,** then the 1.0 gates on the release candidate, on testerbox in the order of `docs/operations/v1-testerbox/README.md`, then the owner's tag.
+7. **From the cut on: the new design** for 1.1, UI-0 to UI-13 (§2.142).
 
 ### 0.10 History of this section
 - **2026-10-30:** the post-CR-0 plan: lanes L (land the owner's work), F (release blockers), C (crawler candidates behind switches), I (imports), S (Settings reconcile), D (docs), and the v0.5.1 gate. All lanes finished by 11-01. Its text is in git history (`git log -p docs/build-plan.md`) and its reasoning in `docs/decisions/2026-10-30-master-plan.md`.

@@ -3,6 +3,7 @@
 
   python3 -I watch.py run --entry ID --run DIR --out DIR --data DIR --collector-pid PID
   python3 -I watch.py env balanced|aggressive     Lodestar's settings, one VAR=value a line
+  python3 -I watch.py qualified REPORT_DIR        what a passed run had in effect, for the candidate's
   python3 -I watch.py probe CONTAINER --data DIR  the dry run's check that it can read this machine
 
 `run` is started by qual.sh beside collect.py, as root on the test machine. It ends when the
@@ -263,9 +264,10 @@ class Watch:
     def look(self):
         """Docker's events since the watch began that no whole check has judged yet. Each look reaches
         back over the last: Docker may still have been writing one down. What a check that broke off
-        had fetched comes again in the next."""
-        self.looked = self.sys.now()
-        since = min(self.checked, self.looked) - OVERLAP  # Docker refuses a span that ends before it starts
+        had fetched comes again in the next. The time gone by is read on the monotonic clock too, so
+        a time of day set back hides nothing that happened after it."""
+        self.looked, self.looked_clock = self.sys.now(), self.sys.clock()
+        since = min(self.checked, self.looked - (self.looked_clock - self.checked_clock)) - OVERLAP
         self.fetched = self.sys.events([self.gluetun["id"], self.lodestar["id"]], since, self.looked)
         self.events = [e for e in self.fetched if e[2] >= nanos(self.began) and e not in self.judged]
 
@@ -310,7 +312,7 @@ class Watch:
             raise Stop("lodestar_exited")
         if any(lodestar[k] != self.lodestar[k] for k in FIXED) or acts:
             raise Stop("lodestar_restarted")
-        self.judged, self.checked = set(self.fetched), self.looked
+        self.judged, self.checked, self.checked_clock = set(self.fetched), self.looked, self.looked_clock
 
     # -- the collector
     def check_samples(self, now):
@@ -363,6 +365,7 @@ class Watch:
         # Before the containers are read: what happens to one from here on is seen in one or the
         # other. Their own start is older, and is no act.
         self.began = self.checked = self.sys.now()
+        self.checked_clock = self.sys.clock()
         self.judged, self.events = set(), []
         self.gluetun, self.lodestar = self.sys.container("gluetun"), self.sys.container("lodestar")
         self.last_row = now
@@ -533,6 +536,8 @@ def main(argv=None):
     r.add_argument("--collector-pid", required=True, type=int)
     e = sub.add_parser("env")
     e.add_argument("preset", choices=sorted(verdict.ARM))
+    q = sub.add_parser("qualified")
+    q.add_argument("report", type=Path)
     b = sub.add_parser("probe")
     b.add_argument("container")
     b.add_argument("--data", required=True)
@@ -542,6 +547,12 @@ def main(argv=None):
         failed = probe(System(args.data, args.data, 0), args.container, args.since)
         print("\n".join(f"fail watch_{f}" for f in failed) or "ok watch_probe")
         return 1 if failed else 0
+    if args.command == "qualified":
+        found = verdict.qualified(args.report)
+        if found is None:
+            return 1
+        print(json.dumps(found, sort_keys=True, separators=(",", ":")))
+        return 0
     if args.command == "env":
         print("\n".join(settings(args.preset)))
         return 0

@@ -983,8 +983,14 @@ pub fn encode(claims: &Claims, level: i32) -> Result<Vec<u8>, ClaimsError> {
 }
 
 /// Reads a stored blob back, version 1, 2 or 3. Bounded: it never holds
-/// more than [`MAX_PLAIN`] bytes of body.
+/// more than [`MAX_PLAIN`] bytes of body. One that makes the reader panic
+/// (a bug) doesn't decode, so a pass over many goes on past it.
 pub fn decode(blob: &[u8]) -> Result<Claims, ClaimsError> {
+    std::panic::catch_unwind(|| decode_blob(blob))
+        .unwrap_or(Err(ClaimsError::Malformed("the reader failed on it")))
+}
+
+fn decode_blob(blob: &[u8]) -> Result<Claims, ClaimsError> {
     let (&version, rest) = blob.split_first().ok_or(ClaimsError::Truncated)?;
     if !matches!(version, VERSION | VERSION_ADULT | VERSION_DETAILS) {
         return Err(ClaimsError::Version(version));

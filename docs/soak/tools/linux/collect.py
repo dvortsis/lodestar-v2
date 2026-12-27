@@ -1488,7 +1488,7 @@ RUN_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")  # analyze_cr.py's RUN_ID
 # The declared preset's caps (analyze_cr.py's preset_caps and PRESET_SLOTS): round 1 takes
 # its bad bounds from them, so an Aggressive arm isn't stopped at Balanced's 1,024.
 PRESET_OUTSTANDING = {"low": 256, "balanced": 1024, "aggressive": 4096}
-PRESET_SLOTS = {"low": 32, "balanced": 80, "aggressive": 256}
+PRESET_SLOTS = {"low": 32, "balanced": 128, "aggressive": 256}
 BASE_SLOTS = 32  # dht_lookup_slots_capacity with dht.preset_slots off
 # dht_sample_frontier is Sampler::frontier_len(): the frontier plus, with
 # dht.sample_backoff_escalate on, the held queue (X-escalate-full-table), each at most

@@ -74,6 +74,11 @@ phases:
     (plug-ins and companions on workers, the Nostr and Lemmy plug-ins) moves to 1.1 by your D1 (§2.93); its parsers
     are merged and ship switched off.
   tag: v0.8 / M8 / 1.0
+- id: ph-v11
+  name: The new design (1.1)
+  badge: Later
+  plain: 'Every screen in the look of your design kit, starting in Riverstone. It is the main part of 1.1 and starts when the 1.0 release line is cut (§2.142).'
+  tag: v1.1
 - id: ph-polish
   name: Backlog, fixes and polish
   badge: Ongoing
@@ -132,11 +137,11 @@ workstreams:
   ws-cr-live:
     phase: ph-crawler
     name: Measure live on the experiment host
-    plain: 'The bitmagnet comparator passed. Round 1 ended without a verdict (§2.112). Next is a 24-hour run of the faster settings on testerbox through the VPN (G-cr-qual, §2.123). The older paired on/off runs and Checkpoint 1 move to 1.1 (§2.86).'
+    plain: 'The bitmagnet comparator passed. Round 1 ended without a verdict (§2.112). The faster settings then ran for 24 hours on testerbox and reached 82 a minute; the next run, with a faster Balanced, takes 36 hours (G-cr-qual, §2.123). The older paired on/off runs and Checkpoint 1 move to 1.1 (§2.86).'
   ws-cr-tune:
     phase: ph-crawler
     name: Tune, combine, accept
-    plain: 'The settings that pass the 24-hour run on testerbox become the defaults, unchanged otherwise, before the 1.0 release is cut (§2.123). Profile-driven tuning (CR-5) moves to 1.1.'
+    plain: 'The settings that pass the run on testerbox become the defaults, unchanged otherwise, before the 1.0 release is cut (§2.123). Profile-driven tuning (CR-5) moves to 1.1.'
   ws-src-core:
     phase: ph-sources
     name: Foundations
@@ -249,6 +254,10 @@ workstreams:
     phase: ph-v10
     name: Release candidate and gates
     plain: You cut release/v1.0 and tag the release candidate, every 1.0 gate runs on it, then you tag v1.0.0.
+  ws-ui-new:
+    phase: ph-v11
+    name: The new design
+    plain: 'Your design kit: a menu at the left, five skins, more palettes, and pages of their own for Home, Activity, Sources and Rules. It starts in Riverstone. Built right after 1.0 (§2.142); a first look is done.'
   ws-small:
     phase: ph-polish
     name: Planned follow-ups
@@ -262,6 +271,9 @@ workstreams:
     name: Fix and polish rounds (merged)
     plain: Review follow-ups and polish the runner launched outside the main graph.
 placement:
+- ws: ws-ui-new
+  match:
+  - UI-*
 - ws: ws-gates-found
   match:
   - G-v05
@@ -497,6 +509,8 @@ placement:
   - X-flake-notify-dispatch
   - X-healthz-store-writes
   - X-healthz-sources
+  - X-source-says-listener
+  - X-macos-local-login-tests
   - X-plugin-panic-status
   - X-flake-insights-vpn-pill
   - X-stop-clean-on-save-fail
@@ -860,6 +874,7 @@ placement:
   - X-recovery-sheet-2
   - X-cr-qual-sheet
   - X-cr-qual-watch-start
+  - X-cr-balanced-rate
   - G-cr-qual
   - CR-COMB
   - G-v06-crawler
@@ -1409,6 +1424,7 @@ placement:
   - X-sec-S6-11
   - X-sec-PURGE-H1-H5
   - X-sec-PURGE-H4
+  - X-sec-PURGE-H9
   - X-sec-S6-01
   - X-sec-S6-07
   - X-sec-S6-05
@@ -2317,6 +2333,26 @@ roadmap:
     - G-v08
     - X-consent-gate-lift-external
     - X-plugins-connect
+  - id: uinew
+    label: The new design (1.1)
+    plain: 'Your design kit in Lodestar (§2.142): first the plan and the skins, then the frame and the shared parts, then page by page, and an independent design review at the end. About 25 pull requests.'
+    col: 9
+    row: 6
+    members:
+    - UI-0
+    - UI-1
+    - UI-2
+    - UI-3
+    - UI-4
+    - UI-5
+    - UI-6
+    - UI-7
+    - UI-8
+    - UI-9
+    - UI-10
+    - UI-11
+    - UI-12
+    - UI-13
   - id: tracku
     label: 'Track U: UI review fixes'
     plain: 'The 2026-11-13 UI review: the wizard labels and Sign out first (your call), the guards and the Sources restructure, then the drawer beside the results from 1366 px, the /insights scroll check, the offline retry and keeping a Settings draft across sign-in. Then every other finding, grouped by cause: the §10 text for the moderate user, one page frame, control sizes, labels, the search toolbar and row, zero-result rescue, detail, safety switches, Settings search, the Insights story and charts, the setup-token check, first run, alerts, help, and the review''s scripts kept as checks. By your D1 (§2.93) Track U is fill work: what isn''t merged when release/v1.0 is cut moves to 1.1.'
@@ -2795,14 +2831,16 @@ soak:
   start: '2026-11-06T13:12:25Z'
   end: '2026-11-06T13:12:25Z'
 notes:
-  updated: '2026-12-27T08:30Z'
+  updated: '2026-12-27T23:45Z'
   now:
   - label: Where 1.0 stands (2026-12-27)
-    text: 'The faster crawler settings are being measured for 24 hours on testerbox. If they pass, they become the defaults (CR-COMB). The last fixes and the last parts of the guide are being built beside it. Then you cut the release candidate, and its tests run on testerbox, about 2 to 2½ days in all.'
+    text: 'The faster crawler settings ran for 24 hours on testerbox and found 82 torrents a minute; the goal is 100. The setting itself held them back, so Balanced now asks up to 250 questions a second instead of 200. The next run takes 36 hours, because 12 hours were too few to judge the memory. If it passes, these settings become the defaults (CR-COMB). The last fixes are being built beside it. Then you cut the release candidate, and its tests run on testerbox, about 2 to 2½ days in all.'
+  - label: The new design comes right after 1.0 (§2.142)
+    text: 'You gave the runner a design kit on 2026-12-27. 1.0 keeps today''s look, and 1.1 brings the new one: a menu at the left, five skins, and your 24 color families beside the kit''s palettes. It opens in Riverstone. A first look is done, and you have its pictures. The plan is about 25 pull requests, UI-0 to UI-13.'
   - label: Releases 0.6.0 and 0.6.1 are published (§2.131)
     text: '0.6.0 came out on 2026-12-24 and 0.6.1, a second security release, on 2026-12-25. 0.6.1 was the first that published itself on your last approval. Its run took 8 h 14 min, and about 7 h 50 min of that was waiting for clicks. For 1.0, the last two approvals fit in one sitting of about 25 minutes.'
-  - label: Your answers of 2026-12-25 to 2026-12-27 (§2.133 to §2.140)
-    text: 'Crawl tests on testerbox need no asking, and the remaining 1.0 tests run there instead of on lodestar-host, which you can leave alone until after 1.0. The About page links to Ko-fi in a new tab. Prowlarr, when Lodestar runs it, always asks for a login. You accepted eight recommendations for 1.0 (§2.139) and the sentence about private results (§2.140). The runner looks for the cause of every failed check, and uses fewer build sessions when there is less to do.'
+  - label: Your answers of 2026-12-25 to 2026-12-27 (§2.133 to §2.141)
+    text: 'Crawl tests on testerbox need no asking, and the remaining 1.0 tests run there instead of on lodestar-host, which you can leave alone until after 1.0. The About page links to Ko-fi in a new tab. Prowlarr, when Lodestar runs it, always asks for a login. You accepted eight recommendations for 1.0 (§2.139) and the sentence about private results (§2.140). When a torrent is purged, Lodestar also forgets that its two hashes belong together (§2.141). The runner looks for the cause of every failed check, and uses fewer build sessions when there is less to do.'
   - label: The audit and your four answers (2026-12-22, §2.123)
     text: 'A second full audit of the project ran. The runner checked it and accepted most of it. You said "Go with all four" to its four questions. (1) 1.0 ships the faster crawler settings, once they pass a 24-hour run on testerbox through the VPN. (2) The 50M import doesn''t hold up 1.0. (3) Prowlarr and Jackett are in 1.0; asked separately, you saved the torrent cache and the other add-ons for 1.1. (4) The bitmagnet comparison''s three crawl-speed measures are published but don''t hold up 1.0. The audit also asked for the security release for v0.5.1 users, which is out now (0.6.0). The full report is in docs/reviews/2026-12-22-comprehensive-audit.'
   - label: All slots are back with the runner (2026-12-22, §2.121)

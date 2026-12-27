@@ -646,7 +646,7 @@ pub struct CacheStats {
     /// the writer under the current ones (and, should they change again
     /// meanwhile, dropped unwritten).
     pub stale: AtomicU64,
-    /// Lost to a store error.
+    /// Lost to a store error, or to a panic while it was judged.
     pub errors: AtomicU64,
 }
 
@@ -698,22 +698,38 @@ pub(crate) async fn judge_task(
         let parses = parses.clone();
         let now = crate::unix_now();
         let Ok((p, judged, f)) = tokio::task::spawn_blocking(move || {
-            let j = judge_sealed(
-                &engine,
-                &mut preparer,
-                &parses,
-                sealer.as_deref(),
-                f.key,
-                &f.info_raw,
-                now,
-            );
-            (preparer, j, f)
+            let j = crate::caught::unwound(|| {
+                judge_sealed(
+                    &engine,
+                    &mut preparer,
+                    &parses,
+                    sealer.as_deref(),
+                    f.key,
+                    &f.info_raw,
+                    now,
+                )
+            });
+            if j.is_err() {
+                preparer = preparer.renewed();
+                lodestar_log::log_event!(
+                    crate::log_events::PREPARE_CRASHED,
+                    key = lodestar_log::Torrent(&f.key.0)
+                );
+            }
+            (preparer, j.ok(), f)
         })
         .await
         else {
+            // The blocking pool is shutting down.
             return;
         };
         preparer = p;
+        // A file whose judging panicked (a bug) is refused, and the next
+        // one is judged.
+        let Some(judged) = judged else {
+            stats.torrent_cache.errors.fetch_add(1, Ordering::Relaxed);
+            continue;
+        };
         if let Judged::Refused(_) = judged {
             stats.torrent_cache.refused.fetch_add(1, Ordering::Relaxed);
             continue;
@@ -738,6 +754,46 @@ pub(crate) async fn judge_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file whose judging panics is refused and counted; the next one is
+    /// judged and handed on.
+    #[tokio::test]
+    async fn the_task_goes_on_past_a_file_it_cannot_judge() {
+        let (raw, info, _) = crate::readings::legacy_torrent();
+        // A key no other test judges: the panic comes before it's checked.
+        let bad = InfoHash([0xc7; 20]);
+        PANICS_ON.lock().unwrap().push(bad);
+        let store =
+            lodestar_store::Store::open_in_memory(lodestar_store::StoreConfig::default()).unwrap();
+        let stats = std::sync::Arc::new(crate::WriterStats::default());
+        let (feed, rx) = feed();
+        let (out, mut judged) = tokio::sync::mpsc::channel(4);
+        let task = tokio::spawn(judge_task(
+            rx,
+            out,
+            store.preparer(),
+            Parses::main(16 << 20),
+            std::sync::Arc::new(crate::default_filter()),
+            None,
+            SourceId::new(0).unwrap(),
+            stats.clone(),
+        ));
+        for key in [bad, info.primary_hash()] {
+            let f = Fetched {
+                key,
+                info_raw: raw.clone(),
+                claims: Default::default(),
+                provenance: Default::default(),
+            };
+            feed.tx.send(f).await.unwrap();
+        }
+        let next = judged.recv().await.expect("the second one");
+        assert_eq!(next.key, info.primary_hash());
+        assert_eq!(stats.torrent_cache.errors.load(Ordering::Relaxed), 1);
+        drop(feed);
+        task.await.unwrap();
+        PANICS_ON.lock().unwrap().retain(|k| *k != bad);
+    }
 
     /// A file a rule holds, as judged under rules at `version`.
     fn held(version: u64) -> Judged {

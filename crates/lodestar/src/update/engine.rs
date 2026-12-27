@@ -1936,7 +1936,20 @@ fn load_trust(
             mark
         })
         .collect();
-    let loaded = trust_file::load(bin.dir(), embedded, &marks);
+    let mut loaded = trust_file::load(bin.dir(), embedded, &marks);
+    // Then by the key statements in the installed versions' manifests, each
+    // signed by the recovery key. Nothing else in such a folder counts, so a
+    // planted one can't block updates. One folder at a time, so its list is
+    // dropped before the next is read. What can't be read is logged by
+    // `installed_overlays`.
+    for v in bin.overlays_skipping(|_| ()).unwrap_or_default() {
+        // Its marks gave these already.
+        if verified.iter().any(|o| o.version == v) {
+            continue;
+        }
+        let carried = super::overlay::carried(bin, &v);
+        loaded = loaded.raised_by(embedded, &carried, now.max(0) as u64);
+    }
     (verified, loaded)
 }
 
@@ -3133,6 +3146,35 @@ mod tests {
             assert!(loaded.state().revokes(&e.trust.release.public()));
             // Else the statement's own time.
             assert_eq!(loaded.state().marks(Channel::Stable).hwm_ts, mark as u64);
+        }
+    }
+
+    /// A planted overlay folder gives no key and no mark, and blocks no
+    /// update: nothing in it is signed by the recovery key.
+    #[tokio::test]
+    async fn a_planted_folder_changes_nothing() {
+        use super::super::overlay::MANIFEST;
+        use lodestar_update::testing::{TestKey, statement};
+        let (planter, next) = (TestKey::new(5), TestKey::new(6).public());
+        let forged = |seq| statement(&planter, seq, lodestar_update::Role::Release, &next, 1);
+        for (what, bytes) in [
+            ("its own statements", None),
+            ("not a manifest", Some(&b"{ planted"[..])),
+        ] {
+            let e = env(Mode::Notify);
+            let bin = Bin::open(&e.data).unwrap();
+            stored_mark(&bin, NOW as u64 - 7_200);
+            install_overlay_at(&e, "0.5.3", &planter, &[forged(1), forged(2)], NOW - 1_000);
+            if let Some(b) = bytes {
+                let dir = bin.overlay(&Version::new(0, 5, 3));
+                std::fs::write(dir.join(MANIFEST), b).unwrap();
+            }
+            e.serve(NOW - 100, "0.6.0", None);
+            assert_eq!(e.engine.run_check().await, Ok(()), "{what}");
+            assert_eq!(e.engine.status().capability.reason, None, "{what}");
+            let saved = trust_file::load(&e.bin(), &e.trust.embedded(vec![]), &[]);
+            assert!(!saved.damaged(), "{what}");
+            assert_eq!(saved.state().seq, 0, "{what}");
         }
     }
 

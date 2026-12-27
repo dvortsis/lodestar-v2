@@ -3823,10 +3823,11 @@ fn the_floor_and_ceiling_are_whole_slots() {
         };
         (wanted_floor(&cfg), wanted_ceiling(&cfg))
     };
-    // Of what the finder runs at once: its 32 slots as shipped, 80 at
+    // Of what the finder runs at once: its 32 slots as shipped, 128 at
     // Balanced with `dht.preset_slots`.
     assert_eq!(share(256, 32), (4, 8));
     assert_eq!(share(256, 80), (10, 20));
+    assert_eq!(share(256, 128), (16, 32));
     // Or of the pool's own limit, when that's the smaller.
     assert_eq!(share(256, 1_000), (32, 64));
     assert_eq!(share(16, 32), (2, 4));

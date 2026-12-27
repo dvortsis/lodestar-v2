@@ -188,7 +188,7 @@ A network protocol without a connection setup, used for peer discovery. Firewall
 
 ## Update rollback
 
-Putting the previous version back after an update fails its probation, on its own. It also restores your library from a snapshot taken before the update, if there was one, which drops torrents found since.
+Putting the previous version back after an update fails its probation, on its own. It also restores your library from a snapshot taken before the update, if there was one, which drops torrents found since. Newer than v0.6.1, your settings and other choices stay as they are now.
 
 ## VPN
 

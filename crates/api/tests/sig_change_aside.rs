@@ -245,7 +245,7 @@ fn a_confirmation_puts_its_signatures_matches_aside() {
                     expires_at: NOW + 86_400,
                     adult_hold: false,
                 }],
-                hold_sigs: &[(held, sig)],
+                hold_sigs: &[(held, sig.into())],
                 ..WriteBatch::default()
             })
             .unwrap();
