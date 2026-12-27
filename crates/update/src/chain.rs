@@ -215,6 +215,22 @@ impl Chain {
         Ok(added)
     }
 
+    /// [`extend`](Self::extend) as far as the statements go: they're taken
+    /// in order up to the first that the recovery key didn't sign, that
+    /// doesn't follow this chain or that's dated more than a day after `now`,
+    /// and nothing after it. None of it is an error. Returns how many were
+    /// new.
+    pub fn extend_signed(&mut self, statements: &[SignedStatement], now: u64) -> usize {
+        let mut added = 0;
+        for n in 1..=statements.len().min(MAX_STATEMENTS) {
+            match self.extend(&statements[..n], Some(now)) {
+                Ok(new) => added += new,
+                Err(_) => break,
+            }
+        }
+        added
+    }
+
     /// Whether a key, or its key number, has ever been in the chain.
     fn used(&self, key: &PublicKey) -> bool {
         std::iter::once(Some(self.recovery))

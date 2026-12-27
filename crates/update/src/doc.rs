@@ -341,6 +341,27 @@ pub(crate) fn statements_ahead(bytes: &[u8]) -> Result<Vec<SignedStatement>, Err
     Ok(ahead.statements)
 }
 
+/// The key statements in a manifest's body, up to the first this build
+/// can't read. Unchecked:
+/// [`Chain::extend_signed`](crate::chain::Chain::extend_signed) takes only
+/// what the recovery key signed.
+pub fn carried_statements(manifest: &[u8]) -> Vec<SignedStatement> {
+    #[derive(Deserialize)]
+    struct Carried {
+        #[serde(default)]
+        statements: Vec<serde_json::Value>,
+    }
+    if manifest.len() > MAX_MANIFEST {
+        return Vec::new();
+    }
+    let Ok(carried) = strict::<Carried>(manifest) else {
+        return Vec::new();
+    };
+    let read = |v| serde_json::from_value::<SignedStatement>(v).ok();
+    let statements = carried.statements.into_iter().take(MAX_STATEMENTS);
+    statements.map_while(read).collect()
+}
+
 impl ManifestBody {
     /// Parses a verified manifest body and checks every cap.
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
