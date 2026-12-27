@@ -328,7 +328,7 @@ You can give `--interface wg0` in the command instead. But then forgetting it on
 
 Open **Settings → Workers** on the main Lodestar. Each row shows whether a worker is healthy. Workers with problems come first.
 
-<img src="images/workers/workers-list.png" alt="The Workers screen with three rows: cabin is Offline, garage is Online with Clock off, and office is Online. Each row shows where it crawls from, its spool and its leases.">
+<img src="images/workers/workers-list.png" alt="The Workers screen with three rows: cabin is Offline, garage is Online with Clock off, and office is Online. Each row shows where it crawls from, what it processes per minute, its spool and its leases.">
 
 *Figure 9.2: Settings → Workers with three example workers.*
 
@@ -347,9 +347,9 @@ Open **Settings → Workers** on the main Lodestar. Each row shows whether a wor
 
 **Select a worker's name** to open its details. They cover where it crawls from, its work per minute, CPU and memory use, spool, clock and leases. A [lease](glossary.md#lease) is the main Lodestar's grant of one torrent key to one worker. No two workers fetch the same one.
 
-<img src="images/workers/workers-drawer.png" alt="The details of the worker garage: status Online and Clock off, a warning about its clock, its numbers, its action buttons and its budget.">
+<img src="images/workers/workers-drawer.png" alt="The details of the worker garage: status Online and Clock off, a warning about its clock, its numbers, its action buttons, its budget and the Danger zone with Revoke and Purge.">
 
-*Figure 9.3: A worker's details, with its actions and its own budget.*
+*Figure 9.3: A worker's details, with its actions, its own budget and the Danger zone.*
 
 **The actions.** Pause stops new work and keeps what the worker holds. [Drain](glossary.md#drain) hands its work back and stops the worker. Resume ends either. A worker that is already draining still stops, so start it again. Quarantine holds a worker you don't trust, and releasing it asks for your password.
 

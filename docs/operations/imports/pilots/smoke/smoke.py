@@ -205,6 +205,12 @@ class Lodestar:
             r = self.req("/api/v1/setup", {"token": m.group(1), "password": PASSWORD,
                                            "notice_version": version})
             self.keep(r)
+            # The first crawl waits for this answer; up to 0.6.1 there's no such call.
+            try:
+                self.req("/api/v1/crawler/start", {"vpn": False}).read()
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
             return
         r = self.req("/api/v1/login", {"password": PASSWORD})
         self.keep(r)

@@ -246,7 +246,7 @@ It doesn't need root: like the server, it switches to `PUID`/`PGID` first
 (without touching `/data`). It requests `/healthz` on `127.0.0.1` at the port of `LODESTAR_HTTP_BIND`, and
 exits 0 on a `200`. Check it with
 `docker inspect --format '{{.State.Health.Status}}' lodestar`.
-The container turns unhealthy while a source that should run is stopped, or
+The container turns unhealthy while the crawler should run and doesn't, or
 while saving to the database keeps failing, most often on a full disk
 (`docs/operations.md` §8).
 

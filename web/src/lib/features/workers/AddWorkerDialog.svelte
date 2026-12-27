@@ -217,12 +217,15 @@
 					dense
 				/>
 				<p class="text-small text-muted-text" data-testid="add-kind-help">{kindHelp}</p>
+				<!-- As tall as the whole command, up to half the window; then it scrolls. A browser without
+				     `field-sizing` keeps the field's own four lines. A style, not a utility class: those
+				     load with the first page. -->
 				<Textarea
 					readonly
 					mono
-					rows={4}
 					spellcheck="false"
-					class="text-caption"
+					class="max-h-(--notice-max-height) text-caption"
+					style="field-sizing:content"
 					aria-label={kinds.find((k) => k.value === kind)?.label}
 					value={created.commands[kind]}
 					data-copy="command"

@@ -37,6 +37,6 @@
 	</Banner>
 {:else if login || user}
 	<p class="text-small text-muted-text" data-login={user ?? 'yours'}>
-		{login?.ask === 'not_local' ? m.settings_companions_ask_open() : who}
+		{who}
 	</p>
 {/if}

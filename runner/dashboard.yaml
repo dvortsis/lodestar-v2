@@ -496,6 +496,7 @@ placement:
   - X-va-results-list-b
   - X-flake-notify-dispatch
   - X-healthz-store-writes
+  - X-healthz-sources
   - X-plugin-panic-status
   - X-flake-insights-vpn-pill
   - X-stop-clean-on-save-fail
@@ -717,6 +718,9 @@ placement:
   - X-idle-not-stalled
   - X-dr-small-a
   - X-dr-small-b
+  - X-guide-shots-refresh
+  - X-row-actions-room
+  - X-setup-vpn-first
   - X-requeue-size-v10
   - X-release-publish-needs
   - X-release-publish-job
@@ -1046,6 +1050,7 @@ placement:
   - X-cmp-first-start
   - X-cmp-first-start-b
   - X-cmp-temp-folder
+  - X-prowlarr-login-always
   - X-cmp-service-folder
   - X-cmp-update-folder
   - X-cmp-privilege-refusal-ci
@@ -1122,6 +1127,7 @@ placement:
   - M8-PERF-*
   - M8-THEME
   - M8-CI
+  - X-gates-keep-cause
   - M8-NET-E2E
   - M8-WIN-1
 - ws: ws-m8-chaos
@@ -1141,6 +1147,7 @@ placement:
   - X-va-dialogs
   - X-toast-over-dialog
   - X-va-insights-phone
+  - X-va-insights-phone-b
   - X-va-theme-gates
   - X-va-switch-on
   - X-va-wizard-stepper

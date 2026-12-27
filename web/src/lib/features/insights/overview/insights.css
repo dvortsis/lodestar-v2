@@ -187,14 +187,6 @@
 	color: var(--color-muted-text);
 	font-variant-numeric: tabular-nums;
 }
-.ins-status {
-	display: flex;
-	align-items: center;
-	gap: calc(var(--spacing) * 2);
-	font-size: var(--text-title);
-	line-height: var(--text-title--line-height);
-	font-weight: var(--font-weight-semibold);
-}
 .ins-icon {
 	flex-shrink: 0;
 	width: calc(var(--spacing) * 5);

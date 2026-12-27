@@ -33,6 +33,9 @@
 //!   signed-in browser whose stored version is missing or older than
 //!   [`crate::legal::NOTICE_VERSION`] gets `409 notice_required` from every
 //!   session route until it accepts ([`Auth::accept_notice`]).
+//! - **The question before the first crawl** ([`FirstCrawl`]): a new
+//!   password on a data folder that never crawled leaves it open, and
+//!   nothing crawls until it's answered ([`Auth::answer_first_crawl`]).
 
 mod download;
 mod guard;
@@ -67,6 +70,7 @@ use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
+use crate::dto::events::CrawlWait;
 use crate::error::{ApiError, ApiResult, internal};
 use limit::Buckets;
 use proxy::Proxy;
@@ -218,6 +222,27 @@ struct AuthFile {
     /// The sessions that signed out. Absent while there are none.
     #[serde(default, skip_serializing_if = "SignedOut::is_empty")]
     signed_out: SignedOut,
+    /// The question before the first crawl. Absent on an instance that was
+    /// set up before it existed, or that had crawled before its password
+    /// was set again: those crawl without being asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_crawl: Option<FirstCrawl>,
+}
+
+/// The question before the first crawl, "Do you use a VPN?" (owner,
+/// 2026-12-26), as `auth.json` keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FirstCrawl {
+    /// Asked and not answered yet: nothing crawls.
+    Waiting,
+    /// "No, start now".
+    Direct,
+    /// "Yes".
+    Vpn,
+    /// An answer a newer version knows: answered.
+    #[serde(other)]
+    Answered,
 }
 
 /// What `auth.json` holds, in memory. Every change builds the next value,
@@ -252,6 +277,7 @@ struct State {
     /// The key a sign-out replaced because the list was full. Not saved: it
     /// only tells [`Auth::sign_out`] whose cookie it's asked about.
     replaced: Option<[u8; 32]>,
+    first_crawl: Option<FirstCrawl>,
 }
 
 impl State {
@@ -291,8 +317,13 @@ pub struct Auth {
     /// The notice version this build shows: [`crate::legal::NOTICE_VERSION`],
     /// or a test's ([`Auth::with_notice_version`]).
     notice_current: u32,
-    /// `true` once a password is set: [`Auth::watch_set_up`].
-    set_up: tokio::sync::watch::Sender<bool>,
+    /// Held while the first crawl's question is being answered.
+    pub(crate) answering: tokio::sync::Mutex<()>,
+    /// This data folder has crawled ([`Auth::crawled_before`]): setting a
+    /// password again asks nothing.
+    crawled_before: bool,
+    /// [`Auth::watch_may_crawl`].
+    may_crawl: tokio::sync::watch::Sender<bool>,
     /// When [`Auth::old_page`] last wrote its line (Unix seconds).
     old_page_logged: AtomicU64,
     /// The [`HASH_SLOTS`]: one `Auth` per process, so process-wide.
@@ -318,6 +349,7 @@ impl Auth {
                     proxy: ProxyConfig::default(),
                     notice_version: None,
                     signed_out: SignedOut::default(),
+                    first_crawl: None,
                 };
                 write_private(path, &f, &disk)?;
                 f
@@ -345,7 +377,9 @@ impl Auth {
         if proxy.trusts_gateway() {
             lodestar_log::log_event!(log_events::AUTH_PROXY_TRUSTS_GATEWAY);
         }
-        let set_up = tokio::sync::watch::Sender::new(file.password.is_some());
+        let may_crawl = tokio::sync::watch::Sender::new(
+            file.password.is_some() && file.first_crawl != Some(FirstCrawl::Waiting),
+        );
         Ok(Auth {
             path: path.to_path_buf(),
             state: RwLock::new(State {
@@ -354,6 +388,7 @@ impl Auth {
                 proxy,
                 notice: file.notice_version,
                 signed_out: file.signed_out,
+                first_crawl: file.first_crawl,
                 replaced: None,
             }),
             save_lock: Mutex::new(()),
@@ -368,7 +403,9 @@ impl Auth {
             secure_cookies,
             port: 0,
             notice_current: crate::legal::NOTICE_VERSION,
-            set_up,
+            answering: tokio::sync::Mutex::new(()),
+            crawled_before: false,
+            may_crawl,
             old_page_logged: AtomicU64::new(0),
             gate: Arc::new(Gate::new()),
         })
@@ -378,6 +415,14 @@ impl Auth {
     /// value is for that port, so a changed one asks for the password again.
     pub fn on_port(mut self, port: u16) -> Auth {
         self.port = port;
+        self
+    }
+
+    /// Says that this data folder has crawled before, so a password set
+    /// again (`auth.json` removed) doesn't ask the first crawl's question
+    /// or stop the crawl.
+    pub fn crawled_before(mut self, crawled: bool) -> Auth {
+        self.crawled_before = crawled;
         self
     }
 
@@ -543,21 +588,75 @@ impl Auth {
         self.state.read().expect("auth lock").password.is_none()
     }
 
-    /// Reads `true` once the instance is set up (a password is saved),
-    /// and turns `true` when `POST /setup` succeeds: the crawler's setup
-    /// hold follows it (LEGAL-2). Nothing turns it back.
-    pub fn watch_set_up(&self) -> tokio::sync::watch::Receiver<bool> {
-        self.set_up.subscribe()
+    /// Reads `true` once the crawler may start: a password is saved, and
+    /// the first crawl's question is answered or was never asked. The
+    /// crawler's setup hold follows it (LEGAL-2). Nothing turns it back.
+    pub fn watch_may_crawl(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.may_crawl.subscribe()
+    }
+
+    /// Whether the first crawl's question is asked and not answered.
+    pub fn crawl_question_open(&self) -> bool {
+        self.state.read().expect("auth lock").first_crawl == Some(FirstCrawl::Waiting)
+    }
+
+    /// Whether the answer is saved but this process still holds the crawl:
+    /// it starts at the next start ([`Auth::answer_first_crawl`]).
+    pub fn crawl_waits_for_restart(&self) -> bool {
+        !*self.may_crawl.borrow() && !self.needs_setup() && !self.crawl_question_open()
+    }
+
+    /// What a first crawl that hasn't started waits for, as the event
+    /// stream says it.
+    pub fn crawl_wait(&self) -> Option<CrawlWait> {
+        if self.crawl_question_open() {
+            Some(CrawlWait::Answer)
+        } else if self.crawl_waits_for_restart() {
+            Some(CrawlWait::Restart)
+        } else {
+            None
+        }
+    }
+
+    /// Saves the answer to the first crawl's question, then lets the
+    /// crawler start: now, or with `now` false at the next start, for an
+    /// interface that only a start applies. Returns whether it changed
+    /// anything: an answer that isn't asked for doesn't.
+    pub fn answer_first_crawl(&self, vpn: bool, now: bool) -> Result<bool, AuthError> {
+        let writer = self.writer();
+        let state = self.snapshot();
+        if state.password.is_none() {
+            return Err(AuthError::NotSetUp);
+        }
+        if state.first_crawl != Some(FirstCrawl::Waiting) {
+            return Ok(false);
+        }
+        let next = State {
+            first_crawl: Some(if vpn {
+                FirstCrawl::Vpn
+            } else {
+                FirstCrawl::Direct
+            }),
+            ..state
+        };
+        self.commit(&writer, next)?;
+        // Saved first: a crash can't start a crawl nobody agreed to.
+        if now {
+            self.may_crawl.send_replace(true);
+        }
+        Ok(true)
     }
 
     /// Claims the instance, accepting the current Legal Notice; returns a
-    /// session cookie header value. For tools and tests: `POST /setup`
-    /// calls [`Auth::setup_with_notice`] with the version the browser
-    /// showed.
+    /// session cookie header value, and lets the crawler start. For tools
+    /// and tests: `POST /setup` calls [`Auth::setup_with_notice`] with the
+    /// version the browser showed, and the crawl waits for its question.
     pub fn setup(&self, ip: IpAddr, token: &str, password: &str) -> Result<String, AuthError> {
         let slot = self.hash_slot_now()?;
-        self.setup_with_notice(&slot, ip, token, password, Some(self.notice_current))
-            .map(|s| s.cookie)
+        let signed_in =
+            self.setup_with_notice(&slot, ip, token, password, Some(self.notice_current))?;
+        self.answer_first_crawl(false, true)?;
+        Ok(signed_in.cookie)
     }
 
     /// Claims the instance with the Legal Notice version the admin
@@ -599,6 +698,9 @@ impl Auth {
                 key: random::<32>(),
                 signed_out: SignedOut::default(),
                 notice: Some(self.notice_current),
+                // In the same save as the password, so nothing crawls
+                // between the two.
+                first_crawl: (!self.crawled_before).then_some(FirstCrawl::Waiting),
                 ..state
             };
             let key = next.key;
@@ -614,8 +716,11 @@ impl Auth {
             *pending = None;
             drop(pending);
             drop(writer);
-            // Saved and published: the crawler may start (LEGAL-2).
-            self.set_up.send_replace(true);
+            // Saved and published. The crawler waits for its question; it
+            // may start only where nothing is asked.
+            if self.crawled_before {
+                self.may_crawl.send_replace(true);
+            }
             Ok(self.sign_in(&key, None))
         })();
         log_events::checked(ip, log_events::Check::Setup, &result);
@@ -1011,6 +1116,7 @@ impl Auth {
             proxy: state.proxy.config.clone(),
             notice_version: state.notice,
             signed_out: state.signed_out.clone(),
+            first_crawl: state.first_crawl,
         };
         write_private(&self.path, &file, &self.disk)
             .map_err(|e| AuthError::Storage(format!("saving auth: {e}")))?;
@@ -1512,12 +1618,12 @@ mod tests {
     }
 
     #[test]
-    fn set_up_turns_true_only_when_setup_saves_the_password() {
+    fn the_crawl_waits_for_the_password_then_for_the_answer() {
         // LEGAL-2's hold follows this signal.
         let (dir, auth) = fresh();
         let path = dir.path().join("auth.json");
-        let set_up = auth.watch_set_up();
-        assert!(!*set_up.borrow(), "no password: not set up");
+        let may_crawl = auth.watch_may_crawl();
+        assert!(!*may_crawl.borrow(), "no password: not set up");
         let token = auth.setup_token().unwrap();
         let v = crate::legal::NOTICE_VERSION;
         for refused in [
@@ -1538,21 +1644,94 @@ mod tests {
             auth.setup_with_notice(&auth.hash_slot_now().unwrap(), IP, &token, "short", Some(v)),
         ] {
             assert!(refused.is_err());
-            assert!(!*set_up.borrow(), "a refused setup releases nothing");
+            assert!(!*may_crawl.borrow(), "a refused setup releases nothing");
         }
-        assert!(!set_up.has_changed().unwrap());
-        auth.setup(IP, &token, "correct horse battery").unwrap();
-        assert!(*set_up.borrow());
-        assert!(set_up.has_changed().unwrap(), "watchers are woken");
+        assert!(!may_crawl.has_changed().unwrap());
+        auth.setup_with_notice(
+            &auth.hash_slot_now().unwrap(),
+            IP,
+            &token,
+            "correct horse battery",
+            Some(v),
+        )
+        .unwrap();
+        // Set up, and the question is open: across a restart too.
+        assert!(!*may_crawl.borrow() && auth.crawl_question_open());
+        assert!(!may_crawl.has_changed().unwrap());
+        let auth = Auth::load(&path, false).unwrap();
+        let may_crawl = auth.watch_may_crawl();
+        assert!(!*may_crawl.borrow() && auth.crawl_question_open());
+        assert!(!auth.crawl_waits_for_restart());
+        assert_eq!(auth.crawl_wait(), Some(CrawlWait::Answer));
 
-        // A restart reads it from the file, with or without the
-        // notice version an install from before LEGAL-1 lacks.
-        assert!(*Auth::load(&path, false).unwrap().watch_set_up().borrow());
-        let mut file: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        file.as_object_mut().unwrap().remove("notice_version");
-        std::fs::write(&path, file.to_string()).unwrap();
-        assert!(*Auth::load(&path, false).unwrap().watch_set_up().borrow());
+        assert!(auth.answer_first_crawl(false, true).unwrap());
+        assert!(*may_crawl.borrow() && !auth.crawl_question_open());
+        assert_eq!(auth.crawl_wait(), None);
+        assert!(may_crawl.has_changed().unwrap(), "watchers are woken");
+        // Asked once: another answer changes nothing.
+        assert!(!auth.answer_first_crawl(true, true).unwrap());
+        assert_eq!(on_disk(&path)["first_crawl"], "direct");
+        assert!(*Auth::load(&path, false).unwrap().watch_may_crawl().borrow());
+
+        // An install from before the question (0.6.1), and an answer only a
+        // newer version knows: neither is asked, both crawl.
+        for value in [None, Some("later")] {
+            let mut file = on_disk(&path);
+            match value {
+                None => {
+                    file.as_object_mut().unwrap().remove("first_crawl");
+                }
+                Some(v) => file["first_crawl"] = v.into(),
+            }
+            std::fs::write(&path, file.to_string()).unwrap();
+            let auth = Auth::load(&path, false).unwrap();
+            assert!(!auth.crawl_question_open(), "{value:?}");
+            assert!(*auth.watch_may_crawl().borrow(), "{value:?}");
+        }
+    }
+
+    fn on_disk(path: &Path) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// An answer that needs a start holds this process, and the next one
+    /// crawls.
+    #[test]
+    fn an_answer_for_the_next_start_holds_this_one() {
+        let (dir, auth) = fresh();
+        let path = dir.path().join("auth.json");
+        assert_eq!(
+            auth.answer_first_crawl(true, true),
+            Err(AuthError::NotSetUp)
+        );
+        let token = auth.setup_token().unwrap();
+        let slot = auth.hash_slot_now().unwrap();
+        let v = Some(crate::legal::NOTICE_VERSION);
+        auth.setup_with_notice(&slot, IP, &token, "correct horse battery", v)
+            .unwrap();
+        assert!(auth.answer_first_crawl(true, false).unwrap());
+        assert!(!*auth.watch_may_crawl().borrow());
+        assert!(!auth.crawl_question_open() && auth.crawl_waits_for_restart());
+        assert_eq!(auth.crawl_wait(), Some(CrawlWait::Restart));
+        assert_eq!(on_disk(&path)["first_crawl"], "vpn");
+        let auth = Auth::load(&path, false).unwrap();
+        assert!(*auth.watch_may_crawl().borrow() && !auth.crawl_waits_for_restart());
+    }
+
+    /// The password reset (`auth.json` removed) on an install that has
+    /// crawled: the crawl waits for the new password, not for an answer.
+    #[test]
+    fn a_password_set_again_on_a_crawled_folder_asks_nothing() {
+        let (_dir, auth) = fresh();
+        let auth = auth.crawled_before(true);
+        let may_crawl = auth.watch_may_crawl();
+        assert!(!*may_crawl.borrow());
+        let token = auth.setup_token().unwrap();
+        let slot = auth.hash_slot_now().unwrap();
+        let v = Some(crate::legal::NOTICE_VERSION);
+        auth.setup_with_notice(&slot, IP, &token, "correct horse battery", v)
+            .unwrap();
+        assert!(*may_crawl.borrow() && !auth.crawl_question_open());
     }
 
     /// An instance set up before the notice existed (rc.1 to rc.3: no
@@ -1585,13 +1764,13 @@ mod tests {
 
     /// A v0.5.1 install accepted notice 3 (R-rc5-notice), a v0.5.2 one
     /// notice 4 and a later development build notice 5 (owner §2.55), each
-    /// stored as `notice_version`. This build's notice is 6 (owner §2.87):
-    /// it shows once at sign-in, accepting it records 6 in the same field,
-    /// and it stays accepted across a restart.
+    /// stored as `notice_version`; v0.6.0 and v0.6.1 stored 6. This build's
+    /// notice is 7: it shows once at sign-in, accepting it records 7 in the
+    /// same field, and it stays accepted across a restart.
     #[test]
-    fn an_earlier_install_sees_version_6_once() {
-        assert_eq!(crate::legal::NOTICE_VERSION, 6);
-        for earlier in [3, 4, 5] {
+    fn an_earlier_install_sees_version_7_once() {
+        assert_eq!(crate::legal::NOTICE_VERSION, 7);
+        for earlier in [3, 4, 5, 6] {
             let (dir, auth) = fresh();
             let path = dir.path().join("auth.json");
             let token = auth.setup_token().unwrap();
@@ -1602,13 +1781,13 @@ mod tests {
             std::fs::write(&path, file.to_string()).unwrap();
 
             let auth = Auth::load(&path, false).unwrap();
-            assert!(auth.notice_pending(), "version {earlier} accepted, 6 shown");
+            assert!(auth.notice_pending(), "version {earlier} accepted, 7 shown");
             assert_eq!(auth.accept_notice(earlier), Err(AuthError::NoticeRequired));
-            auth.accept_notice(6).unwrap();
+            auth.accept_notice(7).unwrap();
             assert!(!auth.notice_pending());
             let file: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            assert_eq!(file["notice_version"], 6, "the same field, raised");
+            assert_eq!(file["notice_version"], 7, "the same field, raised");
             let auth = Auth::load(&path, false).unwrap();
             assert!(!auth.notice_pending(), "shown once, not again");
         }

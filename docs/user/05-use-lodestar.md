@@ -1,6 +1,8 @@
 # Chapter 5: Use Lodestar
 
-Once you create the admin password, Lodestar opens to **Search** while the [DHT](glossary.md#dht) crawler collects [metadata](glossary.md#metadata) in the background.
+After setup, Lodestar opens to **Search**. The [DHT](glossary.md#dht) crawler collects [metadata](glossary.md#metadata) in the background.
+
+Newer than v0.6.1, crawling starts only once you answer **Do you use a VPN?** Until then, the status pill says **Waiting for you**. Select it to answer.
 
 > [!NOTE]
 > **What you will learn**
@@ -63,7 +65,7 @@ Where a result shows its seeders, **—** means that Lodestar hasn't asked yet. 
 
 `verified:imported` finds torrents that came from another [indexer](glossary.md#indexer)'s database, such as a Magnetico or [bitmagnet](glossary.md#bitmagnet) import. Lodestar shows them by default, but hasn't checked their file lists against the torrent's hash, so `verified:yes` leaves them out.
 
-Lodestar checks them over time. One you open is checked next, then those it also sees on the network. The rest follow slowly: beside a busy crawl, about three weeks for each million torrents at **Balanced**, and sometimes much longer.
+Lodestar checks them over time, by looking them up on the public BitTorrent network. A torrent marked private is never looked up; for one whose source doesn't say, Lodestar can't know. One you open is checked next, then those it also sees on the network. The rest follow slowly: beside a busy crawl, about three weeks for each million torrents at **Balanced**, and sometimes much longer.
 
 ### Use the keyboard
 <!-- index: keyboard shortcuts; command palette -->
@@ -136,7 +138,7 @@ To stop all of this, go to **Settings → Trackers**, turn off **Ask trackers fo
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/detail-dark.png">
-  <img src="images/detail-light.png" alt="Lodestar torrent detail drawer open beside the search results list"></picture>
+  <img src="images/detail-light.png" alt="Search with the details of the first result, Lantern Keeper S01, open beside the list: its size, files and seeders, then what it contains"></picture>
 *Figure 5.2: The torrent detail drawer showing summary fields, magnet actions and the contents tree.*
 
 - **Copy magnet** copies the magnet link, to paste into a download client.
@@ -154,7 +156,9 @@ To stop all of this, go to **Settings → Trackers**, turn off **Ask trackers fo
   <img src="images/discover-light.png" alt="Lodestar Discover screen showing category tabs and newest indexed torrents"></picture>
 *Figure 5.3: The Discover screen: the newest torrents, with a tab for each type.*
 
-**Insights** starts with one sentence that says whether Lodestar is working well. Below it are the five stages every torrent goes through (**Discover**, **Fetch**, **Understand**, **Index** and **Serve**), the key numbers, charts, and anything that needs attention. In the first hour it shows mostly how the search for torrents is going.
+**Insights** starts with one sentence that says whether Lodestar is working well. Below it is one tile for each stage a torrent goes through: **Discover**, **Fetch**, **Understand**, **Index** and **Serve**. Each shows that stage's key numbers. Charts follow, and anything that needs attention. Select a tile to go to the part of the page that explains it.
+
+In the first hour it shows mostly how the search for torrents is going.
 
 To give your network a rest, select **Pause crawler** on this screen; search keeps working. While paused, Lodestar also asks no trackers **(newer than v0.6.1)**. It still answers other computers on the [DHT](glossary.md#dht), and the torrent cache, if you turned it on, still asks its websites. Workers on other computers go on: each has its own **Pause** in **Settings → Workers**.
 
@@ -162,8 +166,8 @@ To give your network a rest, select **Pause crawler** on this screen; search kee
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/insights-dark.png">
-  <img src="images/insights-light.png" alt="Lodestar Insights overview showing pipeline stage cards and status counters"></picture>
-*Figure 5.4: The Insights overview with the five stages and the key numbers.*
+  <img src="images/insights-light.png" alt="Lodestar Insights overview: the crawler's state beside Pause crawler, and a row of five tiles, from Discover to Serve, each with its numbers"></picture>
+*Figure 5.4: The Insights overview, with one tile for each of the five stages.*
 
 **Status pill.** The pill at the top of the screen shows how the crawler is doing. Select it to open **Insights**. On a narrow screen, the pill shows only its icon.
 

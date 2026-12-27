@@ -157,6 +157,7 @@ impl OpsApi for FakeOps {
         &self,
         _: u8,
         _: Vec<(String, Option<lodestar_api::ops::Secret>)>,
+        _: Option<Vec<String>>,
     ) -> BoxFuture<'_, Result<Source, OpsError>> {
         Box::pin(async { Err(OpsError::UnknownSource) })
     }

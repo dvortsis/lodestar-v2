@@ -8,7 +8,7 @@ import { tick } from 'svelte';
 const nav = vi.hoisted(() => ({
 	toSetup: vi.fn(),
 	toLogin: vi.fn(),
-	toNext: vi.fn(),
+	afterSignIn: vi.fn(),
 	toWelcome: vi.fn(),
 	toLoginFrom: vi.fn()
 }));
@@ -79,7 +79,7 @@ describe('LoginForm', () => {
 		expect(password().type).toBe('password');
 		await fireEvent.input(password(), { target: { value: 'correct horse' } });
 		await fireEvent.click(submit());
-		await waitFor(() => expect(nav.toNext).toHaveBeenCalledWith('/search?q=a'));
+		await waitFor(() => expect(nav.afterSignIn).toHaveBeenCalledWith('/search?q=a'));
 		expect(calls()[0]![0]).toBe('/api/v1/login');
 		expect(sentBody()).toEqual({ password: 'correct horse' });
 	});
@@ -89,7 +89,7 @@ describe('LoginForm', () => {
 		render(LoginForm, { next: '/settings/crawler' });
 		await fireEvent.input(password(), { target: { value: 'correct horse' } });
 		await fireEvent.click(submit());
-		await waitFor(() => expect(nav.toNext).toHaveBeenCalledWith('/settings/crawler'), {
+		await waitFor(() => expect(nav.afterSignIn).toHaveBeenCalledWith('/settings/crawler'), {
 			timeout: 10_000
 		});
 		expect(sessionStorage.getItem(SIGN_IN_KEY)).toBeNull();
@@ -129,7 +129,7 @@ describe('LoginForm', () => {
 		await fireEvent.submit(submit().closest('form')!);
 		expect(fetchMock).toHaveBeenCalledTimes(1);
 		release(new Response('{"ok":true}', { status: 200 }));
-		await waitFor(() => expect(nav.toNext).toHaveBeenCalledOnce());
+		await waitFor(() => expect(nav.afterSignIn).toHaveBeenCalledOnce());
 	});
 
 	it('counts down a 429 from Retry-After, then unlocks', async () => {
@@ -547,7 +547,7 @@ describe('LoginForm and the Legal Notice', () => {
 		});
 		await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
 		await waitFor(() => expect(onnotice).toHaveBeenCalledOnce());
-		expect(nav.toNext).not.toHaveBeenCalled();
+		expect(nav.afterSignIn).not.toHaveBeenCalled();
 	});
 
 	it('says that a sign-out was not saved, until the next sign-in', async () => {
@@ -601,7 +601,7 @@ describe('NoticeGate', () => {
 		expect(await screen.findByRole('region', { name: SUMMARY })).toBeTruthy();
 		await fireEvent.click(box());
 		await fireEvent.click(cont());
-		await waitFor(() => expect(nav.toNext).toHaveBeenCalledWith('/search?q=a'));
+		await waitFor(() => expect(nav.afterSignIn).toHaveBeenCalledWith('/search?q=a'));
 		expect(calls()[0]![0]).toBe('/api/v1/legal/accept');
 		expect(sentBody()).toEqual({ version: 2 });
 	});
@@ -616,7 +616,7 @@ describe('NoticeGate', () => {
 		await fireEvent.click(cont());
 		await waitFor(() => expect(onsignedout).toHaveBeenCalledOnce());
 		expect(currentSession()).toBe('signed_out');
-		expect(nav.toNext).not.toHaveBeenCalled();
+		expect(nav.afterSignIn).not.toHaveBeenCalled();
 		expect(nav.toSetup).not.toHaveBeenCalled();
 	});
 
@@ -708,7 +708,7 @@ describe('NoticeGate', () => {
 		expect(box().checked).toBe(false);
 		await fireEvent.click(box());
 		await fireEvent.click(cont());
-		await waitFor(() => expect(nav.toNext).toHaveBeenCalledOnce());
+		await waitFor(() => expect(nav.afterSignIn).toHaveBeenCalledOnce());
 		expect(sentBody(1)).toEqual({ version: 3 });
 	});
 });

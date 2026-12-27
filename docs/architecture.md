@@ -545,20 +545,28 @@ All four share **one state, the AST**, so whatever was used, the active-filter s
   - a "Last updated" time;
   - crawler **Pause/Resume** and the **intensity** control (Low / Balanced / Aggressive, with its effect explained). These affect the whole process, so they sit in the global bar.
 
-#### 10.9.1 Orientation: the stage strip
-A horizontal strip across the top shows the five stages, each with one live headline number:
+#### 10.9.1 Orientation and status: one row of five tiles
+One row across the top shows the five stages in the order a torrent takes, each with its headline number and the figures that go with it (owner, 2026-12-26; it was two rows, a stage strip and a KPI row):
 
-**Discover** (unique hashes harvested) → **Fetch** (metadata retrieved) → **Understand** (stored and classified) → **Index** (searchable) → **Serve** (searches answered)
+| Tile | Headline number | With it |
+|---|---|---|
+| **Discover** | Unique hashes harvested | **End-to-end yield:** the share that became searchable (completed cohorts only) |
+| **Fetch** | Metadata retrieved | **Time to searchable from first discovery,** p50 and p95. It includes finding peers and fetching, so it's hours, unlike the §3 metadata → searchable target, which the Index page shows as commit lag |
+| **Understand** | Stored and classified | none |
+| **Index** | **Searchable torrents** now | Its change when "Compare" is on, and **new searchable in range** |
+| **Serve** | Searches answered | none |
 
-- This is a process explainer in the `infographic-design` sense: it explains a workflow next to its metrics, and it isn't used for quantitative comparison.
-- It doubles as section navigation: activating a stage scrolls to its section (anchor links, keyboard accessible).
-- **Text equivalent:** an ordered list with the same numbers.
-- **Narrow screens:** it becomes a 2-row grid; the stage order is preserved.
+- The tiles are figures, not charts: a process explainer in the `infographic-design` sense, not a quantitative comparison. Each names its time base.
+- It doubles as section navigation: activating a tile scrolls to the section that explains it (anchor links, keyboard accessible). Discover and Fetch go to the funnel, Understand to the segments, Index to the trend, Serve to Serve.
+- **A tile and its section show the same number from the same response** where they count the same thing. Fetch and Understand count by event time and the funnel by cohort (§10.9.3), so their equals are on the stage pages.
+- **Health** (Running / Paused / Degraded + reason, as icon + text) stands beside Pause in the context bar.
+- **Text equivalent:** the row is an ordered list of links, with the exact counts for screen readers.
+- **Narrow screens:** three tiles to a row, and two under 480 px; the stage order is preserved.
 
 #### 10.9.2 Overview story (visual inventory)
 | Level | Question | Visual (`analytics-chart-selection`) | Role |
 |---|---|---|---|
-| 1 Status | Where are we now? | KPI row, max 5: **Searchable torrents** (Δ vs previous period); **New searchable in range**; **End-to-end yield** (harvested → searchable, completed cohorts only); **Time to searchable from first discovery** (p50 / p95; includes finding peers and fetching, so it's hours, unlike the §3 metadata → searchable target, which the Index page shows as commit lag); **Health** (Running / Paused / Degraded + reason, as icon + text) | Primary |
+| 1 Status | Where are we now? | The row of five tiles (§10.9.1), with **Health** beside Pause | Primary |
 | 2 Movement | How is it changing? | Line: newly searchable torrents per hour/day (by event time), with **event annotations**: restart, upgrade, intensity or config change, import, reindex, network change. A **separate, aligned** line shows unique hashes harvested; no dual axis. Shaded comparison band when "Compare" is on. | Primary |
 | 3 Drivers | Where are torrents lost? | **Stage funnel by discovery cohort:** Harvested → Peer found → Metadata fetched → Stored → Searchable, showing counts and stage-to-stage conversion %. Next to each stage, a 100% stacked bar of **loss reasons**: no peers found, timed out, refused, encryption failed, oversize, invalid, blocked, evicted (queue full), gave up (retry horizon passed). | Primary |
 | 4 Segments | What is arriving, from where? | Sorted horizontal bars: searchable by category group and by content type; yield by harvest strategy (BEP 51 / passive / active lookup); yield by IP family (v4 / v6); ambiguous names resolved by method (files / folder / structure / plugin) | Supporting |
@@ -582,9 +590,9 @@ A horizontal strip across the top shows the five stages, each with one live head
 | Source | Trigger | Action | Targets / scope | Clear |
 |---|---|---|---|---|
 | Context bar time range | select | global filter | every visual on Insights and its detail pages | reset to default (7 d) |
-| Compare toggle | toggle | parameter | adds comparison bands and Δs to Status, trend, Serve | toggle off |
+| Compare toggle | toggle | parameter | adds comparison bands and Δs to the status row, trend, Serve | toggle off |
 | Trend chart | brush | sets the global time range | page | Reset chip |
-| Stage strip | click/Enter | navigate (scroll to section) | — | — |
+| Status tile | click/Enter | navigate (scroll to section) | — | — |
 | Funnel stage / loss reason | click | drill-through to that stage's detail page, pre-filtered to the reason | new page; breadcrumb back | Back |
 | Category / content-type bar | click | drill-through to Search (`discovered:<range> type:<x>`) | Search | Back |
 | Harvest-strategy bar | click | drill-through to the Discover detail page | page | Back |
@@ -638,10 +646,10 @@ Each detail page follows the same pattern: three to four KPIs, one primary trend
   - **Stale** (> 2 min since the last rollup flush): a banner with the reason.
   - **Error:** a panel-level error that keeps the rest of the page usable.
 - **Layout** (`layout-grids`, modular 12-column):
-  - KPIs span 12; the trend 8 + exceptions 4; the funnel 12; segments 6 + 6; Serve 12.
-  - **Narrow screens:** stage strip, KPIs (2×2 + 1), then **exceptions**, funnel (vertical), trend, segments, Serve. Narrative order is preserved, and exceptions move up because they're actionable.
+  - The status row spans 12; the trend 8 + exceptions 4; the funnel 12; segments 6 + 6; Serve 12.
+  - **Narrow screens:** the status row, then **exceptions**, funnel (vertical), trend, segments, Serve. Narrative order is preserved, and exceptions move up because they're actionable.
 - **Live updates:** SSE `insights` deltas every 30 s (suspended while the tab is hidden). Updates never re-animate the page (`motion-ui`); numbers change in place.
-- **Print layout:** the overview prints as a one-page report (context bar, KPIs, trend, funnel, exceptions), with the URL and generation time in the footer.
+- **Print layout:** the overview prints as a one-page report (range and Health, the status row, trend, funnel, exceptions), with the URL and generation time in the footer.
 
 #### 10.9.7 Digest
 - An optional **weekly or daily digest** (email / ntfy / Discord / RSS), generated from the rollups at a quiet hour (default 03:00 local).
@@ -2048,7 +2056,7 @@ docs/               architecture.md (this plan), query-language.md, operations.m
   - Defaults follow §11: web on `0.0.0.0:8090`, DHT and peers on 6881, data in `lodestar.db` and `dht-state.bin`.
   - Unless `fetch.max_sockets` is set, the intensity preset also sets the fetch pool's socket cap: Low 100, Balanced 400, Aggressive 1000.
   - Blocklists are files of hex hashes.
-- **HTTP (axum, read-only):** `/` is the status page, plus `/api/status`, `/metrics` (Prometheus text, every stage) and `/healthz` (200 while every source plugin runs).
+- **HTTP (axum, read-only):** `/` is the status page, plus `/api/status`, `/metrics` (Prometheus text, every stage) and `/healthz` (200 while the crawler runs, unless it's turned off, and the store takes writes).
   - The status page is one embedded HTML file using the §10.18 Riverstone role tokens, light and dark, with no external requests. It's served with a CSP and renders peer-supplied names with `textContent` only. The Svelte UI (M5) replaces it.
   - **There's no authentication yet.** Nothing on these endpoints changes state, but torrent names are visible to anyone who can reach the port. The §12 setup token and auth arrive with the real API, before anything writable is exposed.
 - **The status page reads funnel and recent torrents through a read-only SQLite connection** (`Store::open_reader`) beside the writer. The torrent total is the count at start plus what the writer has stored, so polling never scans the table.
@@ -2897,7 +2905,7 @@ docs/               architecture.md (this plan), query-language.md, operations.m
 - **Events.** `events.kind` gains `PAUSE` (3), `RESUME` (4) and `INTENSITY` (5, detail = the new intensity), written through the control connection, for Insights' gap annotations. `GET /crawler`'s `since` is the last pause event when paused across a restart, else the start or the last resume.
 - **`/stats`** (`docs/metrics.md` §7.6) reads the counters `/metrics` and the status page read; rates come from one sampler (every 10 s, rates over 5 min, null for the first minute and while paused: a gap, not a zero; after a resume the window starts at the resume, so the paused stretch doesn't drag the rates down). `index_lag_s` is 0 when the index watermark reaches the store's highest torrent id (`Store::max_id`, one index probe per request); while it's behind, the seconds since the index last committed, so a stalled index shows a growing lag; null when it's behind and hasn't committed since the start. The SSE `crawler` event (B4) carries `paused`. `disk_free_bytes` is always null: std has no free-space call, and `fs4` (already in the tree through tantivy) would be a new direct dependency, which needs the owner's approval. `data_bytes` walks the data directory, at most every 30 s.
 - **Reachability is decided from the DHT's own traffic** (§18.7): a query from an IP the node hasn't sent anything to lately can only arrive through a port open to unsolicited packets. IPs we sent to (queries *and* replies and errors, since each opens or keeps open a NAT mapping) are kept in a two-generation Bloom filter (~1.4 MB) that every packet *renews* (`SeenFilter::remember` in `Actor::send` writes into the current generation), so an IP we keep talking to is never forgotten; one we haven't sent to for a generation (≥ 3 min at Aggressive even if every packet went to a new IP, about the longest a home router keeps a UDP mapping) is. The node also keeps when each of the 64 most recent networks (/24 or /64) last sent such a query. `reachable` is null until 120 s after bootstrap (or a restart of the check), then true once unsolicited queries arrived from **at least 3 distinct networks** in the last 10 min, else false (`few_unsolicited_sources` for 1–2): a single stray query, such as a NATed neighbour whose mapping outlived the filter, isn't enough. A false positive in the filter only hides a query, so the check errs toward "not reachable". `POST /network/check` restarts the window, at most every 30 s (`429 rate_limited`); it keeps the sampled counters the `/stats` rates read. A DHT whose stored state kept it from starting reads `dht_off`. The external address is the BEP 42 vote the node already kept, now with the port, and **one vote per reporting network** (/24 or /48, so a handful of hosts in one range can't set it; X-sec-S1-01-02), IPv4 and IPv6 tallied apart, each counting only reporters of its own family (the IPv4 consensus is reported when both have one): the majority of the last 32 voting networks, reported once ≥ 5 agree and they're more than half. UPnP / NAT-PMP isn't in the binary: `mapping` is `unavailable`.
-- **Sources: stored states are enforced at start.** A source whose stored state isn't `enabled` (disabled, paused, purged) isn't run, and a disabled peer finder isn't asked for peers; `/healthz` only counts enabled ones. A plugin seen for the first time is registered as its manifest's `enabled_by_default` says (only the DHT is on out of the box, §18.1), so a new consent-class plugin never runs before the user enables it. `PATCH /sources/{id}` sets `enabled` (taking effect at the next start, shown as `restart_required`) and `priority` (live: the pool's DRR weight, saved as `sources.priority.<plugin>` in `settings`, over `config.toml`'s). Enabling a `restricted` or `overlay` source needs `"consent"` naming that class, else `409 consent_required`; `none`, `external` and `account` are a toggle (account sources ask for credentials in their own settings). Agents, egress, purge and the schedule editor are the v0.6 sources epic: listed as `not_yet_editable` and refused with `409 not_editable`.
+- **Sources: stored states are enforced at start.** A source whose stored state isn't `enabled` (disabled, paused, purged) isn't run, and a disabled peer finder isn't asked for peers; `/healthz` counts the crawler alone, and only while it should run (`docs/decisions/2026-12-27-X-healthz-sources.md`). A plugin seen for the first time is registered as its manifest's `enabled_by_default` says (only the DHT is on out of the box, §18.1), so a new consent-class plugin never runs before the user enables it. `PATCH /sources/{id}` sets `enabled` (taking effect at the next start, shown as `restart_required`) and `priority` (live: the pool's DRR weight, saved as `sources.priority.<plugin>` in `settings`, over `config.toml`'s). Enabling a `restricted` or `overlay` source needs `"consent"` naming that class, else `409 consent_required`; `none`, `external` and `account` are a toggle (account sources ask for credentials in their own settings). Agents, egress, purge and the schedule editor are the v0.6 sources epic: listed as `not_yet_editable` and refused with `409 not_editable`.
 - **DHT and pipeline hooks:** `NodeHandle::set_paused` and `NodeHandle::snapshot`, `Snapshot::{paused, external}`, `Stats::queries_in_unsolicited`, `dht::node::Config::paused`, `SeenFilter::contains`; `PoolHandle::set_paused` and `PoolConfig::paused`; `DhtSource::set_paused`; `SourceStatus` gains `enabled`, `manifest`, `priority` and `last_error`.
 - **The first-run log** names a reachable address: the bind address when it's specific, else `http://<this host's address>:<port>/`.
 

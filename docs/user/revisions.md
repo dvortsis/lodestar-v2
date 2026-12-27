@@ -2,6 +2,11 @@
 
 | Version | Date | Change |
 |---|---|---|
+| 4.19 | 2026-12-26T23:30:00Z | Newer than v0.6.1: a new Lodestar asks **Do you use a VPN?** right after the admin password, and crawls only once you answer. Sections 2.4, 2.5 (new Figures 2.5 and 2.6), 3.3 and 6.1, and the start of chapter 5. |
+| 4.18 | 2026-12-26T23:20:00Z | Section 8.6: how to turn on the Prowlarr source, and that Lodestar fills in the address and API key of the Prowlarr it installed. Section 8.7: how to connect a Prowlarr or Jackett of your own. Section 2.5: the picture of the Legal Notice's summary. |
+| 4.17 | 2026-12-26T23:15:00Z | Section 5.3: newer than v0.6.1, **Insights** starts with one row of five tiles, one for each stage, in place of two rows. Select a tile to go to the part that explains it. |
+| 4.16 | 2026-12-26T22:30:00Z | Section 5.1: how Lodestar checks imported torrents, and what it can't know about private ones. |
+| 4.15 | 2026-12-26T17:00:00Z | Section 8.6: Prowlarr, when Lodestar runs it, always asks for a login. |
 | 4.14 | 2026-12-26T10:45:00Z | Section 5.3: what **Pause crawler** stops and what goes on. Newer than v0.6.1, trackers aren't asked while the crawler is paused. The torrent cache, when it's on, still asks its websites, and workers have their own **Pause**. |
 | 4.13 | 2026-12-26T10:20:00Z | Section 8.3: the steps for a Lodestar that doesn't run in a container, such as the Linux service. Sections 8.5 and 8.8: which downloads folders the Linux service refuses, and what to do; the service file it needs. Section 3.5: updating the Linux service replaces its service file. |
 | 4.12 | 2026-12-26T08:25:00Z | Section 4.8: when the update helper never answers a **Roll back**, it writes no warning; newer than v0.6.1, the open page and a notification say so after 30 minutes. They also say when an installed update waits for a restart of Windows, and **Install now** is hidden until then. |

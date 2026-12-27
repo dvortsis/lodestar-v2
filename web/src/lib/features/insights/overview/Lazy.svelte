@@ -1,6 +1,6 @@
 <script lang="ts" generics="P extends Record<string, unknown>">
 	// Loads a below-the-fold level when it is near the viewport or, failing that, when the browser is
-	// idle, so the first view (bar, strip, KPIs, exceptions) ships without it (§10.1 budget). The
+	// idle, so the first view (bar, status row, exceptions) ships without it (§10.1 budget). The
 	// placeholder has the level's final height, so nothing shifts when it arrives.
 	import type { Component } from 'svelte';
 	import Button from '$lib/ui/controls/Button.svelte';

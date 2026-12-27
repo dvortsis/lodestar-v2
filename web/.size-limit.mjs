@@ -438,7 +438,7 @@ const settingsUpdatesModules = [/features\/settings\/updates\/(icon|about)\.ts$/
 const settingsCompanionsModules = [/features\/settings\/companions\/icon\.ts$/];
 // Companions' dialogs and panels load on the first press that needs them; gated on their own below.
 const settingsCompanionsParts = [
-	/features\/settings\/companions\/(Added|InstallDialog|RemoveDialog|Credentials|Logs|Templates|Route|Held|Login|LoginAsk|Failure)\.svelte$/
+	/features\/settings\/companions\/(Added|InstallDialog|RemoveDialog|Credentials|Logs|Templates|Route|Held|Login|OwnLogin|Failure)\.svelte$/
 ];
 // The route editor (X-cmp-egress-ui) is one of those parts with its own entry (runner, §2.26): its
 // refusal and restart sentences would crowd the other parts' budget.
@@ -446,8 +446,8 @@ const settingsCompanionsRoute = [/features\/settings\/companions\/Route\.svelte$
 // So are the row's web login and why a start failed (X-sec-S6-05): loaded after the first view, only
 // for a row that has one.
 const settingsCompanionsLogin = [/features\/settings\/companions\/(Login|Failure)\.svelte$/];
-// And whom that login is asked of (X-sec-S6-05-b), which opens from its row.
-const settingsCompanionsAsk = [/features\/settings\/companions\/LoginAsk\.svelte$/];
+// And Lodestar's own login in place of yours (X-sec-S6-05-b), which opens from its row.
+const settingsCompanionsAsk = [/features\/settings\/companions\/OwnLogin\.svelte$/];
 // How far a start got, in words (X-cmp-first-start): it loads once a start has failed, for the row, the
 // install dialog, Sources' setup and the wizard, so each of those stops at it. Its own entry below.
 const companionsStart = [/features\/settings\/companions\/start\.ts$/];
@@ -1445,7 +1445,20 @@ const wizardSteps = [/features\/wizard\/(\w+Step|LiveCounts)\.svelte$/];
 // The blocklist step (S-blocklists) lives in its feature and has its own entry below, so the
 // wizard steps' limit is not raised for it.
 const blocklistStep = [/features\/blocklists\/WizardStep\.svelte$/];
-const wizardFirst = own('/welcome', { onDemand: [...wizardSteps, ...blocklistStep] });
+// The question before the first crawl (X-setup-vpn-first), and why a VPN that's gone holds it: loaded
+// only when the server says so. Own entry below.
+const vpnQuestion = [/features\/wizard\/VpnQuestion\.svelte$/, /features\/wizard\/hold\.ts$/];
+const wizardFirst = own('/welcome', {
+	onDemand: [...wizardSteps, ...blocklistStep, ...vpnQuestion]
+});
+const vpnQuestionLazy = requireMeasuredJs(
+	'First-crawl question (on demand)',
+	Object.keys(manifest)
+		.filter((key) => vpnQuestion.some((re) => re.test(key)))
+		.flatMap((key) =>
+			ownChunk(key, [/restart\/RestartingPage\.svelte$/, ...settingsMessages], false, wizardFirst)
+		)
+);
 // A step is measured from its own module, beyond the first view, and stops at the engine's lazy
 // parts (controls, previews, the edit chunk, the section maps), which "Settings controls (on
 // demand)", "Settings edit chunk (on demand)" and "Settings messages (on demand)" gate already.
@@ -1717,7 +1730,8 @@ export default [
 		// X-va-large-text (2026-12-26): 37,367 → 37,379 B, measured 37,367 B: a list starts over by itself once.
 		// X-dr-small-a (runner grant, 2026-12-26: measured + 12 B): 37,379 → 37,423 B, measured 37,411 B: the shared row's icon buttons and the room kept for them, and the cards.
 		// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 37,423 → 37,447 B, measured 37,435 B: contractions and grouped small numbers.
-		'37540 B'
+		// X-setup-vpn-first (runner grant, 2026-12-27: measured + 100 B): 37,540 → 37,801 B, measured 37,701 B: an empty page says that crawling waits for the answer.
+		'37801 B'
 	),
 	// Logs (S-logs-1): the live log's own JS + CSS, with the virtual list, the stream client and
 	// both languages' messages. Limit = measured + 10% (measured 35.97 KB).
@@ -1879,7 +1893,8 @@ export default [
 	// X-cmp-service-folder (runner grant, 2026-12-26): 37,985 → 38,139 B, measured 38,127 B: the service notice ahead of
 	// the downloads folder, its line when it can't load, and a refusal's longer sentence.
 	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '38230 B'),
-	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6240 B'),
+	// X-prowlarr-login-always (2026-12-26): 6,240 → 5,700 B, measured 5,597 B.
+	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '5700 B'),
 	// The row's web login and why a start failed (X-sec-S6-05): measured 3.19 kB,
 	// 3.25 kB with what it says when it isn't asked for, and 3.37 kB with the reason for one that
 	// couldn't be saved (X-sec-S6-05-b); 3.52 kB with one for settings that weren't confirmed and a
@@ -1890,12 +1905,9 @@ export default [
 	// X-cmp-temp-folder (runner §2.26: measured + 12 B): 4,005 → 4,026 B, measured 4,014 B: whom to sign in to
 	// qBittorrent as.
 	entry('Settings companions login and failure (on demand)', settingsCompanionsLoginLazy, '4120 B'),
-	// Whom a companion's web login is asked of (X-sec-S6-05-b): measured 7.39 kB; 7.69 kB with the
-	// restart it can need and a fuller warning, and with what to do when it can't be saved (X-cmp-pins);
-	// 7,715 B with `main`'s newer Vite.
-	// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 7,715 → 7,752 B, measured 7,740 B (+38 B): what to do when a part can't load.
-	// X-cmp-service-folder (runner grant, 2026-12-25): 7,752 → 7,767 B, measured 7,755 B: Restart after a save.
-	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '7860 B'),
+	// Lodestar's own web login in place of yours (X-sec-S6-05-b): 7,860 → 2,200 B, measured 2,090 B, without the
+	// choice of whom to ask (X-prowlarr-login-always, 2026-12-26).
+	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '2200 B'),
 	// How far a start got (X-cmp-first-start): the four sentences in en and zh,
 	// measured 760 B. X-cmp-first-start-b (runner §2.26, 2026-12-26): 772 → 1,142 B, measured 1,130 B:
 	// two more, for where programs can't run.
@@ -2166,7 +2178,8 @@ export default [
 	// first view above (the dialogs are unchanged). Limit = measured + ~1.2%.
 	// X-crfix-sources-b (runner §2.26): 41.8 → 43.18 KB, measured 42.75 kB: the same messages, in the shared chunk.
 	// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 43,180 → 43,229 B, measured 43,217 B: as Sources config dialog.
-	entry('Sources dialogs (on demand)', sourcesDialogsLazy, '43320 B'),
+	// X-consent-gate-lift-account (runner grant, 2026-12-27: measured + 100 B): 43,320 → 43,726 B, measured 43,626 B: the way from the Account dialog to a missing address, and refusals that don't say nothing was changed after a save.
+	entry('Sources dialogs (on demand)', sourcesDialogsLazy, '43726 B'),
 	// X-sec-SD-12 (runner §2.26): 6 → 6.2 KB, measured 6.17 kB: what a changed address does to the
 	// saved credentials and the source, before and after the save.
 	// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 6,200 → 6,573 B, measured 6,561 B: 38 texts that were in English on the Chinese page.
@@ -2222,7 +2235,8 @@ export default [
 			'Restart banner (on demand)',
 			ownChunk(RESTART_BANNER, restartParts, false, settingsSectionView)
 		),
-		'5380 B'
+		// X-setup-vpn-first (runner grant, 2026-12-27: measured + 100 B): 5,380 → 5,559 B, measured 5,459 B: chunks moved, the banner is unchanged.
+		'5559 B'
 	),
 	entry(
 		'Restart flow (on demand)',
@@ -2388,7 +2402,8 @@ export default [
 	// "New here? Help explains each screen." link (en, zh).
 	// RX-2 (runner §2.26): 2,849 → 2,906 B measured (+57 B): the results store this chunk carries keeps a
 	// search's `stopped` seconds and marks its count "≈". Limit at measured + 32 B.
-	entry('Search home (lazy)', homeLazy, '3020 B'),
+	// X-setup-vpn-first (runner grant, 2026-12-27: measured + 100 B): 3,020 → 3,297 B, measured 3,197 B: it says that crawling waits for the answer.
+	entry('Search home (lazy)', homeLazy, '3297 B'),
 	// X-va-results-list (runner grant, 2026-12-23): 3,400 → 3,830 B, measured 3,830 B (3,215 B on main): `pinBars`, which
 	// measures what is pinned, loads with the keys, after the rows.
 	entry('Search results key commands (on demand)', resultsKeysLazy, '3930 B'),
@@ -2690,7 +2705,10 @@ export default [
 		// X-va-large-text (runner grant, 2026-12-26): 51,844 → 51,895 B, measured 51,883 B (+52 B): the key figures go to one column when one wouldn’t fit in half the width.
 		// X-dr-small-a (runner grant, 2026-12-26: measured + 12 B): 51,895 → 51,948 B, measured 51,936 B: the bars in forced colours.
 		// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 51,948 → 51,994 B, measured 51,982 B: left-aligned links, contractions and grouped small numbers.
-		'52080 B'
+		// X-va-insights-phone-b (runner grant, 2026-12-26: measured + 100 B): 52,080 → 52,238 B, measured 52,138 B: one row of five tiles
+		// in place of two rows, and Health beside Pause.
+		// X-setup-vpn-first (runner grant, 2026-12-27: measured + 100 B): 52,238 → 52,739 B, measured 52,639 B: it says that crawling waits, not "Paused".
+		'52739 B'
 	),
 	entry(
 		'Insights stage charts (uPlot, on demand)',
@@ -2710,7 +2728,8 @@ export default [
 	// X-flake-welcome-cls (runner grant, 2026-12-06): 12.18 KB → 12,246 B, measured 12,246 B (+66 B): the
 	// wizard waits for the font (2 s cap) before it mounts.
 	// X-welcome-network-step: 12,246 -> 12,316 B (+70 B): the shell's slot for what a step puts below its buttons.
-	routeEntry('Welcome route (own JS + CSS)', wizardFirst, '12672 B'),
+	// X-setup-vpn-first (runner grant, 2026-12-27: measured + 100 B): 12,672 → 13,355 B, measured 13,255 B: the question before the first crawl, and what the wizard says while it waits.
+	routeEntry('Welcome route (own JS + CSS)', wizardFirst, '13355 B'),
 	// runner §2.26, UP-1: measured 53603 B, the watch labels.
 	// X-session-draft-keep (runner §2.26): 53.7 → 54.4 KB, measured 54.32: the wizard embeds
 	// SettingsForm, so it carries that code too, until X-settings-leave-guard-split.
@@ -2739,7 +2758,11 @@ export default [
 	// X-cmp-first-start-b (runner grant, 2026-12-26: measured + 12 B): 64,703 → 64,726 B, measured 64,714 B: the
 	// two codes for programs that can't run.
 	// X-cmp-service-folder (runner grant, 2026-12-26): 64,726 → 64,901 B, measured 64,889 B: the notice, and its line when it can't load.
-	entry('Wizard steps (on demand)', wizardLazy, '65000 B'),
+	// X-setup-vpn-first (runner grant, 2026-12-27: measured + 100 B): 65,000 → 65,251 B, measured 65,151 B: the Network step says that its check waits.
+	entry('Wizard steps (on demand)', wizardLazy, '65251 B'),
+	// X-setup-vpn-first: the question, the restart its answer can need, and why the VPN holds the crawl.
+	// Limit: measured 10,799 B + 100 B, of which 5,218 B are the question's own chunk; the rest is shared.
+	entry('First-crawl question (on demand)', vpnQuestionLazy, '10899 B'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:

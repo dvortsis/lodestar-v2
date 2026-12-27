@@ -89,7 +89,7 @@
 		<Kpi
 			label="DHT size"
 			value={{ value: 2400000, approx: true }}
-			delta={{ value: -0.032, kind: 'percent', text: 'vs previous 7 days' }}
+			delta={{ value: -0.032, kind: 'points', text: 'points vs previous 7 days' }}
 			testid="kpi-dht"
 		/>
 		<Kpi label="Never scraped" value={null} testid="kpi-null" />

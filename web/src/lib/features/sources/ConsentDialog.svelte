@@ -7,8 +7,7 @@
 	// password: secrets are write-only, never prefilled or read back, sent once to
 	// `PATCH /sources/{id}/credentials` with the password and `"enabled": true`, so one password
 	// check covers storing and turning on, and cleared from the component whether that worked or not.
-	// With nothing typed, the enable alone is sent. The server's answer is shown as it is (the gate
-	// stays closed in v0.5.2: no client-side bypass).
+	// With nothing typed, the enable alone is sent. The server's answer is shown as it is.
 	import { tick, untrack } from 'svelte';
 	import { api, ApiError } from '$lib/api/client';
 	import { m } from '$lib/paraglide/messages.js';
@@ -27,6 +26,7 @@
 		onenable: (body: {
 			consent?: ConsentClass;
 			consent_version?: string;
+			endpoints?: string[];
 			password?: string;
 		}) => Promise<void>;
 		/**
@@ -38,12 +38,15 @@
 		onupdated?: (updated: Source) => void;
 		/** The notice changed since the list was read: reload it so the next try sends the new version. */
 		onstale: () => void;
+		/** Opens the source's settings, where its address is, in this dialog's place. */
+		onsettings: () => void;
 	}
 	let {
 		open = $bindable(false),
 		source: s,
 		onenable,
 		onstale,
+		onsettings,
 		onsaved,
 		onupdated
 	}: Props = $props();
@@ -61,6 +64,10 @@
 	let problem = $state('');
 	let busy = $state(false);
 	const isAccount = $derived(cls === 'account');
+	// Its credentials would go nowhere yet, and the server refuses: the address comes first.
+	const noAddress = $derived(
+		isAccount && s.endpoints.length === 0 && s.editable.includes('config')
+	);
 	const spec = $derived(s.credential_spec);
 	// Typed values by credential name. Never logged, stored or shown; emptied after every submit.
 	let creds = $state<Record<string, string>>({});
@@ -89,6 +96,12 @@
 		if (!open) untrack(reset);
 	});
 
+	/** Says the password is missing, and goes to its field. */
+	function askPassword() {
+		passwordError = m.sources_cx_password_needed();
+		document.querySelector<HTMLElement>('[data-testid="consent-password"]')?.focus();
+	}
+
 	const storedHas = (name: string) => s.credentials.includes(name);
 
 	/** Stores what was typed, then asks the server to turn the source on; shows its answer. */
@@ -106,10 +119,7 @@
 			)?.focus();
 			return;
 		}
-		if (password === '') {
-			passwordError = m.sources_cx_password_needed();
-			return;
-		}
+		if (password === '') return askPassword();
 		problem = '';
 		saved = false;
 		busy = true;
@@ -122,24 +132,24 @@
 				try {
 					updated = await api.patch('/sources/{id}/credentials', {
 						path: { id: s.id },
-						body: { credentials: typed, password, enabled: true }
+						body: { credentials: typed, password, enabled: true, endpoints: s.endpoints }
 					});
 				} finally {
 					creds = {};
 				}
 				onupdated?.(updated);
 			} else {
-				await onenable({ password });
+				await onenable({ password, endpoints: s.endpoints });
 			}
 			open = false;
 		} catch (err) {
 			// The server stored the values, then refused to turn the source on.
 			saved = storing && err instanceof ApiError && err.reason === 'credentials_saved';
-			// After a save the refusal is about turning on; "Nothing was changed" would contradict it.
 			// Without an answer (the network), whether the values were stored isn't known.
 			const unknown = storing && !(err instanceof ApiError && err.status !== 0);
-			const r = enableRefusal(err);
-			problem = saved || unknown ? r.text.replace(/ Nothing was changed\.$/, '') : r.text;
+			// After a save the refusal is about turning on: it mustn't say that nothing was changed.
+			const r = enableRefusal(err, !(saved || unknown));
+			problem = r.text;
 			if (r.password) password = '';
 			if (r.stale) {
 				stale = true;
@@ -191,12 +201,9 @@
 
 	async function submit(e: Event) {
 		e.preventDefault();
-		if (busy) return;
+		if (busy || stale || noAddress) return;
 		if (isAccount) return submitAccount();
-		if (asksPassword && password === '') {
-			passwordError = m.sources_cx_password_needed();
-			return;
-		}
+		if (asksPassword && password === '') return askPassword();
 		passwordError = '';
 		problem = '';
 		busy = true;
@@ -260,6 +267,18 @@
 			{/if}
 			{#if blocks.closing}<p data-testid="consent-p">{@render rich(blocks.closing)}</p>{/if}
 		</div>
+		{#if noAddress}
+			<div data-testid="consent-no-address">
+				<Banner kind="warning">
+					{m.sources_cx_no_address({ name: s.name })}
+					{#snippet action()}
+						<Button dense onclick={onsettings} data-testid="consent-set-address">
+							{m.sources_cx_set_address()}
+						</Button>
+					{/snippet}
+				</Banner>
+			</div>
+		{/if}
 		{#if isAccount}
 			<div class="flex flex-col gap-3" data-testid="credential-fields">
 				{#each spec as f (f.name)}
@@ -362,7 +381,7 @@
 			type="submit"
 			form={formId}
 			loading={busy}
-			disabled={stale}
+			disabled={stale || noAddress}
 			data-testid="consent-confirm"
 		>
 			{blocks.confirm}

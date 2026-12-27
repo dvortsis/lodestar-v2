@@ -573,7 +573,7 @@ describe('a start that failed', () => {
 		companions[1] = failed({ code: 'login_not_saved', file: null, setting: null });
 		await open();
 		await until(() => expect(text()).toContain("couldn't save its login setting"));
-		expect(text()).toContain("isn't full. Then set its login setting again, and choose Restart.");
+		expect(text()).toContain("isn't full, then choose Restart.");
 	});
 	it('says to choose another downloads folder when it is a home folder', async () => {
 		companions[1] = failed({ code: 'downloads_home', file: null, setting: null });
@@ -685,89 +685,35 @@ describe('the web login', () => {
 		expect(await store.reveal('prowlarr', 'webui_password', 'x')).toBe('made-up');
 		await until(() => expect(store.items[1]?.login?.changed).toBeNull());
 	});
-	const ask = async (login: unknown) => {
-		companions[1] = prowlarr(login);
+	const own = async () => {
+		companions[1] = prowlarr({ user: null, changed: null });
 		answers['GET /companions/prowlarr'] = () => reply(200, companions[1]);
 		await open();
 		const its = within(document.querySelector<HTMLElement>('[data-companion="prowlarr"]')!);
 		await fireEvent.click(its.getByRole('button', { name: 'Login setting' }));
-		await until(() => expect(document.querySelector('[data-login-ask]')).toBeTruthy());
-		return within(document.querySelector<HTMLElement>('[data-login-ask]')!);
+		await until(() => expect(document.querySelector('[data-own-login]')).toBeTruthy());
+		return within(document.querySelector<HTMLElement>('[data-own-login]')!);
 	};
-	const PUT = 'PUT /companions/prowlarr/login';
-	const saved = (applied: boolean, ask: string) => () => {
-		companions[1] = prowlarr({ user: 'lodestar', changed: null, ask });
-		return reply(200, { applied, ask, id: 'prowlarr' });
-	};
-	it('asks fewer people only with the password, and says what that lets in', async () => {
-		answers[PUT] = saved(true, 'not_local');
-		const form = await ask({ user: 'lodestar', changed: null, ask: 'always' });
-		const chosen = (name: string) => form.getByRole<HTMLInputElement>('radio', { name });
-		expect(chosen('Always (recommended)').checked).toBe(true);
-		expect(form.getAllByRole('radio')).toHaveLength(2);
-		expect(text()).not.toContain('reverse proxy');
-		await fireEvent.click(chosen('Not for local addresses'));
-		expect(text()).toContain('If a reverse proxy on this computer opens Prowlarr to others');
-		await fireEvent.click(form.getByRole('button', { name: 'Save' }));
-		const dialog = await screen.findByRole('dialog', {}, { timeout: 10_000 });
-		expect(dialog.textContent).toContain('Any program or person on it can then control Prowlarr');
-		expect(dialog.textContent).toContain('any Docker container on this computer');
-		expect(dialog.textContent).toContain('a website you open in a browser');
-		expect(dialog.textContent).toContain('possibly people from the internet too');
-		expect(dialog.textContent).toContain('passes visitors on to Prowlarr');
-		expect(sent).toEqual([]);
-		const password = dialog.querySelector<HTMLInputElement>('input[type="password"]')!;
-		await fireEvent.input(password, { target: { value: 'secret-pw' } });
-		await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
-		await until(() => expect(bodies[PUT]).toEqual({ ask: 'not_local', password: 'secret-pw' }));
-		await until(() => expect(text()).toContain('Saved. Prowlarr does so now.'));
-		expect(text()).toContain('Login setting: not for local addresses.');
-		expect(text()).not.toMatch(/doesn't ask|can reach/);
-		expect(document.querySelector('[data-login-ask]')).toBeNull();
-	});
-	it('goes back to everyone without a password', async () => {
-		answers[PUT] = saved(false, 'always');
-		const form = await ask({ user: 'lodestar', changed: null, ask: 'not_local' });
-		await fireEvent.click(form.getByRole('radio', { name: 'Always (recommended)' }));
-		await fireEvent.click(form.getByRole('button', { name: 'Save' }));
-		await until(() => expect(bodies[PUT]).toEqual({ ask: 'always' }));
-		expect(screen.queryByRole('dialog')).toBeNull();
-		await until(() => expect(text()).toContain('It takes effect when Prowlarr next starts'));
-	});
-	it('says that everyone still signs in when it did not start again', async () => {
-		answers[PUT] = () => fail(409, 'login_restart_failed');
-		const form = await ask({ user: 'lodestar', changed: null, ask: 'not_local' });
-		await fireEvent.click(form.getByRole('radio', { name: 'Always (recommended)' }));
-		await fireEvent.click(form.getByRole('button', { name: 'Save' }));
-		await until(() => expect(text()).toContain('so everyone still has to sign in'));
-		expect(text()).not.toContain('raw login_restart_failed text');
-	});
-	it('says that it was stopped when the setting could not be saved', async () => {
-		answers[PUT] = () => fail(409, 'login_not_saved');
-		const form = await ask({ user: 'lodestar', changed: null, ask: 'not_local' });
-		await fireEvent.click(form.getByRole('radio', { name: 'Always (recommended)' }));
-		await fireEvent.click(form.getByRole('button', { name: 'Save' }));
-		await until(() => expect(text()).toContain("couldn't save the setting, so it stopped"));
-		expect(text()).not.toContain('raw login_not_saved text');
-	});
-	it('says why it was not saved', async () => {
-		answers[PUT] = () => fail(409, 'busy');
-		const form = await ask({ user: 'lodestar', changed: null, ask: 'not_local' });
-		expect(form.queryByRole('button', { name: "Use Lodestar's login instead" })).toBeNull();
-		await fireEvent.click(form.getByRole('radio', { name: 'Always (recommended)' }));
-		await fireEvent.click(form.getByRole('button', { name: 'Save' }));
-		await until(() => expect(text()).toContain('Something else is changing this companion'));
-		expect(text()).not.toContain('raw busy text');
+	it('offers no choice of whom to ask, and nothing to set for the login Lodestar made', async () => {
+		companions[1] = prowlarr({ user: 'lodestar', changed: null });
+		await open();
+		await until(() => expect(text()).toContain("Sign in to Prowlarr's web page as lodestar."));
+		expect(screen.queryByRole('button', { name: 'Login setting' })).toBeNull();
+		cleanup();
+		const panel = await own();
+		expect(text()).toContain('Prowlarr always asks for a login.');
+		expect(panel.queryAllByRole('radio')).toEqual([]);
+		expect(panel.getAllByRole('button')).toHaveLength(1);
 	});
 	it("puts Lodestar's login in place of yours once you confirm", async () => {
 		const POST = 'POST /companions/prowlarr/login/lodestar';
 		answers[POST] = () => {
-			companions[1] = prowlarr({ user: 'lodestar', changed: null, ask: 'always' });
+			companions[1] = prowlarr({ user: 'lodestar', changed: null });
 			return reply(202, { id: 'prowlarr' });
 		};
-		const form = await ask({ user: null, changed: null, ask: 'always' });
+		const panel = await own();
 		const action = { name: "Use Lodestar's login instead" };
-		await fireEvent.click(form.getByRole('button', action));
+		await fireEvent.click(panel.getByRole('button', action));
 		const dialog = await screen.findByRole('dialog', {}, { timeout: 10_000 });
 		expect(dialog.textContent).toContain('The login you made in Prowlarr stops working');
 		expect(sent).toEqual([]);
@@ -777,9 +723,9 @@ describe('the web login', () => {
 	});
 	it("says Lodestar's login wasn't confirmed, in this panel's words", async () => {
 		answers['POST /companions/prowlarr/login/lodestar'] = () => fail(409, 'login_not_set');
-		const form = await ask({ user: null, changed: null, ask: 'always' });
+		const panel = await own();
 		const action = { name: "Use Lodestar's login instead" };
-		await fireEvent.click(form.getByRole('button', action));
+		await fireEvent.click(panel.getByRole('button', action));
 		const dialog = await screen.findByRole('dialog', {}, { timeout: 10_000 });
 		await fireEvent.click(within(dialog).getByRole('button', action));
 		await until(() => expect(text()).toContain("Prowlarr didn't confirm the new login"));

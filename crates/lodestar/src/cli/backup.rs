@@ -151,6 +151,17 @@ pub fn backup(
 
     let mut files = Vec::new();
     let [db_name, config_name, seal_name, auth_name] = BACKUP_FILES;
+    // `auth.json` first: an answer to the first crawl's question that lands
+    // while this runs saves its interface in the store before itself in
+    // `auth.json`. So the copies can hold the interface without the answer,
+    // and a restore asks again, but never the answer without the interface.
+    let auth_bytes = Some(data.join(auth_name))
+        .filter(|p| p.is_file())
+        .map(|p| {
+            copy_new_private(&p, &dir.join(auth_name))
+                .map_err(failed(format!("copying {}", p.display())))
+        })
+        .transpose()?;
     let copy = dir.join(db_name);
     vacuum_into(&conn, &copy)?;
     drop(conn);
@@ -180,7 +191,6 @@ pub fn backup(
     let extra = [
         (config_name, config_file.map(Path::to_path_buf)),
         (seal_name, Some(data.join(seal_name))),
-        (auth_name, Some(data.join(auth_name))),
     ];
     for (name, source) in extra {
         let Some(source) = source.filter(|p| p.is_file()) else {
@@ -190,6 +200,7 @@ pub fn backup(
             .map_err(failed(format!("copying {}", source.display())))?;
         files.push((name.to_string(), n));
     }
+    files.extend(auth_bytes.map(|n| (auth_name.to_string(), n)));
     write_readme(&dir, &files, now)?;
     sync_dir(&dir);
     held.finish(&partial, &name).map_err(|e| {
@@ -775,16 +786,17 @@ mod unix_tests {
             & 0o777
     }
 
-    /// A backup holds nothing of whom a companion's login is asked of, so
-    /// restoring one brings no earlier choice back.
+    /// A backup holds nothing an earlier build saved of whom a companion's
+    /// login is asked of, so restoring one brings none of it back.
     #[test]
     fn a_backup_holds_no_companions_login_choice() {
-        use lodestar_companions::login_ask::{LOGIN_FILE, LoginAsk, save};
+        use lodestar_companions::login_ask::{LOGIN_FILE, saved};
         let data = tempfile::tempdir().unwrap();
         let config = config(data.path());
         let home = data.path().join("companions").join("prowlarr");
         std::fs::create_dir_all(&home).unwrap();
-        save(&home, LoginAsk::NotLocal).unwrap();
+        std::fs::write(home.join(LOGIN_FILE), r#"{"format":1,"ask":"not_local"}"#).unwrap();
+        assert!(saved(&home));
         let to = tempfile::tempdir().unwrap();
         let r = backup(&config, None, Some(to.path()), 1_800_000_000).unwrap();
         for entry in std::fs::read_dir(&r.dir).unwrap() {

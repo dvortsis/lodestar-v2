@@ -163,6 +163,7 @@
 			source={target}
 			onenable={async (body) => void (await apply(target, { enabled: true, ...body }))}
 			onstale={load}
+			onsettings={() => show('config', target)}
 			onsaved={load}
 			onupdated={(updated) => took(target, updated)}
 		/>

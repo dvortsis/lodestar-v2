@@ -2104,11 +2104,13 @@ impl Registry {
             let set: Vec<(&str, &str)> =
                 set.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
             let remove: Vec<&str> = remove.iter().map(String::as_str).collect();
-            // Saves, resets and revisions together, in one transaction.
+            // Saves, resets and revisions together, in one transaction,
+            // synced: a power cut can't lose a setting that was answered as
+            // saved, such as the interface the crawl is limited to.
             self.store
                 .lock()
                 .expect("store lock")
-                .update_settings_text(&set, &remove)
+                .update_settings_text_durably(&set, &remove)
                 .map_err(|e| SettingsFailure::from(SettingsError::Store(e.to_string())))?;
         }
         let mut saved = Saved {

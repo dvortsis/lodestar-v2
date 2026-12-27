@@ -42,7 +42,7 @@ test.describe('Companions', () => {
 		installed: '5.0.0',
 		interface: 'follows',
 		licence: 'GPL-2.0-or-later',
-		login: { ask: 'always', changed: null, user: 'lodestar' },
+		login: { changed: null, user: null },
 		sign_in_as: 'lodestar',
 		name: 'qBittorrent',
 		opt_in: false,
@@ -75,7 +75,7 @@ test.describe('Companions', () => {
 	for (const [part, button] of [
 		['Logs', 'Logs'],
 		['Route', 'Change route'],
-		['LoginAsk', 'Login setting'],
+		['OwnLogin', 'Login setting'],
 		['Credentials', 'Passwords and keys'],
 		['Templates', 'Run as its own container']
 	] as const)

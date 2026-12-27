@@ -115,7 +115,10 @@ test('from the drawer: Block this…, then Esc sends nothing and focus comes bac
 	await go('/search?q=lantern');
 	await expect(rowOf(page, 2)).toBeVisible();
 	await kbd.tabTo(rowOf(page, 1));
+	// The shortcuts load with the first key; the list answers j once they're in.
+	await expect(page.locator('[data-keys-ready]')).toBeVisible();
 	await kbd.press('j');
+	await expect(rowOf(page, 2)).toBeFocused();
 	await kbd.press('Enter');
 	await expect(page.getByTestId('drawer')).toBeVisible();
 	const invoker = page.getByTestId('detail-actions-menu');
@@ -150,7 +153,10 @@ test('after Apply the list keeps its place: focus lands on the row that took the
 	await go('/search?q=lantern');
 	await expect(rowOf(page, 2)).toBeVisible();
 	await kbd.tabTo(rowOf(page, 1));
+	// The shortcuts load with the first key; the list answers j once they're in.
+	await expect(page.locator('[data-keys-ready]')).toBeVisible();
 	await kbd.press('j');
+	await expect(rowOf(page, 2)).toBeFocused();
 	await kbd.press('Shift+F10');
 	const item = page.getByRole('menuitem', { name: 'Block this…' });
 	await expect(item).toBeVisible();

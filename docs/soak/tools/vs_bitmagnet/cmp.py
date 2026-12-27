@@ -140,6 +140,13 @@ class Lodestar:
         version = self.get("/api/v1/legal/notice")["version"]
         self.post_session("/api/v1/setup", {"token": token, "password": password,
                                             "notice_version": version})
+        # Newer servers crawl once they're told whether a VPN is used; the network here is the
+        # sheet's. A server up to 0.6.1 doesn't ask, and has no such call.
+        try:
+            fetch(self.req("/api/v1/crawler/start", {"vpn": False}))
+        except Failed as e:
+            if str(e) != "http_404":
+                raise SystemExit("STOP: the crawl wasn't started") from None
 
     def login(self, password):
         version = self.get("/api/v1/legal/notice")["version"]

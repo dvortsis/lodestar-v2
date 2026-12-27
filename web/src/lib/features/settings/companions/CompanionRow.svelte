@@ -283,9 +283,9 @@
 				{m.settings_companions_route_change()}
 			</Button>
 		{/if}
-		{#if installed && c.login}
+		{#if installed && c.login && !c.login.user}
 			<Button dense aria-expanded={panel === 'login'} onclick={() => toggle('login')}>
-				{m.settings_companions_ask_button()}
+				{m.settings_companions_own_button()}
 			</Button>
 		{/if}
 		{#if hasCredentials}
@@ -311,9 +311,9 @@
 			<Route {store} {c} bind:draft ondone={panelSaved} onrefused={routeRefused} />
 		{/await}
 	{/if}
-	{#if panel === 'login' && installed && c.login}
-		{#await part(import('./LoginAsk.svelte')) then LoginAsk}
-			<LoginAsk {store} {c} ondone={panelSaved} />
+	{#if panel === 'login' && installed && c.login && !c.login.user}
+		{#await part(import('./OwnLogin.svelte')) then OwnLogin}
+			<OwnLogin {store} {c} ondone={panelSaved} />
 		{/await}
 	{/if}
 	{#if panel === 'credentials'}

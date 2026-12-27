@@ -32,7 +32,7 @@ it('reloads the list when the settle chunk fails to load', async () => {
 		exact: false
 	});
 	post.mockResolvedValueOnce(page([1]));
-	render(RowActions, { hit: hit(2), density: 'comfortable', testid: 'r' });
+	render(RowActions, { hit: hit(2), testid: 'r' });
 	(await screen.findByTestId('r-more')).click();
 	(await screen.findByRole('menuitem', { name: /block/i }, { timeout: 10_000 })).click();
 	(await screen.findByTestId('stub-apply', {}, { timeout: 10_000 })).click();

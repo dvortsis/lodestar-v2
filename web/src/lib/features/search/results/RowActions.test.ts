@@ -14,7 +14,7 @@ vi.mock('$lib/features/detail/magnet', () => {
 });
 
 it('toasts an error when the magnet chunk fails to load', async () => {
-	render(RowActions, { hit: hit(1), density: 'comfortable', testid: 'r' });
+	render(RowActions, { hit: hit(1), testid: 'r' });
 	screen.getByTestId('r-copy').click();
 	await vi.waitFor(() => expect(toasts.items).toHaveLength(1), { timeout: 10_000 });
 	expect(toasts.items.map((t) => [t.kind, t.text])).toEqual([
@@ -25,7 +25,7 @@ it('toasts an error when the magnet chunk fails to load', async () => {
 it('adds "Send to <client>" to More only with a client, and sends the row’s hash', async () => {
 	label.value = 'Send to qBittorrent';
 	const h = hit(1);
-	render(RowActions, { hit: h, density: 'comfortable', testid: 'r' });
+	render(RowActions, { hit: h, testid: 'r' });
 	await fireEvent.click(screen.getByTestId('r-more'));
 	const item = await screen.findByRole(
 		'menuitem',
@@ -40,7 +40,7 @@ it('adds "Send to <client>" to More only with a client, and sends the row’s ha
 
 it('has no Send item without a client', async () => {
 	label.value = null;
-	render(RowActions, { hit: hit(1), density: 'comfortable', testid: 'r2' });
+	render(RowActions, { hit: hit(1), testid: 'r2' });
 	await fireEvent.click(screen.getByTestId('r2-more'));
 	await screen.findByRole('menuitem', { name: 'Open in a new tab' }, { timeout: 10_000 });
 	await vi.dynamicImportSettled();
@@ -57,7 +57,7 @@ function listKeys() {
 
 it('opens More from ArrowDown before the menu has loaded, on its first item', async () => {
 	label.value = null;
-	render(RowActions, { hit: hit(1), density: 'comfortable', testid: 'r3' });
+	render(RowActions, { hit: hit(1), testid: 'r3' });
 	const more = screen.getByTestId('r3-more');
 	more.focus();
 	const keys = listKeys();
@@ -76,7 +76,7 @@ it('opens More from ArrowDown before the menu has loaded, on its first item', as
 // its first item too. The key reaches the list, marked as taken (`defaultPrevented`): Cards leaves it.
 it('opens the loaded More from ArrowDown on its first item, the key marked as taken', async () => {
 	label.value = null;
-	render(RowActions, { hit: hit(1), density: 'comfortable', testid: 'r4' });
+	render(RowActions, { hit: hit(1), testid: 'r4' });
 	await fireEvent.click(screen.getByTestId('r4-more'));
 	const item = await screen.findByRole(
 		'menuitem',

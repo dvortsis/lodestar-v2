@@ -531,8 +531,9 @@ fn source(v: SourceView, companion: CompanionState) -> Source {
             warnings: v.egress_warnings.iter().map(|w| w.to_string()).collect(),
         },
         enabled,
-        // Exactly what an acknowledgement covers.
-        endpoints: consent_rules::addresses(m),
+        // What the dialog names. For a class that's acknowledged, exactly
+        // what the acknowledgement covers.
+        endpoints: v.addresses.clone(),
         always_adult: m.always_adult,
         attribution: attribution(m.id),
         finds_private: m.finds_private,
@@ -641,6 +642,7 @@ fn source_error(e: SourceError) -> OpsError {
         },
         SourceError::PasswordRequired => OpsError::PasswordRequired,
         SourceError::CredentialsRequired => OpsError::CredentialsRequired,
+        SourceError::AddressesChanged => OpsError::AddressesChanged,
         SourceError::Credential(r) => OpsError::BadCredential(r.to_string()),
         SourceError::Sealing => OpsError::Internal("the credential key couldn't be read".into()),
         // One code per field, whichever layer refused it.
@@ -694,6 +696,23 @@ impl OpsApi for Ops {
             },
             reason: down.map(str::to_owned),
         })
+    }
+
+    fn network_here(&self) -> (bool, Vec<lodestar_api::dto::ops::FoundInterface>) {
+        use lodestar_api::dto::system::DeploymentKind;
+        let container = matches!(
+            crate::system::info::deployment_here().kind,
+            DeploymentKind::Docker | DeploymentKind::Unraid
+        );
+        let interfaces = lodestar_network_policy::iface::list()
+            .into_iter()
+            .map(|i| lodestar_api::dto::ops::FoundInterface {
+                name: i.name,
+                address: Some(i.addr.to_string()),
+                vpn: i.tunnel,
+            })
+            .collect();
+        (container, interfaces)
     }
 
     fn stored_torrents(&self) -> Option<u64> {
@@ -781,6 +800,7 @@ impl OpsApi for Ops {
                 priority: patch.priority.map(priority_back),
                 consent: patch.consent.map(consent_back),
                 consent_version: patch.consent_version,
+                shown: patch.endpoints,
                 password_confirmed,
                 egress: patch.egress.map(egress_back).transpose()?,
                 schedule: patch
@@ -811,11 +831,12 @@ impl OpsApi for Ops {
         &self,
         id: u8,
         changes: Vec<(String, Option<Secret>)>,
+        shown: Option<Vec<String>>,
     ) -> BoxFuture<'_, Result<Source, OpsError>> {
         Box::pin(async move {
             let id = SourceId::new(id).ok_or(OpsError::UnknownSource)?;
             self.control
-                .update_credentials(id, &self.credentials, changes)
+                .update_credentials_shown(id, &self.credentials, changes, shown)
                 .await
                 .map(|v| self.source(v))
                 .map_err(source_error)

@@ -6,7 +6,7 @@ import { expectNoA11yViolations } from './a11y';
 import { crawlerEvent, engage, liveEvents } from './support/events-server';
 import { expect as baseExpect, test } from './support/test';
 import { discoverFixture } from '../src/lib/features/insights/stages/fixtures';
-import { list, worker } from '../src/lib/features/workers/fixtures';
+import { joinCommands, list, worker } from '../src/lib/features/workers/fixtures';
 
 const expect = baseExpect.configure({ timeout: 10_000 });
 
@@ -131,4 +131,57 @@ test('the top-bar pill names the fleet and passes axe', async ({ page, go }) => 
 	await expect(page.getByTestId('status-pill-fleet')).toContainText('1 offline');
 	await expect(page.getByTestId('status-pill-fleet')).toContainText('4.2K/h');
 	await expectNoA11yViolations(page, { include: ['[data-testid="status-pill"]'] });
+});
+
+test.describe('Add a worker', () => {
+	for (const [width, height] of [
+		[1366, 900],
+		[390, 844]
+	] as const)
+		test(`the box shows the whole command for every kind of install, at ${width} px`, async ({
+			page,
+			go,
+			mock
+		}) => {
+			await page.setViewportSize({ width, height });
+			const [address, token, name] = [
+				'https://192.168.1.10:8091',
+				`lsj1-${'x'.repeat(43)}`,
+				'cabin-2'
+			];
+			const commands = joinCommands(address, token, name);
+			mock.on('createWorkerToken', () => ({
+				status: 201,
+				body: { address, name, token, expires_at: Math.floor(Date.now() / 1000) + 900, commands }
+			}));
+			await go('/settings/workers');
+			await page.getByTestId('workers-add').click();
+			const dialog = page.getByRole('dialog', { name: 'Add a worker' });
+			await dialog.getByLabel('Worker name').fill(name);
+			await dialog.getByLabel('Your admin password').fill('e2e-password');
+			await dialog.getByTestId('add-create').click();
+			const box = dialog.getByTestId('add-command');
+			for (const [label, command] of [
+				['Command line', commands.cli_read],
+				['Docker', commands.docker_run],
+				['Compose', commands.compose],
+				['Unraid', commands.unraid],
+				['Windows', commands.windows]
+			] as const) {
+				await dialog.getByText(label, { exact: true }).click();
+				await expect(box).toHaveValue(command);
+				// Nothing to scroll to inside the box, and it takes no more than half the window.
+				await expect
+					.poll(() => box.evaluate((el) => el.scrollHeight - el.clientHeight), { message: label })
+					.toBeLessThanOrEqual(0);
+				expect((await box.boundingBox())!.height, label).toBeLessThanOrEqual(height / 2 + 1);
+			}
+			// In a window too low for it, the box stops at half the window and scrolls.
+			await dialog.getByText('Compose', { exact: true }).click();
+			await page.setViewportSize({ width, height: 400 });
+			await expect
+				.poll(async () => Math.round((await box.boundingBox())!.height))
+				.toBeLessThanOrEqual(200);
+			expect(await box.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+		});
 });

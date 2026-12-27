@@ -1,7 +1,7 @@
 subject: Lodestar weekly digest: Oct 15, 2026 – Oct 22, 2026
 generated_at: 1792677900
 
-=== text (923 bytes) ===
+=== text (929 bytes) ===
 Lodestar weekly digest: Oct 15, 2026 – Oct 22, 2026
 
 Period: Oct 15, 2026, 15:00 – Oct 22, 2026, 15:00 UTC; generated Oct 22, 2026, 14:05 UTC
@@ -9,7 +9,7 @@ Period: Oct 15, 2026, 15:00 – Oct 22, 2026, 15:00 UTC; generated Oct 22, 2026,
 Key numbers (changes vs previous 7 days)
 - Searchable torrents: 84,210; change ▲ +1,240
 - New searchable: 1,240; change ▼ −3
-- Yield: 37.4%; change ▼ −3.2%
+- Yield: 37.4%; change ▼ −3.2 points
 - Time to searchable: ≈ 12 min (p50), ≈ 5.2 hr (p95); change p50 ▼ −45 sec, p95 ▲ +5.2 hr
 - Health: Running
 
@@ -31,7 +31,7 @@ Nothing needs attention.
 
 Open Insights: /insights?range=7d&compare=1
 
-=== html (1965 bytes) ===
+=== html (1971 bytes) ===
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -49,7 +49,7 @@ Open Insights: /insights?range=7d&compare=1
 <tbody>
 <tr><th scope="row">Searchable torrents</th><td style="text-align:right">84,210</td><td><span aria-hidden="true">▲</span> +1,240</td></tr>
 <tr><th scope="row">New searchable</th><td style="text-align:right">1,240</td><td><span aria-hidden="true">▼</span> −3</td></tr>
-<tr><th scope="row">Yield</th><td style="text-align:right">37.4%</td><td><span aria-hidden="true">▼</span> −3.2%</td></tr>
+<tr><th scope="row">Yield</th><td style="text-align:right">37.4%</td><td><span aria-hidden="true">▼</span> −3.2 points</td></tr>
 <tr><th scope="row">Time to searchable</th><td style="text-align:right">≈ 12 min (p50), ≈ 5.2 hr (p95)</td><td>p50 <span aria-hidden="true">▼</span> −45 sec, p95 <span aria-hidden="true">▲</span> +5.2 hr</td></tr>
 <tr><th scope="row">Health</th><td style="text-align:right">Running</td><td></td></tr>
 </tbody>

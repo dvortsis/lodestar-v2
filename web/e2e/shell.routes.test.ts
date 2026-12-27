@@ -163,6 +163,8 @@ test.describe('responsive navigation', () => {
 		await go('/search');
 		// The static bar from app.html is still in place: its menu button is inert markup.
 		await expect(page.getByTestId('menu-button')).toHaveCount(0);
+		// The app has started, so the shell sees the tap.
+		await expect(page.locator('#boot')).toHaveCount(0);
 		await page.locator('header .x-large\\:hidden').first().click();
 		await expect(page.getByTestId('menu-button')).toHaveAttribute('aria-expanded', 'true');
 		await expect(nav(page).getByRole('link')).toHaveCount(5);

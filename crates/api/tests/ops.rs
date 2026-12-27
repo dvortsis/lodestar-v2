@@ -20,7 +20,7 @@ use lodestar_api::ops::{
     SourceEgress, SourceHealth, SourceKind, SourceNeed, SourcePatch, SourcePriority,
     SourceSchedule, SourceState, StatsResponse,
 };
-use lodestar_api::ops::{CrawlerInterface, InterfaceState};
+use lodestar_api::ops::{CrawlerInterface, FoundInterface, InterfaceState};
 use lodestar_api::ops::{EgressCounts, EgressLive, EgressRoute, EgressSetting, EgressState};
 use lodestar_api::settings::{
     Imported, Saved, SectionValues, SettingSource, SettingValue, SettingsApi, SettingsBatch,
@@ -253,6 +253,21 @@ impl OpsApi for FakeOps {
         self.interface.lock().unwrap().clone()
     }
 
+    fn network_here(&self) -> (bool, Vec<FoundInterface>) {
+        let found = |name: &str, address: &str, vpn| FoundInterface {
+            name: name.into(),
+            address: Some(address.into()),
+            vpn,
+        };
+        (
+            false,
+            vec![
+                found("eth0", "192.0.2.10", false),
+                found("wg0", "10.8.0.2", true),
+            ],
+        )
+    }
+
     fn crawler(&self) -> CrawlerRuntime {
         CrawlerRuntime {
             since: 1_700_000_000,
@@ -377,6 +392,7 @@ impl OpsApi for FakeOps {
         &self,
         id: u8,
         changes: Vec<(String, Option<lodestar_api::ops::Secret>)>,
+        _: Option<Vec<String>>,
     ) -> BoxFuture<'_, Result<Source, OpsError>> {
         Box::pin(async move {
             let mut sources = self.sources.lock().unwrap();
@@ -574,7 +590,15 @@ async fn golden(f: &Fixture, name: &str, req: Request<Body>) -> Value {
     serde_json::from_str(&body).unwrap_or(Value::Null)
 }
 
+/// A session on an instance whose first crawl was started.
 async fn session(f: &Fixture) -> String {
+    let cookie = new_instance(f).await;
+    assert!(f.auth.answer_first_crawl(false, true).unwrap());
+    cookie
+}
+
+/// A session right after `POST /setup`: the crawl's question is open.
+async fn new_instance(f: &Fixture) -> String {
     let token = f.auth.setup_token().unwrap();
     let mut req = Request::post("/api/v1/setup")
         .header(header::CONTENT_TYPE, "application/json")
@@ -601,10 +625,12 @@ fn req(method: &str, uri: &str, cookie: Option<&str>, body: Option<&str>) -> Req
 }
 
 /// Every route this module serves, with a body for the writes.
-const ROUTES: [(&str, &str, Option<&str>); 10] = [
+const ROUTES: [(&str, &str, Option<&str>); 12] = [
     ("GET", "/api/v1/stats", None),
     ("GET", "/api/v1/crawler", None),
     ("PATCH", "/api/v1/crawler", Some(r#"{"intensity":"low"}"#)),
+    ("GET", "/api/v1/crawler/start", None),
+    ("POST", "/api/v1/crawler/start", Some(r#"{"vpn":false}"#)),
     ("POST", "/api/v1/crawler/pause", Some("{}")),
     ("POST", "/api/v1/crawler/resume", Some("{}")),
     ("GET", "/api/v1/sources", None),
@@ -652,6 +678,143 @@ async fn writes_are_same_origin_json() {
         "nothing was applied"
     );
     assert!(!*f.ops.paused.lock().unwrap());
+}
+
+/// The question before the first crawl: open after setup whatever else is
+/// asked of the crawler, answered by one call, once.
+#[tokio::test]
+async fn the_first_crawl_waits_for_its_answer() {
+    let f = fixture();
+    let cookie = new_instance(&f).await;
+    let c = Some(cookie.as_str());
+    let open = golden(
+        &f,
+        "crawl_start",
+        req("GET", "/api/v1/crawler/start", c, None),
+    )
+    .await;
+    assert_eq!(open["waiting"], json!(true));
+    // A likely VPN first.
+    assert_eq!(open["interfaces"][0]["name"], json!("wg0"));
+    let state = |v: &str| serde_json::from_str::<Value>(v).unwrap()["state"].clone();
+    let (_, crawler) = send(&f, req("GET", "/api/v1/crawler", c, None)).await;
+    assert_eq!(state(&crawler), json!("waiting"));
+    // Resume isn't an answer.
+    let (status, resumed) = send(&f, req("POST", "/api/v1/crawler/resume", c, Some("{}"))).await;
+    assert_eq!((status, state(&resumed)), (200, json!("waiting")));
+    // Nor is a call that isn't understood.
+    for body in [
+        "{}",
+        r#"{"vpn":"no"}"#,
+        r#"{"vpn":false,"interface":"wg0"}"#,
+        r#"{"vpn":false,"later":true}"#,
+    ] {
+        let (status, text) = send(&f, req("POST", "/api/v1/crawler/start", c, Some(body))).await;
+        assert!((400..500).contains(&status), "{body}: {status} {text}");
+        assert!(f.auth.crawl_question_open(), "{body}");
+    }
+    assert!(!*f.auth.watch_may_crawl().borrow());
+
+    let start = |body| req("POST", "/api/v1/crawler/start", c, Some(body));
+    let answered = golden(&f, "crawl_started", start(r#"{"vpn":false}"#)).await;
+    assert_eq!(answered["waiting"], json!(false));
+    assert_eq!(answered["restart_required"], json!(false));
+    assert!(*f.auth.watch_may_crawl().borrow());
+    let (_, crawler) = send(&f, req("GET", "/api/v1/crawler", c, None)).await;
+    assert_eq!(state(&crawler), json!("running"));
+    // A script may always send it: asked no more, it changes nothing.
+    for body in [r#"{"vpn":false}"#, r#"{"vpn":true}"#] {
+        assert_eq!(send(&f, start(body)).await.0, 200, "{body}");
+    }
+    // But never a success for an interface the crawl isn't limited to.
+    let (status, text) = send(&f, start(r#"{"vpn":true,"interface":"wg0"}"#)).await;
+    assert_eq!(status, 409, "{text}");
+    assert!(text.contains("already_answered"), "{text}");
+    assert!(!f.ops.values.lock().unwrap().contains_key("interface"));
+}
+
+/// A client that goes away while its answer is written changes nothing for
+/// the next one: an answer with an interface is never a success while the
+/// crawl runs without it.
+#[tokio::test]
+async fn an_answer_whose_client_left_still_ends_before_the_next() {
+    // How far the first one gets before it's dropped, from not at all to done.
+    for round in 0..150 {
+        let f = fixture();
+        let cookie = new_instance(&f).await;
+        let start = |body: &str| {
+            let mut r = req("POST", "/api/v1/crawler/start", Some(&cookie), Some(body));
+            r.extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([10, 9, 0, 1], 1))));
+            r
+        };
+        let left = tokio::spawn(f.app.clone().oneshot(start(r#"{"vpn":false}"#)));
+        for _ in 0..round {
+            tokio::task::yield_now().await;
+        }
+        left.abort();
+        let _ = left.await;
+        let (status, text) = send(&f, start(r#"{"vpn":true,"interface":"wg0"}"#)).await;
+        let crawls = *f.auth.watch_may_crawl().borrow();
+        assert!(
+            (status == 200 && !crawls) || (status == 409 && crawls),
+            "round {round}: {status}, crawls: {crawls}, {text}"
+        );
+        // Refused, it saved nothing: it waited for the first to end.
+        let saved = f.ops.values.lock().unwrap().contains_key("interface");
+        assert_eq!(saved, status == 200, "round {round}: {status}");
+    }
+}
+
+/// A chosen interface is saved before the answer, and the crawl waits for
+/// the start that applies it. So does one saved in Settings before.
+#[tokio::test]
+async fn a_chosen_interface_holds_the_crawl_until_a_restart() {
+    for in_settings in [false, true] {
+        let f = fixture();
+        let cookie = new_instance(&f).await;
+        let c = Some(cookie.as_str());
+        let body = if in_settings {
+            let mut values = f.ops.values.lock().unwrap();
+            values.insert("interface".into(), json!("wg0"));
+            r#"{"vpn":false}"#
+        } else {
+            r#"{"vpn":true,"interface":"wg0"}"#
+        };
+        let (status, text) = send(&f, req("POST", "/api/v1/crawler/start", c, Some(body))).await;
+        assert_eq!(status, 200, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["waiting"], json!(false), "{text}");
+        assert_eq!(v["restart_required"], json!(true), "{text}");
+        assert_eq!(f.ops.values.lock().unwrap()["interface"], json!("wg0"));
+        assert!(!*f.auth.watch_may_crawl().borrow(), "held in this process");
+        let (_, text) = send(&f, req("GET", "/api/v1/crawler", c, None)).await;
+        assert!(text.contains(r#""state":"waiting""#), "{text}");
+        assert!(text.contains(r#""waiting":"restart""#), "{text}");
+        // The same choice again is fine; another isn't, and releases nothing.
+        for (body, wanted) in [
+            (r#"{"vpn":true,"interface":"wg0"}"#, 200),
+            (r#"{"vpn":true,"interface":"wg1"}"#, 409),
+            (r#"{"vpn":false}"#, 200),
+        ] {
+            let again = req("POST", "/api/v1/crawler/start", c, Some(body));
+            assert_eq!(send(&f, again).await.0, wanted, "{body}");
+        }
+        assert!(!*f.auth.watch_may_crawl().borrow(), "still held");
+    }
+    // The interface this process already crawls through needs no restart.
+    let f = fixture();
+    let cookie = new_instance(&f).await;
+    *f.ops.interface.lock().unwrap() = Some(CrawlerInterface {
+        interface: "wg0".into(),
+        state: InterfaceState::Up,
+        reason: None,
+    });
+    let body = r#"{"vpn":true,"interface":"wg0"}"#;
+    let r = req("POST", "/api/v1/crawler/start", Some(&cookie), Some(body));
+    let (_, text) = send(&f, r).await;
+    assert!(text.contains(r#""restart_required":false"#), "{text}");
+    assert!(*f.auth.watch_may_crawl().borrow());
 }
 
 #[tokio::test]
@@ -1000,7 +1163,7 @@ async fn store_and_enable_take_one_check() {
             "{what}: written without the password"
         );
     };
-    let store = r#""credentials":{"api_key":"v"},"enabled":true"#;
+    let store = r#""credentials":{"api_key":"v"},"enabled":true,"endpoints":[]"#;
     let (status, body) = send(&f, req("PATCH", path, c, Some(&format!("{{{store}}}")))).await;
     assert_eq!(status, 428, "{body}");
     assert_eq!(parse(&body)["error"]["reason"], Value::Null);
@@ -1087,7 +1250,7 @@ async fn a_refused_enable_after_the_store_says_so() {
             "/api/v1/sources/1/credentials",
             c,
             Some(
-                r#"{"credentials":{"api_key":"v"},"enabled":true,"password":"correct horse battery"}"#,
+                r#"{"credentials":{"api_key":"v"},"enabled":true,"endpoints":[],"password":"correct horse battery"}"#,
             ),
         ),
     )
@@ -1107,8 +1270,8 @@ async fn a_refused_enable_after_the_store_says_so() {
     }
     // Nothing stored (an enable alone, or a removal): no such reason.
     for body in [
-        r#"{"credentials":{},"enabled":true,"password":"correct horse battery"}"#,
-        r#"{"credentials":{"api_key":null},"enabled":true,"password":"correct horse battery"}"#,
+        r#"{"credentials":{},"enabled":true,"endpoints":[],"password":"correct horse battery"}"#,
+        r#"{"credentials":{"api_key":null},"enabled":true,"endpoints":[],"password":"correct horse battery"}"#,
     ] {
         let (status, resp) = send(
             &f,
