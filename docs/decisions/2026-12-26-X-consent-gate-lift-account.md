@@ -11,7 +11,9 @@ Prowlarr and Jackett can be turned on. They are the only Account source this bui
 - **The summary's point on your data** now reads "Lodestar stores it on your server and any workers you add, and sends nothing to its makers." The other five are unchanged.
 - **Turning the source on takes an address, its API key and the admin password,** every time it's turned on. Without a saved address it's refused with a plain reason, because the dialog names the address the key is sent to (runner).
 - **The dialog shows the saved address** (runner). Until now it said that no address was listed, whatever was saved. An API answer's `endpoints` holds it for this source.
-- **The dialog sends the address it showed.** If the source has another one by then, saved in another tab or by a companion Lodestar installed, nothing is stored or turned on (`409 addresses_changed`), and the dialog asks to be opened again. `endpoints` is new, and optional, in both requests.
+- **The dialog sends the address it showed.** If the source has another one by then, saved in another tab or by a companion Lodestar installed, nothing is stored or turned on (`409 addresses_changed`), and the dialog asks to be opened again. `endpoints` is new in both requests. Turning an Account source on needs it (runner): without it the request is refused, and nothing is stored.
+- **Without a saved address the dialog can't be confirmed** (runner). It says so and leads to the source's settings, instead of taking a key and then refusing.
+- **After details were saved, no message says that nothing was changed,** in either language.
 - **An address changed together with turning it on is refused whole** when the saved key was for the address before: the old address and its key stay.
 - **It runs from the next start,** as every source does.
 - **The release line's copy** of the notice has a first line of its own, naming v1.0.0 (approved with the rest), so its fingerprint there differs.

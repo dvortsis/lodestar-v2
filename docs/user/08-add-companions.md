@@ -534,7 +534,7 @@ If the file itself is damaged, the row says how to rename it, and Prowlarr then 
 Use this for a qBittorrent you started yourself (section 8.3, 8.4 or the Windows installer), or one you run on another computer. The app records where it is and checks every 30 seconds whether something answers there.
 
 > [!IMPORTANT]
-> Today only qBittorrent can be added here. Prowlarr and gluetun answer **This can't be done yet.** **(planned)**. To use Prowlarr, add it as a source in **Settings → Sources** instead ([Chapter 7](07-connect-other-apps.md) covers the other direction).
+> Today only qBittorrent can be added here. Prowlarr and gluetun answer **This can't be done yet.** **(planned)**. To use Prowlarr, [add it as a source](#connect-your-own-prowlarr-or-jackett) instead ([Chapter 7](07-connect-other-apps.md) covers the other direction).
 
 1. Open **Settings → Companions** and scroll to **Companions you already run**.
 2. Select **Look for companions**.
@@ -564,6 +564,15 @@ On Windows, the qBittorrent row also has **Passwords and keys**. Open it, paste 
 > Only add an address you trust. Lodestar refuses addresses it can't use safely, with **That address can't be used.**
 
 If Lodestar installed qBittorrent for you, you don't need this section. Lodestar says **Lodestar installed this one itself, so this isn't needed.**
+
+### Connect your own Prowlarr or Jackett
+<!-- index: Prowlarr; Jackett; indexer manager; API key, of Prowlarr or Jackett -->
+
+1. In **Settings → Sources**, open the row **Prowlarr / Jackett** and select **Settings…**. Enter its **Address**, such as `http://192.168.1.20:9696`, choose the **Indexer manager** and enter your Lodestar password. Then select **Save settings**.
+2. On the same row, turn on **Use this source**. Read what the dialog says, then enter the API key and your Lodestar password. Select **Save and turn on**.
+   In Prowlarr, the key is under **Settings → General**. In Jackett, it's at the top of the dashboard.
+3. Restart Lodestar.
+   **Result:** The row says **Running**.
 
 
 ## 8.8 Fix a problem

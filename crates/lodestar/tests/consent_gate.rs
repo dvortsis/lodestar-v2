@@ -426,12 +426,23 @@ fn prowlarr_is_turned_on_with_an_address_a_key_and_the_password() {
     drop(s);
     let mut s = Server::start(dir.path(), false);
     let credentials = format!("/api/v1/sources/{id}/credentials");
-    // The key, and no address: stored, and still off.
+    // The key, without the addresses that were shown: nothing is stored.
     let r = s.send(
         "PATCH",
         &credentials,
         &format!(
             r#"{{"credentials":{{"api_key":"{KEY}"}},"enabled":true,"password":"{PASSWORD}"}}"#
+        ),
+    );
+    assert_eq!(status(&r), 400, "{r}");
+    assert!(body(&r).contains("Nothing was stored"), "{r}");
+    assert_eq!(s.source("prowlarr")["credentials"], serde_json::json!([]));
+    // The key, and no address: stored, and still off.
+    let r = s.send(
+        "PATCH",
+        &credentials,
+        &format!(
+            r#"{{"credentials":{{"api_key":"{KEY}"}},"enabled":true,"endpoints":[],"password":"{PASSWORD}"}}"#
         ),
     );
     assert_eq!(status(&r), 400, "{r}");

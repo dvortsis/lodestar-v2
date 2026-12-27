@@ -184,5 +184,10 @@
 	"sources_legend_account": "使用你在其他服务上的账户或 API 密钥。需要你的凭据，凭据加密保存，结果只留在此服务器上。",
 	"sources_legend_restricted": "法律风险较高。开启前需要你同意。强烈建议使用 VPN。",
 	"sources_legend_overlay": "加入另一个网络，例如 I2P 或 IPFS。开启前需要你同意，建议使用 VPN，它找到的内容可以一步清除。",
-	"sources_filter_count_one": "显示 {shown} 个，共 1 个来源"
+	"sources_filter_count_one": "显示 {shown} 个，共 1 个来源",
+	"sources_cx_unsure": "无法连接 Lodestar。你的信息可能已保存。",
+	"sources_cx_purging": "此来源正在清除。",
+	"sources_cx_refused": "更改被拒绝（{code}）。",
+	"sources_cx_no_address": "{name} 还没有地址。请先在此来源的设置中填写地址，然后再开启。",
+	"sources_cx_set_address": "填写地址"
 }

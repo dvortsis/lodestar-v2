@@ -639,6 +639,12 @@ pub const CONSENT_GATE_REASON: &str = "this source asks for your consent before 
 pub const NO_ADDRESS_REASON: &str =
     "this source has no address yet: save its address in its settings, then turn it on";
 
+/// Why turning an Account source on is refused without the addresses the
+/// user was shown ([`SourceChange::shown`]): they say where its
+/// credentials go, and nothing else in the request does.
+pub const NOT_SHOWN_REASON: &str =
+    "turning this source on needs the addresses you were shown: send its endpoints with it";
+
 /// Whether this build ships the owner-approved dialog for `class`
 /// (§2.49), so a source of that class may be turned on through
 /// [`Control::update_source`] and kept on at a start. Passing it opens
@@ -858,6 +864,7 @@ pub struct SourceChange {
     pub consent_version: Option<String>,
     /// The addresses the user was shown ([`SourceView::addresses`]), if
     /// they were shown any: refused whole when they aren't the source's now.
+    /// Turning an Account source on needs them ([`NOT_SHOWN_REASON`]).
     pub shown: Option<Vec<String>>,
     /// The caller checked the admin password for this change. Enabling an
     /// Account, Restricted or Overlay source needs it, every time (Q13,
@@ -1645,6 +1652,12 @@ impl Control {
                         held,
                         &change,
                     )?;
+                    if manifest.consent == Consent::Account && change.shown.is_none() {
+                        return Err(SourceError::Invalid {
+                            field: "endpoints",
+                            reason: NOT_SHOWN_REASON.into(),
+                        });
+                    }
                     Some(SourceState::Enabled)
                 }
                 Some(false) if current == SourceState::Enabled => Some(SourceState::Disabled),
@@ -2330,7 +2343,7 @@ mod tests {
         }
         // The message names no address and no version.
         assert!(!CONSENT_GATE_REASON.contains("://"));
-        for reason in [CONSENT_GATE_REASON, NO_ADDRESS_REASON] {
+        for reason in [CONSENT_GATE_REASON, NO_ADDRESS_REASON, NOT_SHOWN_REASON] {
             assert!(!reason.ends_with('.'), "the API adds the stop");
         }
     }

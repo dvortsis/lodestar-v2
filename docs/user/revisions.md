@@ -2,7 +2,7 @@
 
 | Version | Date | Change |
 |---|---|---|
-| 4.18 | 2026-12-26T23:20:00Z | Section 8.6: how to turn on the Prowlarr source, and that Lodestar fills in the address and API key of the Prowlarr it installed. Section 2.5: the picture of the Legal Notice's summary. |
+| 4.18 | 2026-12-26T23:20:00Z | Section 8.6: how to turn on the Prowlarr source, and that Lodestar fills in the address and API key of the Prowlarr it installed. Section 8.7: how to connect a Prowlarr or Jackett of your own. Section 2.5: the picture of the Legal Notice's summary. |
 | 4.17 | 2026-12-26T23:15:00Z | Section 5.3: newer than v0.6.1, **Insights** starts with one row of five tiles, one for each stage, in place of two rows. Select a tile to go to the part that explains it. |
 | 4.16 | 2026-12-26T22:30:00Z | Section 5.1: how Lodestar checks imported torrents, and what it can't know about private ones. |
 | 4.15 | 2026-12-26T17:00:00Z | Section 8.6: Prowlarr, when Lodestar runs it, always asks for a login. |

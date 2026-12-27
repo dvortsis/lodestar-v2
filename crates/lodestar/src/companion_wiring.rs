@@ -3226,6 +3226,7 @@ mod tests {
         );
         let on = lodestar_pipeline::control::SourceChange {
             enabled: Some(true),
+            shown: Some(vec!["http://192.168.1.5:9696".into()]),
             password_confirmed: true,
             ..Default::default()
         };

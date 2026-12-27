@@ -1499,9 +1499,24 @@ async fn account_credentials_and_enable_share_one_check() {
             "nothing written: {body}"
         );
     }
+    // Without the addresses that were shown, nothing is stored either.
+    let (status, e) = f
+        .send(creds(
+            json!({ "credentials": { "api_key": SECRET }, "enabled": true,
+                            "password": "correct horse battery" }),
+        ))
+        .await;
+    assert_eq!(
+        (status, e["error"]["field"].clone()),
+        (400, json!("endpoints")),
+        "{e}"
+    );
+    let s = f.source(&c, "account").await;
+    assert_eq!(s["credentials"], json!([]), "{s}");
     let (status, s) = f
         .send(creds(
             json!({ "credentials": { "api_key": SECRET }, "enabled": true,
+                            "endpoints": s["endpoints"],
                             "password": "correct horse battery" }),
         ))
         .await;
@@ -1794,12 +1809,14 @@ async fn no_class_can_be_enabled_past_its_condition() {
 
     // Disabling keeps the acknowledgement; removing the credentials of an
     // enabled Account source switches it off.
+    let endpoints = f.source(&c, "account").await["endpoints"].clone();
     let (status, s) = f
         .patch_from(
             12,
             &c,
             "account",
-            json!({ "enabled": true, "password": "correct horse battery" }),
+            json!({ "enabled": true, "endpoints": endpoints,
+                    "password": "correct horse battery" }),
         )
         .await;
     assert_eq!((status, s["enabled"].clone()), (200, json!(true)), "{s}");

@@ -1001,7 +1001,7 @@ async fn store_and_enable_take_one_check() {
             "{what}: written without the password"
         );
     };
-    let store = r#""credentials":{"api_key":"v"},"enabled":true"#;
+    let store = r#""credentials":{"api_key":"v"},"enabled":true,"endpoints":[]"#;
     let (status, body) = send(&f, req("PATCH", path, c, Some(&format!("{{{store}}}")))).await;
     assert_eq!(status, 428, "{body}");
     assert_eq!(parse(&body)["error"]["reason"], Value::Null);
@@ -1088,7 +1088,7 @@ async fn a_refused_enable_after_the_store_says_so() {
             "/api/v1/sources/1/credentials",
             c,
             Some(
-                r#"{"credentials":{"api_key":"v"},"enabled":true,"password":"correct horse battery"}"#,
+                r#"{"credentials":{"api_key":"v"},"enabled":true,"endpoints":[],"password":"correct horse battery"}"#,
             ),
         ),
     )
@@ -1108,8 +1108,8 @@ async fn a_refused_enable_after_the_store_says_so() {
     }
     // Nothing stored (an enable alone, or a removal): no such reason.
     for body in [
-        r#"{"credentials":{},"enabled":true,"password":"correct horse battery"}"#,
-        r#"{"credentials":{"api_key":null},"enabled":true,"password":"correct horse battery"}"#,
+        r#"{"credentials":{},"enabled":true,"endpoints":[],"password":"correct horse battery"}"#,
+        r#"{"credentials":{"api_key":null},"enabled":true,"endpoints":[],"password":"correct horse battery"}"#,
     ] {
         let (status, resp) = send(
             &f,

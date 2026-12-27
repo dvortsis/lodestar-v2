@@ -783,8 +783,9 @@ fn check_settings(body: &mut SourcePatch) -> ApiResult<()> {
 /// source is turned on only with its credentials stored (`409
 /// credentials_required`), an address in its `endpoints` (`400
 /// invalid_setting` on `enabled` without one) and the admin `"password"`
-/// every time. Send the `"endpoints"` you showed: if they've changed since,
-/// nothing is saved (`409 addresses_changed`). Enabling an `external`
+/// every time, and the `"endpoints"` you showed (`400 invalid_setting` on
+/// `endpoints` without them): if they've changed since, nothing is saved
+/// (`409 addresses_changed`). Enabling an `external`
 /// source is refused with `400 invalid_setting` on `enabled`, before its
 /// consent or acknowledgement is looked at, whatever the request sends:
 /// this version can't turn it on yet. A `"password"` sent with the enable is checked first (`401` when it's
@@ -881,8 +882,9 @@ pub const CREDENTIALS_SAVED: &str = "credentials_saved";
 /// `"enabled": true` then turns the source on, as `PATCH /sources/{id}`
 /// with `"enabled": true` and the password would, so one password check
 /// covers both: it always needs the password, checked before anything is
-/// written. With `"endpoints"`, the ones you showed, nothing is stored if
-/// they've changed since (`409 addresses_changed`). A refusal to turn it
+/// written. An `account` source needs the `"endpoints"` you showed with
+/// it: without them (`400 invalid_setting`), or if they've changed since
+/// (`409 addresses_changed`), nothing is stored. A refusal to turn it
 /// on leaves the values stored and says so with `"reason": "credentials_saved"` when a value was stored; any
 /// other refusal changed nothing. It sends no consent: a `restricted` or
 /// `overlay` source's acknowledgement is given with `PATCH
@@ -919,6 +921,16 @@ pub(crate) async fn patch_source_credentials(
     let confirmed = stores || enable || password.as_deref().is_some_and(|p| !p.is_empty());
     if confirmed {
         auth::confirm_fresh_password(&s.auth, ip, password).await?;
+    }
+    // Refused here too, before the values are stored: `patch_source`
+    // refuses the enable, which comes after.
+    if enable && shown.is_none() && is_account(ops.as_ref(), id).await? {
+        return Err(ApiError::bad_request(
+            "invalid_setting",
+            "Turning this source on needs the addresses you were shown. Send its \"endpoints\" \
+             from GET /sources with it. Nothing was stored.",
+        )
+        .field("endpoints"));
     }
     let stored = ops
         .patch_source_credentials(id, changes, shown.clone())

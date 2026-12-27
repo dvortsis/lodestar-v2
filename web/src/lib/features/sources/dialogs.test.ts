@@ -481,6 +481,36 @@ describe('account sources (SRC-15c)', () => {
 		);
 	});
 
+	it('without a saved address, Confirm is off and the dialog leads to the settings', async () => {
+		setup(
+			source({
+				...withSpec,
+				endpoints: [],
+				editable: ['enabled', 'config'],
+				config_schema: {
+					type: 'object',
+					required: ['url'],
+					properties: { url: { type: 'string', title: 'Address' } }
+				}
+			})
+		);
+		await open(5);
+		expect((await screen.findByTestId('consent-no-address')).textContent).toContain(
+			'has no address yet'
+		);
+		expect((screen.getByTestId('consent-confirm') as HTMLButtonElement).disabled).toBe(true);
+		// Enter in a field gets no further.
+		await type('credential-username', 'me');
+		await type('credential-api_key', KEY);
+		await type('consent-password', PW);
+		await fireEvent.submit(screen.getByTestId('consent-password').closest('form')!);
+		expect(writes()).toHaveLength(0);
+		await fireEvent.click(screen.getByTestId('consent-set-address'));
+		expect(await screen.findByLabelText(/Address/)).toBeTruthy();
+		expect(screen.queryByTestId('consent-text')).toBeNull();
+		expect(screen.getAllByRole('dialog')).toHaveLength(1);
+	});
+
 	it('asks for the password before storing credentials, and sends nothing without it', async () => {
 		setup(withSpec);
 		await open(5);
@@ -494,6 +524,7 @@ describe('account sources (SRC-15c)', () => {
 			expect(screen.getByRole('dialog').textContent).toContain('Enter your password.')
 		);
 		expect(writes()).toHaveLength(0);
+		expect(document.activeElement).toBe(pw);
 	});
 
 	it('a wrong password is said plainly, the field is cleared and nothing is stored', async () => {

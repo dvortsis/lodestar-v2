@@ -796,8 +796,9 @@ pub struct SourcePatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub consent_version: Option<String>,
-    /// The source's `endpoints` as you showed them. If they've changed
-    /// since, nothing is saved (`409 addresses_changed`).
+    /// The source's `endpoints` as you showed them, needed to enable an
+    /// `account` source. If they've changed since, nothing is saved (`409
+    /// addresses_changed`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub endpoints: Option<Vec<String>>,
@@ -896,8 +897,9 @@ pub struct CredentialsPatch {
     #[serde(default)]
     #[schema(value_type = bool, required = false)]
     pub enabled: Option<bool>,
-    /// The source's `endpoints` as you showed them. If they've changed
-    /// since, nothing is stored (`409 addresses_changed`).
+    /// The source's `endpoints` as you showed them, needed with `enabled`
+    /// for an `account` source. If they've changed since, nothing is
+    /// stored (`409 addresses_changed`).
     #[serde(default)]
     #[schema(value_type = Vec<String>, required = false)]
     pub endpoints: Option<Vec<String>>,

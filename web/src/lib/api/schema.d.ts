@@ -2336,8 +2336,9 @@ export interface paths {
          *     source is turned on only with its credentials stored (`409
          *     credentials_required`), an address in its `endpoints` (`400
          *     invalid_setting` on `enabled` without one) and the admin `"password"`
-         *     every time. Send the `"endpoints"` you showed: if they've changed since,
-         *     nothing is saved (`409 addresses_changed`). Enabling an `external`
+         *     every time, and the `"endpoints"` you showed (`400 invalid_setting` on
+         *     `endpoints` without them): if they've changed since, nothing is saved
+         *     (`409 addresses_changed`). Enabling an `external`
          *     source is refused with `400 invalid_setting` on `enabled`, before its
          *     consent or acknowledgement is looked at, whatever the request sends:
          *     this version can't turn it on yet. A `"password"` sent with the enable is checked first (`401` when it's
@@ -2396,8 +2397,9 @@ export interface paths {
          * @description `"enabled": true` then turns the source on, as `PATCH /sources/{id}`
          *     with `"enabled": true` and the password would, so one password check
          *     covers both: it always needs the password, checked before anything is
-         *     written. With `"endpoints"`, the ones you showed, nothing is stored if
-         *     they've changed since (`409 addresses_changed`). A refusal to turn it
+         *     written. An `account` source needs the `"endpoints"` you showed with
+         *     it: without them (`400 invalid_setting`), or if they've changed since
+         *     (`409 addresses_changed`), nothing is stored. A refusal to turn it
          *     on leaves the values stored and says so with `"reason": "credentials_saved"` when a value was stored; any
          *     other refusal changed nothing. It sends no consent: a `restricted` or
          *     `overlay` source's acknowledgement is given with `PATCH
@@ -5308,8 +5310,9 @@ export interface components {
              */
             enabled?: boolean;
             /**
-             * @description The source's `endpoints` as you showed them. If they've changed
-             *     since, nothing is stored (`409 addresses_changed`).
+             * @description The source's `endpoints` as you showed them, needed with `enabled`
+             *     for an `account` source. If they've changed since, nothing is
+             *     stored (`409 addresses_changed`).
              */
             endpoints?: string[];
             /**
@@ -11189,8 +11192,9 @@ export interface components {
             };
             enabled?: boolean;
             /**
-             * @description The source's `endpoints` as you showed them. If they've changed
-             *     since, nothing is saved (`409 addresses_changed`).
+             * @description The source's `endpoints` as you showed them, needed to enable an
+             *     `account` source. If they've changed since, nothing is saved (`409
+             *     addresses_changed`).
              */
             endpoints?: string[];
             /**

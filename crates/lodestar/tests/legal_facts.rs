@@ -234,6 +234,18 @@ fn registered_sources_and_consent_classes_match_section_2() {
         "Legal Notice section 2 says Prowlarr or Jackett can be turned on, but the consent gate \
          refuses its class"
     );
+    assert!(
+        lodestar_sources::consent::needs_password(m.consent),
+        "Legal Notice section 2: turning Prowlarr or Jackett on no longer asks for the password"
+    );
+    assert!(
+        unset
+            .policy()
+            .credentials
+            .iter()
+            .any(|c| c.name == "api_key" && c.required),
+        "Legal Notice section 2: Prowlarr or Jackett can be turned on without its API key"
+    );
     for phrase in [
         "one Account source, **Prowlarr or Jackett**, which asks the indexer manager you run",
         "Prowlarr or Jackett stays off until you turn it on in Settings → Sources, accept what an \

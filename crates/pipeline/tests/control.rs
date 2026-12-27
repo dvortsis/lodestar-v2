@@ -1695,6 +1695,19 @@ async fn a_running_account_source_that_loses_its_credential_stops_at_once() {
             password_confirmed: true,
             ..SourceChange::default()
         };
+        // Everything it needs, but not what the user was shown.
+        let r = control.update_source(id, on.clone()).await;
+        assert!(
+            matches!(&r, Err(SourceError::Invalid { field: "endpoints", reason })
+                if reason == lodestar_pipeline::control::NOT_SHOWN_REASON),
+            "{r:?}"
+        );
+        let view = control.sources().unwrap().remove(0);
+        assert_eq!(view.state, SourceState::Disabled);
+        let on = SourceChange {
+            shown: Some(view.addresses),
+            ..on
+        };
         control.update_source(id, on).await.unwrap();
         drop(control);
         pipeline.shutdown().await.unwrap();
@@ -1735,13 +1748,14 @@ async fn a_source_with_no_saved_address_cant_be_turned_on() {
         .await
         .unwrap();
     assert!(view.addresses.is_empty(), "{:?}", view.addresses);
-    let on = |config: Option<&str>| SourceChange {
+    let on = |shown: &[&str], config: Option<&str>| SourceChange {
         enabled: Some(true),
+        shown: Some(shown.iter().map(|a| (*a).to_owned()).collect()),
         password_confirmed: true,
         config: config.map(str::to_owned),
         ..SourceChange::default()
     };
-    let r = control.update_source(id, on(None)).await;
+    let r = control.update_source(id, on(&[], None)).await;
     assert!(
         matches!(&r, Err(SourceError::Invalid { field: "enabled", reason })
             if reason == lodestar_pipeline::control::NO_ADDRESS_REASON),
@@ -1750,7 +1764,7 @@ async fn a_source_with_no_saved_address_cant_be_turned_on() {
     assert_eq!(stored(&db, "acct"), SourceState::Disabled);
     // Sent with the enable counts: it's the first one, so the key stays.
     let view = control
-        .update_source(id, on(Some("http://one.lan:9696")))
+        .update_source(id, on(&[], Some("http://one.lan:9696")))
         .await
         .unwrap();
     assert_eq!(view.addresses, ["http://one.lan:9696"]);
@@ -1763,7 +1777,10 @@ async fn a_source_with_no_saved_address_cant_be_turned_on() {
     };
     control.update_source(id, off).await.unwrap();
     let r = control
-        .update_source(id, on(Some("http://two.lan:9696")))
+        .update_source(
+            id,
+            on(&["http://one.lan:9696"], Some("http://two.lan:9696")),
+        )
         .await;
     assert!(matches!(r, Err(SourceError::CredentialsRequired)), "{r:?}");
     let view = control.sources().unwrap().remove(0);
@@ -2687,6 +2704,7 @@ async fn a_changed_address_removes_the_credentials_for_it() {
     control.update_credentials(id, &creds, keys).await.unwrap();
     let on = |config: &str| SourceChange {
         enabled: Some(true),
+        shown: Some(vec!["http://two.lan".to_owned()]),
         ..save(config)
     };
     let r = control.update_source(id, on("http://three.lan")).await;
