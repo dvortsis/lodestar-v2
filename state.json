@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-27T15:40:39Z",
+  "updated_at": "2026-12-27T18:41:01Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-27T15:40:39Z",
+  "last_heartbeat": "2026-12-27T18:41:01Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -9534,11 +9534,11 @@
         "status": "watch; act if it repeats in CI"
       }
     ],
-    "last_heartbeat_note": "15:38Z: main green at 4bfd7e16; Gates v1 green in full for the first time; the macOS nightly fixed by #1836, next run tonight; guard ok; nothing new in the red runs",
+    "last_heartbeat_note": "18:38Z: main green at 7124b1bc, two newer merges running; no red runs; guard ok; testerbox crawling to about 19:10Z",
     "last_green": {
-      "commit": "4bfd7e16123e7f15711054cacda6441e95b46ac2",
-      "at": "2026-12-27T15:40:39Z",
-      "note": "CI and Web green. The first complete Gates v1 run is green too, on 0b31917b. The macOS nightly is still red from before #1836, whose branch passed the whole macOS run."
+      "commit": "7124b1bce26243e4aa3a87b00009b17373ffcace",
+      "at": "2026-12-27T18:41:01Z",
+      "note": "CI and Web green; 381f0d2e and b53370f2 are running. The macOS nightly is red from before #1836."
     }
   },
   "ops": [
@@ -11940,15 +11940,15 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-27T15:40:39Z",
+    "updated": "2026-12-27T18:41:01Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-filter17-fix",
+        "slice": "X-claim-origin-shown",
         "role": "build",
         "agent": "claude",
-        "doing": "FILTER-17's fix: read twice, the last full test run under way, then its pull request; X-claim-origin-shown behind it",
-        "since": "2026-12-26T21:55:32Z",
+        "doing": "FILTER-17's fix merged (#1839); X-claim-origin-shown with a fresh reviewer",
+        "since": "2026-12-27T18:41:01Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAFX6CPmqfDsodJPEh"
@@ -11991,7 +11991,7 @@
         "slice": "X-store02-pipe02-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "STORE-02 and PIPE-02: the review's points are done, last checks before the push; SD-25 is merged",
+        "doing": "STORE-02 and PIPE-02: read twice, one last round before the pull request",
         "since": "2026-12-27T09:41:53Z",
         "status": "active",
         "owner": "runner",
@@ -12002,7 +12002,7 @@
         "slice": "X-sec-PURGE-H4",
         "role": "build",
         "agent": "claude",
-        "doing": "PURGE-H4: one round of fixes after the fresh review",
+        "doing": "PURGE-H4: corrected, being read again",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
@@ -12010,14 +12010,14 @@
       },
       {
         "slot": 7,
-        "slice": "X-source-says-listener",
+        "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "#1838 open, with a fresh reviewer",
+        "doing": "Released after the Prowlarr and Jackett sources' own refusal message; its session is archived",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
         "since": "2026-12-27T15:40:39Z",
-        "status": "active"
+        "status": "idle"
       },
       {
         "slot": 8,
@@ -12170,7 +12170,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-27T15:40:39Z",
+  "heartbeat": "2026-12-27T18:41:01Z",
   "updated": "2026-12-24T05:39:52Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
@@ -13308,5 +13308,5 @@
     "state": "handed back to the runner at 2026-12-13T04:48:40Z; Duet builds paused on the owner's word (2026-12-13T02:54Z)",
     "at": "2026-12-13T04:32Z"
   },
-  "last_heartbeat_note": "15:38Z: main green at 4bfd7e16; Gates v1 green in full for the first time; the macOS nightly fixed by #1836, next run tonight; guard ok; nothing new in the red runs"
+  "last_heartbeat_note": "18:38Z: main green at 7124b1bc, two newer merges running; no red runs; guard ok; testerbox crawling to about 19:10Z"
 }

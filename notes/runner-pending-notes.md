@@ -1329,3 +1329,11 @@ Answering the runner's four questions from the audit, each with its recommendati
 - 2026-12-27T14:57Z: #1837 X-sec-SD-25 merged
 - 2026-12-27T15:11Z: X-sec-PURGE-H4 read once by a fresh reviewer; one round of fixes and tests.
 - 2026-12-27T15:37Z: the first complete Gates v1 run is green: crash simulation, relevance and all eight fuzz parts, on main 0b31917b. Main green at 4bfd7e16. #1838 X-source-says-listener open, with a reviewer.
+- 2026-12-27T16:49Z: #1838 read by a fresh reviewer: one important, small ones; one round. Its branch is slice/X-va-results-list (reused), so that name is out of the delete command until it's merged.
+- 2026-12-27T16:51Z: the owner deleted twelve merged branches.
+- 2026-12-27T16:52Z: the owner deleted 96 more merged branches; none of the older commands is open now.
+- 2026-12-27T17:40Z: #1839 X-filter17-fix merged (store schema V29)
+- 2026-12-27T17:46Z: X-sec-PURGE-H4 and X-store02-pipe02-fix corrected after their reviews, read again now; both take main (V29) in before their pull requests.
+- 2026-12-27T18:07Z: #1838 X-source-says-listener merged
+- 2026-12-27T18:08Z: slot 7 released and its session archived (scale down; no 1.0 work waits for a free slot). Still to try with a real Prowlarr under its own account: #1838's approval.
+- 2026-12-27T18:41Z: #1840 (shared skills sync, .claude/skills and .agents/skills only) merged by the owner themselves; main b53370f2.
