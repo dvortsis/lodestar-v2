@@ -956,17 +956,17 @@ fn release_tombstone_sql() -> String {
 
 /// After a release by hash took `h`'s tombstone `rows`, and their copies
 /// under `partners`: what those covered comes back
-/// ([`crate::size_drops::uncover`]), unless a drop by sizes itself was what
-/// was released.
+/// ([`crate::size_drops::uncover`]). A drop by sizes doesn't if it's itself
+/// what was released, but a worker's report under it does.
 fn uncover_released(
     tx: &Transaction<'_>,
     h: &[u8; 20],
     partners: &[[u8; 20]],
     rows: &[crate::pairs::RowKey],
 ) -> Result<()> {
-    for (_, at) in rows.iter().filter(|(r, _)| r != crate::size_drops::RULE) {
+    for (rule, at) in rows {
         for g in std::iter::once(h).chain(partners) {
-            crate::size_drops::uncover(tx, g, *at)?;
+            crate::size_drops::uncover(tx, g, *at, rule != crate::size_drops::RULE)?;
         }
     }
     Ok(())
@@ -1941,30 +1941,20 @@ impl Store {
     /// [`expire_worker_floor`](Self::expire_worker_floor) does.
     pub fn purge_worker_floor(&mut self, worker: u32) -> Result<Vec<[u8; 20]>> {
         let rule = format!("{WORKER_FLOOR_PREFIX}{worker}");
-        // Its reports kept beside a drop or an entry's row, first.
-        self.conn
-            .execute("DELETE FROM cs_drop_reports WHERE rule = ?1", [&rule])?;
-        self.delete_returning(
-            "DELETE FROM tombstones WHERE rule = ?1 RETURNING hash",
-            params![rule],
-        )
-    }
-
-    /// Runs a `DELETE … RETURNING hash` and collects the hashes.
-    fn delete_returning(
-        &mut self,
-        sql: &str,
-        args: impl rusqlite::Params,
-    ) -> Result<Vec<[u8; 20]>> {
+        // In one transaction with those kept beside a drop or an entry's
+        // row: a drop in between would keep one of them again.
+        let tx = crate::begin_write(&mut self.conn)?;
+        tx.execute("DELETE FROM cs_drop_reports WHERE rule = ?1", [&rule])?;
         let gone: Vec<[u8; 20]> = {
-            let mut stmt = self.conn.prepare(sql)?;
-            let rows = stmt.query_map(args, |r| r.get::<_, Vec<u8>>(0))?;
+            let mut stmt = tx.prepare("DELETE FROM tombstones WHERE rule = ?1 RETURNING hash")?;
+            let rows = stmt.query_map([&rule], |r| r.get::<_, Vec<u8>>(0))?;
             let mut out = Vec::new();
             for row in rows {
                 out.push(hash20(row?)?);
             }
             out
         };
+        tx.commit()?;
         if !gone.is_empty() {
             self.scrub_wal();
         }
@@ -2181,9 +2171,10 @@ impl Store {
                             deleted.push((hash20(h)?, at));
                         }
                     }
-                    if table == "tombstones" && rule != crate::size_drops::RULE {
+                    if table == "tombstones" {
+                        let sizes = rule != crate::size_drops::RULE;
                         for (h, at) in &deleted {
-                            crate::size_drops::uncover(&tx, h, *at)?;
+                            crate::size_drops::uncover(&tx, h, *at, sizes)?;
                         }
                     }
                     let mut free = Vec::with_capacity(deleted.len());
@@ -2339,7 +2330,8 @@ impl Store {
     /// with one WAL scrub at the end rather than one per hash. Returns,
     /// per hash, whether a row was removed (a hash a worker's floor report
     /// holds stays held, as with `release`, and so does one a kept rule
-    /// holds, [`KEPT_RULES`], which only `release` lifts).
+    /// holds, [`KEPT_RULES`], or one a payload signature on the floor
+    /// dropped ([`crate::size_drops`]), which only `release` lifts).
     pub fn release_many(&mut self, hashes: &[[u8; 20]]) -> Result<Vec<bool>> {
         let tx = self.conn.transaction()?;
         let mut had = Vec::with_capacity(hashes.len());
@@ -2362,7 +2354,11 @@ impl Store {
                 // The copies its partners were given go with it.
                 let gone = crate::pairs::release_copies(&tx, "tombstones", h, &rows.0)?;
                 crate::pairs::release_copies(&tx, "quarantine", h, &rows.1)?;
-                uncover_released(&tx, h, &gone, &rows.0)?;
+                for (_, at) in &rows.0 {
+                    for g in std::iter::once(h).chain(&gone) {
+                        crate::size_drops::uncover(&tx, g, *at, true)?;
+                    }
+                }
             }
         }
         tx.commit()?;

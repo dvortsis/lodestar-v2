@@ -507,6 +507,137 @@ fn a_workers_report_stands_again_for_the_rest_of_its_time() {
     }
 }
 
+/// No release removes a worker's report: under a drop by sizes, or a row of
+/// your own entry, it stands again however that row was released.
+#[test]
+fn a_release_leaves_the_workers_report_under_a_row() {
+    let x = [1; 20];
+    for rule in ["CS-8a", "CS-1a"] {
+        for how in ["rule", "rule hashes", "release", "many"] {
+            for reported in [true, false] {
+                let what = format!("{rule}, {how}, {reported}");
+                let mut s = mem();
+                if rule == "CS-8a" {
+                    confirm(&mut s, A, SIG);
+                }
+                if reported {
+                    s.tombstone_from_worker(&[x], 7, 15).unwrap();
+                }
+                write(&mut s, &[x], rule, Held::Tombstone, &[SIG], 30);
+                let mut freed = Vec::new();
+                match how {
+                    "rule" => {
+                        s.release_rules(&[rule.into()], |hs| freed.extend_from_slice(hs))
+                            .unwrap();
+                    }
+                    "rule hashes" => {
+                        s.release_rule_hashes(rule, &[x], |hs| freed.extend_from_slice(hs))
+                            .unwrap();
+                    }
+                    "release" => assert!(s.release(&x).unwrap()),
+                    // The batch keeps what the floor's sizes still block.
+                    _ => {
+                        assert_eq!(s.release_many(&[x]).unwrap(), [true]);
+                        if rule == "CS-8a" {
+                            assert_eq!(row(&s, x), Some(("CS-8a".into(), false)), "{what}");
+                            freed = take_back(&mut s, &[A]);
+                        }
+                    }
+                }
+                let left = s.tombstone_row(&x).unwrap().map(|t| (t.rule, t.at));
+                let report = reported.then(|| ("worker-floor:7".to_owned(), 15));
+                assert_eq!(left, report, "{what}");
+                assert!(!(reported && freed.contains(&x)), "{what}");
+                assert_eq!(count(&s, "SELECT count(*) FROM cs_drop_reports"), 0);
+            }
+        }
+    }
+}
+
+/// An import's entry that is settled out of the floor leaves behind what
+/// else holds its hash: a payload signature that dropped it, or a worker's
+/// report, though confirming it took their row.
+#[test]
+fn a_settled_removal_leaves_what_else_holds_the_hash() {
+    use lodestar_store::FloorSource;
+    let x = [1; 20];
+    for (by_sizes, reported) in [(true, false), (false, true), (true, true), (false, false)] {
+        let what = format!("{by_sizes}, {reported}");
+        let mut s = mem();
+        confirm(&mut s, A, SIG);
+        if reported {
+            s.tombstone_from_worker(&[x], 7, 15).unwrap();
+        }
+        // Without a cause, what dropped it has gone since.
+        let dropped = if by_sizes { SIG } else { 5 };
+        drop_by_sizes(&mut s, x, &[dropped]);
+        s.sync_floor_file("f.txt", &[x], 31).unwrap();
+        confirm(&mut s, x, OTHER);
+        assert_eq!(row(&s, x), None, "{what}");
+        let back = s.take_back_cs(&[x]).unwrap();
+        assert_eq!(back.kept, [x], "{what}");
+        s.release_unfounded(|_| {}).unwrap();
+        assert_eq!(s.sync_floor_file("f.txt", &[], 32).unwrap(), 1);
+        let src = FloorSource::File("f.txt".into());
+        let done = s.resolve_pending_floor(&src, None, true, 33).unwrap();
+        assert_eq!(done.unblocked, [x], "{what}");
+        let expected = match (by_sizes, reported) {
+            (true, _) => Some("CS-8a"),
+            (_, true) => Some("worker-floor:7"),
+            _ => None,
+        };
+        // Before and after what the entry held is released, as the API does.
+        for _ in 0..2 {
+            let left = row(&s, x).map(|(rule, _)| rule);
+            assert_eq!(left.as_deref(), expected, "{what}");
+            s.release_many(&done.unblocked).unwrap();
+        }
+        assert_eq!(held(&s, x), expected.is_some(), "{what}");
+    }
+}
+
+/// Of two workers' reports beside a drop, the later one is kept, whichever
+/// came first.
+#[test]
+fn the_later_of_two_reports_beside_a_drop_is_kept() {
+    let x = [1; 20];
+    for (first, second) in [((7, 15), (8, 25)), ((8, 25), (7, 15))] {
+        let mut s = mem();
+        confirm(&mut s, A, SIG);
+        drop_by_sizes(&mut s, x, &[SIG]);
+        for (worker, at) in [first, second] {
+            s.tombstone_from_worker(&[x], worker, at).unwrap();
+        }
+        assert!(take_back(&mut s, &[A]).is_empty());
+        let t = s.tombstone_row(&x).unwrap().expect("reported");
+        assert_eq!((t.rule.as_str(), t.at), ("worker-floor:8", 25));
+    }
+}
+
+/// A revoke lets go of a worker's rows and of its reports beside other rows
+/// together, or of neither.
+#[test]
+fn a_revoke_takes_both_kinds_of_reports_or_neither() {
+    let mut s = mem();
+    confirm(&mut s, A, SIG);
+    let (x, y) = ([1; 20], [2; 20]);
+    s.tombstone_from_worker(&[x, y], 7, 15).unwrap();
+    drop_by_sizes(&mut s, x, &[SIG]);
+    let both = "SELECT (SELECT count(*) FROM cs_drop_reports)
+                    + (SELECT count(*) FROM tombstones WHERE rule = 'worker-floor:7')";
+    s.connection()
+        .execute_batch(
+            "CREATE TEMP TRIGGER stop BEFORE DELETE ON main.tombstones
+             BEGIN SELECT RAISE(ABORT, 'stop'); END",
+        )
+        .unwrap();
+    assert!(s.purge_worker_floor(7).is_err());
+    assert_eq!(count(&s, both), 2);
+    s.connection().execute_batch("DROP TRIGGER stop").unwrap();
+    assert_eq!(s.purge_worker_floor(7).unwrap(), [y]);
+    assert_eq!(count(&s, both), 0);
+}
+
 /// With no signature left, a drop that says nothing is released whenever
 /// it's looked for: after a stop between the two steps, or when its own
 /// entry outlasted the last signature.

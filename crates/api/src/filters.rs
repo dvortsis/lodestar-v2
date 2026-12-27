@@ -2328,6 +2328,16 @@ impl FiltersApi {
             .map_err(internal)
     }
 
+    /// Tells intake to refuse those of `hashes` the store holds: before the
+    /// engine lets go of an entry whose hash was given a row in its place.
+    fn hold(&self, store: &Store, hashes: &[[u8; 20]]) -> ApiResult<()> {
+        let mut all = hashes.to_vec();
+        all.extend(store.swarm_partners(hashes).map_err(internal)?);
+        self.held
+            .insert_held(&all, |hs| store.held_among(hs))
+            .map_err(internal)
+    }
+
     /// Tells intake to fetch again those of `hashes` the store no longer
     /// holds, asked under `HeldSet`'s lock: a writer batch that held one
     /// again since the release committed keeps it refused
@@ -2819,6 +2829,7 @@ impl FiltersApi {
                 // The signatures no remaining entry gives go with them, and
                 // of the holds on their hashes only the entries' own.
                 let back = store.take_back_cs(&hs).map_err(internal)?;
+                self.hold(store, &back.own)?;
                 self.engine.update(|c| {
                     for h in &back.own {
                         c.cs.remove_hash(h);
@@ -3046,6 +3057,7 @@ impl FiltersApi {
                 let done = store
                     .resolve_pending_floor(&src, Some(&chosen), *remove, now)
                     .map_err(internal)?;
+                self.hold(store, &done.unblocked)?;
                 // The store holds the floor; the engine follows it, for
                 // what actually left it (an entry another file lists
                 // stays). A list's own layer is rebuilt below.
@@ -7690,6 +7702,47 @@ mod tests {
         api.held.insert(b);
         assert!(api.release(&mut api.store(), a).unwrap());
         assert!(!api.held.contains(&a) && !api.held.contains(&b));
+    }
+
+    /// A hash that something else still holds when its entry goes, taken
+    /// back or settled out of a file, is refused by intake at once: its row
+    /// is new, and the set intake asks doesn't have it.
+    #[test]
+    fn intake_refuses_what_still_holds_once_an_entry_goes() {
+        let (_dir, api, _) = sig_library(&["Plain"]);
+        let (mine, files, free) = ([0x5a; 20], [0x5b; 20], [0x5c; 20]);
+        let hex = |h: [u8; 20]| h.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        {
+            let mut store = api.store();
+            store.report_cs_hashes(&[mine], 1, 1).unwrap();
+            store.sync_floor_file("f.txt", &[files, free], 1).unwrap();
+            store.sync_floor_file("f.txt", &[], 2).unwrap();
+            for h in [mine, files] {
+                store
+                    .connection()
+                    .execute(
+                        "INSERT INTO cs_drop_reports (hash, rule, at)
+                         VALUES (?1, 'worker-floor:7', 5)",
+                        [&h[..]],
+                    )
+                    .unwrap();
+            }
+        }
+        assert!(!api.held.contains(&mine) && !api.held.contains(&files));
+        for change in [
+            Change::RemoveCs1 {
+                hashes: vec![hex(mine)],
+            },
+            Change::ResolveFloorRemoval {
+                source: "file:f.txt".into(),
+                hashes: Some(vec![hex(files), hex(free)]),
+                remove: true,
+            },
+        ] {
+            api.apply(&change, Assessment::default(), 9).unwrap();
+        }
+        assert!(api.held.contains(&mine) && api.held.contains(&files));
+        assert!(!api.held.contains(&free));
     }
 
     /// `correct` marks a new hold before its store write: at the mark the

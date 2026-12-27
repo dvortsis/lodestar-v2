@@ -120,14 +120,15 @@ fn hold_by_sizes(c: &Connection, h: &[u8; 20], at: i64) -> Result<()> {
 
 /// What still holds `h` once a row of its own ended, which was last held at
 /// `at`: a drop by sizes while a signature that matched it is on the floor,
-/// else a worker's report a row replaced. Nothing if it has a row.
-pub(crate) fn uncover(c: &Connection, h: &[u8; 20], at: i64) -> Result<()> {
+/// else a worker's report a row replaced. Nothing if it has a row. Without
+/// `sizes` (what was released is a drop by sizes itself), only the report.
+pub(crate) fn uncover(c: &Connection, h: &[u8; 20], at: i64, sizes: bool) -> Result<()> {
     if c.prepare_cached("SELECT 1 FROM tombstones WHERE hash = ?1")?
         .exists([&h[..]])?
     {
         return Ok(());
     }
-    if founded(c, h)? {
+    if sizes && founded(c, h)? {
         return hold_by_sizes(c, h, at);
     }
     let n = c
@@ -252,7 +253,7 @@ fn release_by(
         gone.extend(copies.into_iter().map(|p| (p, at)));
     }
     for (g, at) in &gone {
-        uncover(tx, g, *at)?;
+        uncover(tx, g, *at, true)?;
     }
     for (g, _) in &gone {
         if !crate::pairs::row_held(tx, g)? {
@@ -333,7 +334,7 @@ impl Store {
                 }
                 // Confirming one took a row that covered a report.
                 for p in &all {
-                    uncover(&tx, p, *at)?;
+                    uncover(&tx, p, *at, true)?;
                 }
                 let mut free = Vec::new();
                 release_by(&tx, &all, ENTRY_RULE, &mut free)?;
@@ -704,32 +705,49 @@ pub(crate) fn carry_first(tx: &Connection, live: &Connection) -> rusqlite::Resul
     Ok(())
 }
 
+/// Before a rollback's copy releases anything: the reports it kept beside a
+/// row go, since only the live store's count ([`carry`]). One that isn't
+/// there has lapsed, or its worker was revoked.
+pub(crate) fn clear_reports(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
+    if has_schema(tx)? && has_schema(live)? {
+        tx.execute("DELETE FROM cs_drop_reports", [])?;
+    }
+    Ok(())
+}
+
 /// After the holds: a rollback's copy takes the sizes of what the live
-/// store's signatures block, and the workers' reports under a drop or an
-/// entry's row, where both stores have them. The reports are the live
-/// store's only: one it doesn't have has lapsed, or its worker was revoked.
+/// store's signatures block, and the workers' reports that a drop, an entry
+/// or its row replaced, where both stores have them. A report that's a row
+/// in the live store is kept beside the copy's own row, if that stayed.
 pub(crate) fn carry(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
     if !has_schema(tx)? || !has_schema(live)? {
         return Ok(());
     }
-    tx.execute("DELETE FROM cs_drop_reports", [])?;
-    let mut add = tx.prepare(&format!(
-        "INSERT OR REPLACE INTO cs_drop_reports (hash, rule, at)
-         SELECT hash, ?2, ?3 FROM tombstones WHERE hash = ?1 AND NOT {}",
-        crate::filter::worker_floor_sql("rule")
-    ))?;
-    let mut stmt = live.prepare(&format!(
-        "SELECT hash, rule, at FROM cs_drop_reports
-         UNION ALL SELECT hash, rule, at FROM tombstones WHERE {}",
-        crate::filter::worker_floor_sql("rule")
-    ))?;
-    let mut rows = stmt.query([])?;
-    while let Some(r) = rows.next()? {
-        add.execute(params![
-            r.get::<_, Vec<u8>>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, i64>(2)?
-        ])?;
+    let worker = crate::filter::worker_floor_sql("rule");
+    for (from, add) in [
+        (
+            "SELECT hash, rule, at FROM cs_drop_reports".to_owned(),
+            "INSERT OR REPLACE INTO cs_drop_reports (hash, rule, at) VALUES (?1, ?2, ?3)"
+                .to_owned(),
+        ),
+        (
+            format!("SELECT hash, rule, at FROM tombstones WHERE {worker}"),
+            format!(
+                "INSERT OR REPLACE INTO cs_drop_reports (hash, rule, at)
+                 SELECT hash, ?2, ?3 FROM tombstones WHERE hash = ?1 AND NOT {worker}"
+            ),
+        ),
+    ] {
+        let mut add = tx.prepare(&add)?;
+        let mut stmt = live.prepare(&from)?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            add.execute(params![
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?
+            ])?;
+        }
     }
     let mut both = tx.prepare("UPDATE cs_hashes SET imported = 1 WHERE hash = ?1")?;
     let mut stmt = live.prepare("SELECT hash FROM cs_hashes WHERE imported")?;

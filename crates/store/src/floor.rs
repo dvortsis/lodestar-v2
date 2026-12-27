@@ -562,7 +562,9 @@ impl Store {
     /// leave the source's pending list. With `remove` they leave the
     /// floor; otherwise they stay in it as ordinary imported entries, no
     /// longer tied to the source. Returns the entries settled, and which
-    /// of them left the floor.
+    /// of them left the floor: what else holds one of those has its row
+    /// again ([`crate::size_drops::uncover`]), and
+    /// [`Store::release_many`] lifts what the entry held.
     pub fn resolve_pending_floor(
         &mut self,
         source: &FloorSource,
@@ -643,6 +645,9 @@ impl Store {
                     }
                 }
             }
+        }
+        for h in &unblocked {
+            crate::size_drops::uncover(&tx, h, at, true)?;
         }
         tx.commit()?;
         if !deleted.is_empty() {

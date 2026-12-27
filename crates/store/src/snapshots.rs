@@ -2009,6 +2009,7 @@ fn purge_one(
             // copy's: the copy's torrents weren't judged by them.
             let gate = crate::filter::gate_differs(&tx, live)?;
             let lists = ListPlan::read(&tx, live)?;
+            crate::size_drops::clear_reports(&tx, live)?;
             release_off(&tx, live, &lists)?;
             carry_holds(&tx, live, &lists)?;
             carry_lists(&tx, live, &lists)?;
@@ -3058,7 +3059,7 @@ fn release_off(tx: &Connection, live: &Connection, lists: &ListPlan) -> rusqlite
             .collect::<rusqlite::Result<Vec<([u8; 20], i64)>>>()?;
         // A drop by sizes under one of them stands again.
         for (h, at) in ended.iter().filter(|_| causes) {
-            crate::size_drops::uncover(tx, h, *at).map_err(crate::pairs::as_sqlite)?;
+            crate::size_drops::uncover(tx, h, *at, true).map_err(crate::pairs::as_sqlite)?;
         }
     }
     Ok(())
@@ -4423,6 +4424,52 @@ mod tests {
                 "SELECT hash, rule FROM cs_drop_reports ORDER BY hash"
             ),
             ["h61 worker-floor:7", "h62 worker-floor:7"]
+        );
+    }
+
+    /// A report only the copy has never becomes a row there: not when the
+    /// rollback itself releases the row over it. The store's report on a
+    /// confirmed hash comes along though that has no row.
+    #[test]
+    fn a_rollback_brings_back_no_report_the_store_let_go_and_loses_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _db) = live(dir.path());
+        let c = store.connection();
+        c.execute(
+            "INSERT INTO pack_switches (id, enabled) VALUES (?1, 0)",
+            [PACK_RULES[0].0],
+        )
+        .unwrap();
+        let note = |c: &Connection, h: u8, rule: &str| {
+            c.execute(
+                "INSERT INTO cs_drop_reports (hash, rule, at) VALUES (?1, ?2, ?3)",
+                params![&[h; 20][..], rule, T],
+            )
+            .unwrap();
+        };
+        note(c, 66, "worker-floor:7");
+        store.report_cs_hashes(&[[66; 20]], 1, T).unwrap();
+        let copy = dir.path().join("reports-gone.tmp");
+        let conn = fixture(&copy, Plan::KNOWN_THROUGH);
+        put_tombstone(
+            &conn,
+            65,
+            &crate::held_rule(PACK_RULES[0].1[0], true),
+            T - 5,
+        );
+        note(&conn, 65, "worker-floor:8");
+        drop(conn);
+        purge_for_restore(store.connection(), &copy, T + DAY).unwrap();
+        assert!(rows(&copy, "SELECT hash, rule FROM tombstones").is_empty());
+        assert_eq!(
+            rows(&copy, "SELECT hash, rule FROM cs_drop_reports"),
+            ["h66 worker-floor:7"]
+        );
+        let mut back = Store::open(&copy, StoreConfig::default()).unwrap();
+        assert!(back.take_back_cs(&[[66; 20]]).unwrap().freed.is_empty());
+        assert_eq!(
+            rows(&copy, "SELECT hash, rule FROM tombstones"),
+            ["h66 worker-floor:7"]
         );
     }
 
