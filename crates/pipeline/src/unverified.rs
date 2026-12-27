@@ -32,6 +32,7 @@
 //! Nothing here logs or returns a claim's text: holds carry rule ids,
 //! evidence codes and sealed names only.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use lodestar_classify::{Correction, FileInfo, Record, classify_corrected};
@@ -512,7 +513,10 @@ pub fn judge_in(
     adult: bool,
     now: i64,
 ) -> Option<Hold> {
-    judge_texts(engine, vec![key], c, context, sealer, adult, now)
+    let crashed = Cell::new(false);
+    let h = judge_texts(engine, &[key], c, context, sealer, adult, now, &crashed);
+    log_crash(&crashed);
+    h
 }
 
 /// [`judge`] for a usenet item's claims (UN-1), which have no swarm hash:
@@ -525,7 +529,10 @@ pub fn judge_usenet(
     adult: bool,
     now: i64,
 ) -> Option<Hold> {
-    judge_texts(engine, Vec::new(), c, None, sealer, adult, now)
+    let crashed = Cell::new(false);
+    let h = judge_texts(engine, &[], c, None, sealer, adult, now, &crashed);
+    log_crash(&crashed);
+    h
 }
 
 /// How firmly a hold on claims holds the key, as the filter ranks its
@@ -544,29 +551,75 @@ fn firmness(h: &Hold) -> impl Ord {
     )
 }
 
+/// Logs once that a claim's judging panicked, if it did.
+fn log_crash(crashed: &Cell<bool>) {
+    if crashed.get() {
+        crate::caught::crashed("claims");
+    }
+}
+
+/// Keeps `h` when it holds more firmly than what's `found`. Whether nothing
+/// holds more firmly than what stands now.
+fn keep(found: &mut Option<Hold>, h: Hold) -> bool {
+    if found.as_ref().is_none_or(|f| firmness(&h) > firmness(f)) {
+        *found = Some(h);
+    }
+    found
+        .as_ref()
+        .is_some_and(|f| f.core && (f.held == Held::Tombstone || f.adult_hold))
+}
+
+/// The firmest hold on any of the claims' texts, whichever comes first.
+/// `crashed` is set when anything of it panicked (a bug): what can't be
+/// judged holds the claims as CS-0a, and a firmer hold found before or on
+/// another text stands.
+#[allow(clippy::too_many_arguments)]
 fn judge_texts(
     engine: &Engine,
-    hashes: Vec<[u8; 20]>,
+    hashes: &[[u8; 20]],
     c: &Claims,
     context: Option<&str>,
     sealer: Option<&Sealer>,
     adult: bool,
     now: i64,
+    crashed: &Cell<bool>,
 ) -> Option<Hold> {
+    let mut found: Option<Hold> = None;
+    let all = crate::caught::unwound(|| {
+        judge_each(
+            &mut found, engine, hashes, c, context, sealer, adult, now, crashed,
+        );
+    });
+    if all.is_err() {
+        crashed.set(true);
+        if let Some(h) = unjudged(engine, hashes) {
+            keep(&mut found, h);
+        }
+    }
+    found
+}
+
+/// Judges each of the claims' texts into `found`.
+#[allow(clippy::too_many_arguments)]
+fn judge_each(
+    found: &mut Option<Hold>,
+    engine: &Engine,
+    hashes: &[[u8; 20]],
+    c: &Claims,
+    context: Option<&str>,
+    sealer: Option<&Sealer>,
+    adult: bool,
+    now: i64,
+    crashed: &Cell<bool>,
+) {
     let files = claimed_files(c);
     let size = c
         .size
         .unwrap_or_else(|| files.iter().map(|f| f.size).fold(0, u64::saturating_add));
-    // The firmest hold on any text stands, whichever comes first.
-    let mut found: Option<Hold> = None;
-    let keep = |found: &mut Option<Hold>, h: Hold| {
-        if found.as_ref().is_none_or(|f| firmness(&h) > firmness(f)) {
-            *found = Some(h);
-        }
-        // Nothing holds more firmly than these.
-        found
-            .as_ref()
-            .is_some_and(|f| f.core && (f.held == Held::Tombstone || f.adult_hold))
+    let judge_text = |text: &str, files: &[FileInfo], size, adult| {
+        judge_text(
+            engine, hashes, text, files, size, sealer, adult, now, crashed,
+        )
     };
     let texts = [
         (c.name.as_deref().unwrap_or(""), true),
@@ -579,23 +632,25 @@ fn judge_texts(
             continue;
         }
         let files: &[FileInfo] = if with_files { &files } else { &[] };
-        let Some(h) = judge_text(engine, &hashes, text, files, size, sealer, adult, now) else {
+        let Some(h) = judge_text(text, files, size, adult) else {
             continue;
         };
         // Too large to judge with its files: the name is judged alone too,
         // and a floor or pattern hit on it holds as on any text.
         if h.too_large() && !files.is_empty() {
-            let alone = judge_text(engine, &hashes, text, &[], size, sealer, adult, now);
+            let alone = judge_text(text, &[], size, adult);
             if let Some(a) = alone.filter(|a| a.core && !a.too_large())
-                && keep(&mut found, a)
+                && keep(found, a)
             {
-                return found;
+                return;
             }
         }
-        if keep(&mut found, h) {
-            return found;
+        if keep(found, h) {
+            return;
         }
     }
+    #[cfg(test)]
+    tests::panic_beside(c);
     // The details section's texts, as names, the same way (ENR-9b).
     for text in c
         .details
@@ -603,11 +658,11 @@ fn judge_texts(
         .map(|d| details_texts(d, &[c.name.as_deref(), context]))
         .unwrap_or_default()
     {
-        let Some(h) = judge_text(engine, &hashes, &text, &[], size, sealer, adult, now) else {
+        let Some(h) = judge_text(&text, &[], size, adult) else {
             continue;
         };
-        if keep(&mut found, h) {
-            return found;
+        if keep(found, h) {
+            return;
         }
     }
     for text in c
@@ -616,14 +671,13 @@ fn judge_texts(
         .map(|a| enrichment_texts(a, context))
         .unwrap_or_default()
     {
-        let Some(h) = judge_text(engine, &hashes, &text, &[], 0, sealer, true, now) else {
+        let Some(h) = judge_text(&text, &[], 0, true) else {
             continue;
         };
-        if keep(&mut found, h) {
-            return found;
+        if keep(found, h) {
+            return;
         }
     }
-    found
 }
 
 /// The texts of an adult-enrichment section that [`judge_in`] judges:
@@ -772,6 +826,9 @@ pub fn judged_len(c: &Claims, context: Option<&str>) -> usize {
 }
 
 /// [`judge`] for one text, as a torrent's name, with `files`.
+/// One whose judging panics (a bug) holds the claims as one too large to
+/// judge does ([`Hold::too_large`]), and sets `crashed`: they're never
+/// stored, and the texts beside it are still judged.
 #[allow(clippy::too_many_arguments)]
 fn judge_text(
     engine: &Engine,
@@ -782,40 +839,66 @@ fn judge_text(
     sealer: Option<&Sealer>,
     adult: bool,
     now: i64,
+    crashed: &Cell<bool>,
 ) -> Option<Hold> {
-    let class = classify_corrected(name, files, Correction::default());
-    let facts = Facts {
-        class: &class,
-        size,
-        piece_len: 0,
-        // A claimed file list is judged as a partial one.
-        flags: lodestar_store::flags::FILES_PARTIAL,
-        discovered_at: now,
-        now,
-    };
-    let item = Item {
-        hashes,
-        name,
-        files,
-        content_type: class.content_type,
-    };
-    let (verdict, fix) = if adult {
-        // A hash on the floor's or a dropping list first, as
-        // `judge_with_rules` does; then both readings.
-        match engine.blocked_hash(hashes) {
-            Some(d) => (
-                lodestar_filter::Verdict {
-                    decision: Some(d),
-                    shadow: Vec::new(),
-                },
-                None,
-            ),
-            None => crate::source_adult::judge(engine, &item, &facts, now, &Other::none()),
+    let judged = crate::caught::unwound(|| {
+        #[cfg(test)]
+        tests::panic_on(name);
+        let class = classify_corrected(name, files, Correction::default());
+        let facts = Facts {
+            class: &class,
+            size,
+            piece_len: 0,
+            // A claimed file list is judged as a partial one.
+            flags: lodestar_store::flags::FILES_PARTIAL,
+            discovered_at: now,
+            now,
+        };
+        let item = Item {
+            hashes,
+            name,
+            files,
+            content_type: class.content_type,
+        };
+        if adult {
+            // A hash on the floor's or a dropping list first, as
+            // `judge_with_rules` does; then both readings.
+            match engine.blocked_hash(hashes) {
+                Some(d) => (
+                    lodestar_filter::Verdict {
+                        decision: Some(d),
+                        shadow: Vec::new(),
+                    },
+                    None,
+                ),
+                None => crate::source_adult::judge(engine, &item, &facts, now, &Other::none()),
+            }
+        } else {
+            judge_with_rules(engine, &item, &class, &facts, now)
         }
-    } else {
-        judge_with_rules(engine, &item, &class, &facts, now)
-    };
-    let d = verdict.decision?;
+    });
+    let (verdict, fix) = judged.unwrap_or_else(|_| {
+        crashed.set(true);
+        (crate::caught::cannot_judge(engine, hashes), None)
+    });
+    hold_of(hashes, name, verdict.decision?, fix, sealer)
+}
+
+/// The hold on claims under `hashes` that can't be judged (a bug): the hash
+/// lists' own, else CS-0a.
+fn unjudged(engine: &Engine, hashes: &[[u8; 20]]) -> Option<Hold> {
+    let d = crate::caught::cannot_judge(engine, hashes).decision?;
+    hold_of(hashes, "", d, None, None)
+}
+
+/// `d` on a claim's text `name` as a hold, if it's one that holds claims.
+fn hold_of(
+    hashes: &[[u8; 20]],
+    name: &str,
+    d: lodestar_filter::Decision,
+    fix: Option<bool>,
+    sealer: Option<&Sealer>,
+) -> Option<Hold> {
     let core = matches!(d.rule, RuleRef::Core(_));
     let action = match d.action {
         Action::Drop => Action::Drop,
@@ -933,6 +1016,155 @@ pub fn is_identification(d: &Discovery, enrichers: crate::adult_enrich::EnrichSo
         })
 }
 
+/// What judging one discovery's claims came to ([`judge_found`]).
+enum Found<'a> {
+    /// It claims nothing.
+    Nothing,
+    /// Nothing of it is stored or held: counted here.
+    Not(&'a AtomicU64),
+    /// Stored; a bare sighting without claims.
+    Keep(Option<Claims>),
+    /// An enrichment match, or an identification (`true`), for the stored
+    /// torrent of this id.
+    Match(Claims, i64, bool),
+    Hold(Hold),
+}
+
+/// Judges what `d` claims, and reads what that needs: it writes nothing.
+fn judge_found<'a>(
+    store: &mut Store,
+    engine: &Engine,
+    ctx: Ctx<'_>,
+    d: &Discovery,
+    stats: &'a UnverifiedStats,
+    now: i64,
+) -> Result<Found<'a>, lodestar_store::Error> {
+    let Some(mut c) = store_claims(d) else {
+        return Ok(Found::Nothing);
+    };
+    #[cfg(test)]
+    tests::panic_reading(&c);
+    if c.check().is_err() {
+        return Ok(Found::Not(&stats.invalid));
+    }
+    // A usenet result (UN-1): judged by its claims alone, since it has
+    // no swarm hash, and never an enrichment answer about a stored
+    // torrent. Any hold stores nothing: the store has no hold for a
+    // usenet key, so it's judged again when it's found again.
+    if d.found.is_usenet() {
+        c.adult = None;
+        let adult = ctx.adult.has(d.source);
+        return Ok(match judge_usenet(engine, &c, ctx.sealer, adult, now) {
+            // Counted as the BitTorrent path counts: the floor or the
+            // core as held (though nothing is written, UN-0's gap),
+            // any other rule as dropped.
+            Some(h) if h.core => Found::Not(&stats.held),
+            Some(_) => Found::Not(&stats.dropped),
+            None => Found::Keep(Some(c)),
+        });
+    }
+    // Only an enrichment source may attach an adult section (ENR-1b).
+    // Any other source's claims go on without it, by the usual path.
+    if c.adult.is_some() && !ctx.enrichers.has(d.source) {
+        c.adult = None;
+        if c == Claims::default() {
+            // An enrichment source that isn't listed (the torrent cache,
+            // or a plugin the host forgot to list): its answers aren't
+            // finds, so nothing is stored and it gains no bit (#502).
+            if ctx.enrichers.of_kind(d.source) {
+                return Ok(Found::Not(&stats.refused));
+            }
+            // Nothing else was claimed: what's left is a bare sighting
+            // of the key, stored and counted as one (ENR-1c). On a
+            // stored torrent the source gains its bit (so an
+            // always-adult source's mask applies) and it's a
+            // rediscovery; a key nothing stores is refused, since the
+            // writer doesn't fetch.
+            return Ok(Found::Keep(None));
+        }
+    }
+    let adult = ctx.adult.has(d.source);
+    // An identification (ENR-10) takes the same path as an adult match,
+    // and is refused on a private torrent too: the runtime never asks
+    // about one, so an answer for it is stale or forged.
+    let identification = c.adult.is_none() && is_identification(d, ctx.enrichers);
+    // A listed adult-enrichment source's consent withdrawn since the
+    // lookup: nothing of its answer is stored (ENR-G). Judged again
+    // inside the write's transaction below, so a withdrawal between
+    // the two can't let it through.
+    if c.adult.is_some()
+        && let Some(consent) = ctx.consent
+        && !consent.met(store, d.source)?
+    {
+        return Ok(Found::Not(&stats.refused));
+    }
+    // An adult-enrichment match (ENR-1) is only ever about a stored,
+    // verified torrent, looked up by the enrichment runtime: one for
+    // any other key, or through a private source, is refused.
+    let on = if c.adult.is_some() || identification {
+        let id = if d.found.private_source {
+            None
+        } else {
+            store.find(&d.found.key)?
+        };
+        // The stored row whether or not it's served: an adult section
+        // is judged against it (and may hold it) while it waits to be
+        // judged. An identification is refused for one that waits, as
+        // for a private one: nothing is shown with it meanwhile.
+        let row = match id {
+            Some(id) => store.torrent_any(id)?,
+            None => None,
+        };
+        let Some(row) =
+            row.filter(|r| !identification || r.flags & (flags::PRIVACY | flags::UNSERVED) == 0)
+        else {
+            return Ok(Found::Not(&stats.refused));
+        };
+        // An identification for an item that's Adult now, by any
+        // reading the runtime's gate uses, under the filter as it is
+        // now: refused, so a general service's answer never sits on an
+        // adult item (Q5), however the item became adult meanwhile.
+        if identification {
+            let live = ctx.filter.map(Handle::current);
+            let engine = live.as_deref().unwrap_or(engine);
+            // One that can't be read is taken as adult.
+            let adult = crate::caught::judged("stored", || {
+                #[cfg(test)]
+                crate::caught::tests::crash(store, "adult_now");
+                crate::identify::adult_now(store, engine, ctx.adult, row.id, now)
+            });
+            if adult.unwrap_or(Ok(true))? {
+                return Ok(Found::Not(&stats.refused));
+            }
+        }
+        Some((row.id, Some(row.name)))
+    } else {
+        None
+    };
+    // A details section is judged with the verified name of a torrent
+    // stored under the key too, as an adult section is (ENR-9b).
+    let verified = match (&on, &c.details) {
+        (None, Some(_)) => match store.find(&d.found.key)? {
+            Some(id) => store.torrent_any(id)?.map(|r| r.name),
+            None => None,
+        },
+        _ => None,
+    };
+    let context = on
+        .as_ref()
+        .and_then(|(_, name)| name.as_deref())
+        .or(verified.as_deref());
+    Ok(
+        match judge_in(engine, d.found.key.0, &c, context, ctx.sealer, adult, now) {
+            Some(h) => Found::Hold(h),
+            None => match on {
+                Some((id, _)) => Found::Match(c, id, identification),
+                None => Found::Keep(Some(c)),
+            },
+        },
+    )
+}
+
 /// Judges a batch of discoveries with claims and stores what the rules
 /// let through: holds first (calling `mark` with their hashes just before
 /// the write, `2026-10-31-B-held-precommit.md`), then the items, one
@@ -958,127 +1190,32 @@ pub fn ingest(
     let mut matches: Vec<(&Discovery, Claims, i64, bool)> = Vec::new();
     let mut holds: Vec<Hold> = Vec::new();
     for d in found {
-        let Some(mut c) = store_claims(d) else {
-            continue;
-        };
-        if c.check().is_err() {
-            UnverifiedStats::add(&stats.invalid, 1);
-            continue;
-        }
-        // A usenet result (UN-1): judged by its claims alone, since it has
-        // no swarm hash, and never an enrichment answer about a stored
-        // torrent. Any hold stores nothing: the store has no hold for a
-        // usenet key, so it's judged again when it's found again.
-        if d.found.is_usenet() {
-            c.adult = None;
-            let adult = ctx.adult.has(d.source);
-            match judge_usenet(engine, &c, ctx.sealer, adult, now) {
-                // Counted as the BitTorrent path counts: the floor or the
-                // core as held (though nothing is written, UN-0's gap),
-                // any other rule as dropped.
-                Some(h) if h.core => UnverifiedStats::add(&stats.held, 1),
-                Some(_) => UnverifiedStats::add(&stats.dropped, 1),
-                None => keep.push((d, Some(c))),
+        // What panics (a bug) can't be judged: its claims go as those too
+        // large to judge do, and the rest of the batch is judged.
+        let one =
+            crate::caught::judged("claims", || judge_found(store, engine, ctx, d, stats, now));
+        let one = match one {
+            Some(one) => one?,
+            None if d.found.is_usenet() => Found::Not(&stats.dropped),
+            None => {
+                unjudged(engine, &[d.found.key.0]).map_or(Found::Not(&stats.dropped), Found::Hold)
             }
-            continue;
-        }
-        // Only an enrichment source may attach an adult section (ENR-1b).
-        // Any other source's claims go on without it, by the usual path.
-        if c.adult.is_some() && !ctx.enrichers.has(d.source) {
-            c.adult = None;
-            if c == Claims::default() {
-                // An enrichment source that isn't listed (the torrent cache,
-                // or a plugin the host forgot to list): its answers aren't
-                // finds, so nothing is stored and it gains no bit (#502).
-                if ctx.enrichers.of_kind(d.source) {
-                    UnverifiedStats::add(&stats.refused, 1);
-                    continue;
-                }
-                // Nothing else was claimed: what's left is a bare sighting
-                // of the key, stored and counted as one (ENR-1c). On a
-                // stored torrent the source gains its bit (so an
-                // always-adult source's mask applies) and it's a
-                // rediscovery; a key nothing stores is refused, since the
-                // writer doesn't fetch.
-                keep.push((d, None));
+        };
+        let mut h = match one {
+            Found::Nothing => continue,
+            Found::Not(counter) => {
+                UnverifiedStats::add(counter, 1);
                 continue;
             }
-        }
-        let adult = ctx.adult.has(d.source);
-        // An identification (ENR-10) takes the same path as an adult match,
-        // and is refused on a private torrent too: the runtime never asks
-        // about one, so an answer for it is stale or forged.
-        let identification = c.adult.is_none() && is_identification(d, ctx.enrichers);
-        // A listed adult-enrichment source's consent withdrawn since the
-        // lookup: nothing of its answer is stored (ENR-G). Judged again
-        // inside the write's transaction below, so a withdrawal between
-        // the two can't let it through.
-        if c.adult.is_some()
-            && let Some(consent) = ctx.consent
-            && !consent.met(store, d.source)?
-        {
-            UnverifiedStats::add(&stats.refused, 1);
-            continue;
-        }
-        // An adult-enrichment match (ENR-1) is only ever about a stored,
-        // verified torrent, looked up by the enrichment runtime: one for
-        // any other key, or through a private source, is refused.
-        let on = if c.adult.is_some() || identification {
-            let id = if d.found.private_source {
-                None
-            } else {
-                store.find(&d.found.key)?
-            };
-            // The stored row whether or not it's served: an adult section
-            // is judged against it (and may hold it) while it waits to be
-            // judged. An identification is refused for one that waits, as
-            // for a private one: nothing is shown with it meanwhile.
-            let row = match id {
-                Some(id) => store.torrent_any(id)?,
-                None => None,
-            };
-            let Some(row) = row
-                .filter(|r| !identification || r.flags & (flags::PRIVACY | flags::UNSERVED) == 0)
-            else {
-                UnverifiedStats::add(&stats.refused, 1);
+            Found::Keep(c) => {
+                keep.push((d, c));
                 continue;
-            };
-            // An identification for an item that's Adult now, by any
-            // reading the runtime's gate uses, under the filter as it is
-            // now: refused, so a general service's answer never sits on an
-            // adult item (Q5), however the item became adult meanwhile.
-            if identification {
-                let live = ctx.filter.map(Handle::current);
-                let engine = live.as_deref().unwrap_or(engine);
-                if crate::identify::adult_now(store, engine, ctx.adult, row.id, now)? {
-                    UnverifiedStats::add(&stats.refused, 1);
-                    continue;
-                }
             }
-            Some((row.id, Some(row.name)))
-        } else {
-            None
-        };
-        // A details section is judged with the verified name of a torrent
-        // stored under the key too, as an adult section is (ENR-9b).
-        let verified = match (&on, &c.details) {
-            (None, Some(_)) => match store.find(&d.found.key)? {
-                Some(id) => store.torrent_any(id)?.map(|r| r.name),
-                None => None,
-            },
-            _ => None,
-        };
-        let context = on
-            .as_ref()
-            .and_then(|(_, name)| name.as_deref())
-            .or(verified.as_deref());
-        let Some(mut h) = judge_in(engine, d.found.key.0, &c, context, ctx.sealer, adult, now)
-        else {
-            match on {
-                Some((id, _)) => matches.push((d, c, id, identification)),
-                None => keep.push((d, Some(c))),
+            Found::Match(c, id, identification) => {
+                matches.push((d, c, id, identification));
+                continue;
             }
-            continue;
+            Found::Hold(h) => h,
         };
         // Claims the core holds as CS-0a hold only the claims, on any key:
         // they go as for a rule below, and the key's verified metadata is
@@ -1241,7 +1378,13 @@ pub fn ingest(
         // backfill applies the match instead.
         let ids = out.matched.clone();
         let deferred = match ctx.filter {
-            Some(filter) => match crate::enrich::apply_matches(store, &ids, filter, ctx.adult, now)
+            // What panics is left to the backfill, as what fails is.
+            Some(filter) => match crate::caught::judged("stored", || {
+                #[cfg(test)]
+                crate::caught::tests::crash(store, "apply_matches");
+                crate::enrich::apply_matches(store, &ids, filter, ctx.adult, now)
+            })
+            .unwrap_or(Err(lodestar_store::Error::Panicked))
             {
                 Ok(m) => !m.deferred.is_empty(),
                 // Marked if it can be; the flag starts a pass either way.
@@ -1502,6 +1645,10 @@ pub(crate) fn judge_claims_of(
 ///   claims, since the torrent's verified metadata is judged on its own
 ///   (claims never override it).
 ///
+/// One whose judging panics (a bug) goes as one too large to judge does,
+/// and the rest of the page is judged. A panic in the store's own write is
+/// the page's error, as any failed write is.
+///
 /// Memory is one page: at most [`REFILE_PAGE`] rows and SRC-1's
 /// `PAGE_BYTES` (8 MiB) of decoded claims plus one row.
 #[allow(clippy::too_many_arguments)]
@@ -1539,13 +1686,25 @@ pub fn refile_step(
             // Up to the judging budget: the rest is the next step's.
             let (mut judged, mut spent, mut last) = (Vec::new(), 0usize, last);
             for (n, i) in page.iter().enumerate() {
-                let cost = i.claims.as_ref().map_or(0, |c| judged_len(c, None));
-                if n > 0 && spent.saturating_add(cost) > REFILE_JUDGED_BYTES {
-                    last = page[n - 1].id;
-                    break;
+                let one = crate::caught::judged("claims", || {
+                    #[cfg(test)]
+                    i.claims.iter().for_each(tests::panic_reading);
+                    let cost = i.claims.as_ref().map_or(0, |c| judged_len(c, None));
+                    if n > 0 && spent.saturating_add(cost) > REFILE_JUDGED_BYTES {
+                        return None;
+                    }
+                    spent = spent.saturating_add(cost);
+                    Some(judge_item(&engine, i, ctx, now))
+                });
+                match one {
+                    Some(Some(j)) => judged.extend(j),
+                    Some(None) => {
+                        last = page[n - 1].id;
+                        break;
+                    }
+                    // It can't be judged, so it can't be kept.
+                    None => judged.push((i.id, None)),
                 }
-                spent = spent.saturating_add(cost);
-                judged.extend(judge_item(&engine, i, ctx, now));
             }
             let refiled: Vec<RefiledUnverified<'_>> = judged
                 .iter()
@@ -1603,44 +1762,57 @@ pub fn refile_step(
                     judged.push((c.torrent_id, c.source, None));
                     continue;
                 };
-                let Some(hashes) = store.torrent_swarm_hashes(c.torrent_id)? else {
-                    continue;
-                };
-                // Claims an always-adult source made: judged as adult too.
-                let adult = ctx.adult.has(c.source);
-                // An enrichment match or a details section is judged with
-                // the torrent's name, as at ingest (ENR-1, ENR-9b).
-                let context = if claims.adult.is_some() || claims.details.is_some() {
-                    store.torrent_any(c.torrent_id)?.map(|r| r.name)
-                } else {
-                    None
-                };
-                // Up to the judging budget: the rest is the next step's.
-                let cost = judged_len(claims, context.as_deref());
-                if n > 0 && spent.saturating_add(cost) > REFILE_JUDGED_BYTES {
-                    let prev = &page[n - 1];
-                    last = (prev.torrent_id, prev.source.get());
-                    break;
-                }
-                spent = spent.saturating_add(cost);
-                let found = judge_hashes(
-                    &engine,
-                    &hashes,
-                    claims,
-                    context.as_deref(),
-                    ctx.sealer,
-                    adult,
-                    now,
-                );
-                if let Some(mut h) = found {
+                let one = crate::caught::judged("claims", || {
+                    #[cfg(test)]
+                    tests::panic_reading(claims);
+                    let Some(hashes) = store.torrent_swarm_hashes(c.torrent_id)? else {
+                        return Ok(OnTorrent::Kept);
+                    };
+                    // Claims an always-adult source made: judged as adult
+                    // too.
+                    let adult = ctx.adult.has(c.source);
+                    // An enrichment match or a details section is judged
+                    // with the torrent's name, as at ingest (ENR-1, ENR-9b).
+                    let context = if claims.adult.is_some() || claims.details.is_some() {
+                        store.torrent_any(c.torrent_id)?.map(|r| r.name)
+                    } else {
+                        None
+                    };
+                    // Up to the judging budget: the rest is the next step's.
+                    let cost = judged_len(claims, context.as_deref());
+                    if n > 0 && spent.saturating_add(cost) > REFILE_JUDGED_BYTES {
+                        return Ok(OnTorrent::Later);
+                    }
+                    spent = spent.saturating_add(cost);
+                    let found = judge_hashes(
+                        &engine,
+                        &hashes,
+                        claims,
+                        context.as_deref(),
+                        ctx.sealer,
+                        adult,
+                        now,
+                    );
                     // Only the floor and the core hold a stored torrent on
                     // a claim; any other rule, or claims too large to
                     // judge, only takes the claims away.
-                    let hold = (h.core && !h.too_large()).then(|| {
-                        h.hashes = hashes.clone();
-                        h
-                    });
-                    judged.push((c.torrent_id, c.source, hold));
+                    Ok::<_, lodestar_store::Error>(found.map_or(OnTorrent::Kept, |mut h| {
+                        OnTorrent::Taken((h.core && !h.too_large()).then(|| {
+                            h.hashes = hashes;
+                            Box::new(h)
+                        }))
+                    }))
+                });
+                match one.unwrap_or(Ok(OnTorrent::Taken(None)))? {
+                    OnTorrent::Kept => {}
+                    OnTorrent::Taken(hold) => {
+                        judged.push((c.torrent_id, c.source, hold.map(|h| *h)));
+                    }
+                    OnTorrent::Later => {
+                        let prev = &page[n - 1];
+                        last = (prev.torrent_id, prev.source.get());
+                        break;
+                    }
                 }
             }
             let refiled: Vec<RefiledClaims<'_>> = judged
@@ -1666,6 +1838,8 @@ pub fn refile_step(
             if !held.is_empty() {
                 mark(store, &held);
             }
+            #[cfg(test)]
+            crate::caught::tests::crash(store, "refile_claims");
             let Some(done) = store.refile_claims(&refiled, current)? else {
                 return Ok(rejected);
             };
@@ -1677,6 +1851,15 @@ pub fn refile_step(
             Ok(step)
         }
     }
+}
+
+/// What judging one claim on a stored torrent came to.
+enum OnTorrent {
+    Kept,
+    /// Taken off, and the torrent held with it when there's a hold.
+    Taken(Option<Box<Hold>>),
+    /// Past the step's budget: the next one judges it.
+    Later,
 }
 
 /// Whether an item that loses its claims without a hold keeps its row:
@@ -1731,14 +1914,21 @@ fn judge_hashes(
     adult: bool,
     now: i64,
 ) -> Option<Hold> {
-    let first = *hashes.first()?;
-    let mut h = judge_in(engine, first, c, context, sealer, adult, now);
-    for &other in &hashes[1..] {
-        if h.is_some() {
+    let crashed = Cell::new(false);
+    let of = |hash: &[u8; 20]| {
+        let hash = std::slice::from_ref(hash);
+        judge_texts(engine, hash, c, context, sealer, adult, now, &crashed)
+    };
+    let mut h = of(hashes.first()?);
+    for other in &hashes[1..] {
+        // Claims that can't be judged are still looked up under the rest: a
+        // hold on one of those hashes stands before that.
+        if h.as_ref().is_some_and(|h| !h.too_large()) {
             break;
         }
-        h = judge_in(engine, other, c, context, sealer, adult, now);
+        h = of(other).or(h);
     }
+    log_crash(&crashed);
     h
 }
 
@@ -1829,6 +2019,53 @@ pub fn with_mismatch(p: &Prepared, verified: &[FileInfo], c: &Claims) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The word that makes judging the text it's in panic, for the tests.
+    pub(super) const PANICS: &str = "panicword";
+
+    /// The word that makes judging the claims with it in a name panic beside
+    /// their texts, after those were judged.
+    pub(super) const PANICS_BESIDE: &str = "panicbeside";
+
+    /// The word that makes reading what the claims with it in a name are
+    /// judged by panic.
+    pub(super) const PANICS_READING: &str = "panicreading";
+
+    fn named(c: &Claims, word: &str) -> bool {
+        c.name.as_deref().is_some_and(|n| n.contains(word))
+    }
+
+    pub(super) fn panic_beside(c: &Claims) {
+        assert!(!named(c, PANICS_BESIDE), "injected");
+    }
+
+    pub(super) fn panic_reading(c: &Claims) {
+        assert!(!named(c, PANICS_READING), "injected");
+    }
+
+    pub(super) fn panic_on(text: &str) {
+        assert!(!text.contains(PANICS), "injected");
+    }
+
+    /// Claims on a hybrid that can't be judged are looked up under its
+    /// other hash too: a list's hold on that one stands.
+    #[test]
+    fn a_hold_on_either_hash_stands_when_judging_panics() {
+        let mut e = (*crate::default_filter().current()).clone();
+        let listed = [2; 20];
+        e.core
+            .cs
+            .add_hash(listed, lodestar_filter::Origin::Imported);
+        let c = Claims {
+            name: Some(format!("Garden {PANICS}")),
+            ..Claims::default()
+        };
+        for hashes in [[[1; 20], listed], [listed, [1; 20]]] {
+            let h = judge_hashes(&e, &hashes, &c, None, None, false, 0).unwrap();
+            assert!(h.core && !h.too_large(), "{}", h.rule);
+            assert_eq!(h.held, Held::Tombstone);
+        }
+    }
 
     #[test]
     fn claimed_paths_split_on_either_separator() {

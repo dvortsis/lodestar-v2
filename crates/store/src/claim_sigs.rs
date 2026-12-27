@@ -13,7 +13,8 @@ use rusqlite::functions::{Context, FunctionFlags};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{Result, Store, claims};
+use crate::{Error, Result, Store, claims};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
 /// The table's row for a claim that doesn't decode: every lookup finds it,
@@ -45,10 +46,13 @@ pub(crate) fn register(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 fn of_blob(data: &[u8]) -> Option<i64> {
-    match claims::decode(data) {
+    // A file list that makes this panic (a bug) counts as one that doesn't
+    // decode: whoever looks for a key judges those claims.
+    catch_unwind(|| match claims::decode(data) {
         Ok(c) => payload_sig(&c.file_infos()).map(|sig| sig as i64),
         Err(_) => Some(UNREAD),
-    }
+    })
+    .unwrap_or(Some(UNREAD))
 }
 
 fn setting(c: &Connection, key: &str) -> rusqlite::Result<i64> {
@@ -143,9 +147,10 @@ const FILL_CHECKPOINT: i64 = 1;
 impl Fill {
     /// Reads or writes up to `limit` claims, and takes no more of them
     /// after `time`. `true` once every claim is in the table. After an
-    /// error, the next step goes on from the store's place.
+    /// error or a panic (a bug), the next step goes on from the store's place.
     pub fn step(&mut self, store: &mut Store, limit: usize, time: Duration) -> Result<bool> {
-        let done = self.try_step(store, limit.max(1), time);
+        let step = AssertUnwindSafe(|| self.try_step(store, limit.max(1), time));
+        let done = catch_unwind(step).unwrap_or(Err(Error::Panicked));
         if done.is_err() {
             *self = Fill {
                 batch_size: self.batch_size,
@@ -229,7 +234,8 @@ impl Fill {
             .conn
             .pragma_query_value(None, "wal_autocheckpoint", |r| r.get(0))?;
         few(&store.conn, FILL_CHECKPOINT)?;
-        let wrote = (|| -> Result<()> {
+        // Put back whatever happens, a panic included.
+        let wrote = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
             let tx = crate::begin_write(&mut store.conn)?;
             {
                 let mut add = tx.prepare_cached(
@@ -249,9 +255,9 @@ impl Fill {
                 put(&tx, PLACE_KEY, through)?;
             }
             Ok(tx.commit()?)
-        })();
+        }));
         few(&store.conn, own)?;
-        wrote?;
+        wrote.unwrap_or(Err(Error::Panicked))?;
         self.written = to;
         if to < self.batch.len() {
             return Ok(false);

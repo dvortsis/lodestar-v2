@@ -147,8 +147,16 @@ pub(crate) fn of_stored(
         return Ok(None);
     }
     let layout = layout(u64::try_from(piece_len).unwrap_or(0), flags);
-    match crate::filter::files_bounded_in(tx, codec, id, &BOUND) {
-        Ok(tree) => Ok(tree.and_then(|t| of_files(&t.files, layout))),
+    // Nor does one whose reading panics (a bug) keep the hold from being
+    // written.
+    let read = std::panic::AssertUnwindSafe(|| {
+        #[cfg(test)]
+        crate::tests::panic_where("list");
+        let tree = crate::filter::files_bounded_in(tx, codec, id, &BOUND)?;
+        Ok(tree.and_then(|t| of_files(&t.files, layout)))
+    });
+    match std::panic::catch_unwind(read).unwrap_or(Err(Error::Panicked)) {
+        Ok(sig) => Ok(sig),
         Err(Error::Sqlite(e)) => Err(Error::Sqlite(e)),
         Err(_) => {
             UNREADABLE.fetch_add(1, Ordering::Relaxed);
