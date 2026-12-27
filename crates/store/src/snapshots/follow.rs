@@ -1171,6 +1171,24 @@ mod tests {
         assert!(unreadable_choices(s.live.connection()).unwrap().is_empty());
     }
 
+    /// The next id is never below the lowest the store may issue either.
+    /// v0.5.1 doesn't read `workers.next_floor`, so there it's this row
+    /// that says it.
+    #[test]
+    fn the_next_worker_id_is_past_the_stores_floor() {
+        let s = stores();
+        for (k, v) in cluster(1, 4, &[]) {
+            set(s.live.connection(), &k, v);
+        }
+        set(s.live.connection(), purges::NEXT_WORKER_FLOOR_KEY, 9);
+        for version in versions() {
+            for then in [vec![], cluster(1, 3, &[])] {
+                let copy = restored_over(&s, version, &then);
+                assert_eq!(get(&copy, NEXT), text("9"), "v{version} {then:?}");
+            }
+        }
+    }
+
     /// With one row that can't be read the copy gets no cluster, and the
     /// next one starts past every id issued. The log names it.
     #[test]

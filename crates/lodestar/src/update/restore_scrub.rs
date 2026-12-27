@@ -28,9 +28,9 @@ use crate::cli::util;
 
 /// What a restore does to the settings ([`snapshots::purge_for_restore`]),
 /// as every command that asks before one says it.
-pub const SETTINGS: &str = "Alerts, collections and API keys added since then are lost too. \
-     Your settings, sources, connected apps, companions, workers and filter rules stay as they are \
-     now.";
+pub const SETTINGS: &str = "Alerts, collections, marks on torrents and API keys added since then \
+     are lost too. Your settings, sources, connected apps, companions, workers and filter rules \
+     stay as they are now. Child-safety rules you switched off since come back on.";
 /// What to do before going back to a version without the VPN interface
 /// setting.
 pub const KILL_SWITCH: &str = "If you use a VPN, turn on its kill switch first.";

@@ -1257,7 +1257,7 @@ describe('the Updates screen', () => {
 			await fireEvent.click(await screen.findByTestId('updates-rollback'));
 			const first = await screen.findByTestId('password-dialog-body-0');
 			expect(first.textContent).toContain(
-				'Your settings, sources, connected apps, companions, workers and filter rules stay as they are now.'
+				'Your settings, sources, connected apps, companions, workers and filter rules stay as they are now. Child-safety rules you switched off since come back on.'
 			);
 			const body = screen.getAllByTestId(/^password-dialog-body-/).map((p) => p.textContent);
 			expect(body.slice(1)).toEqual([
@@ -1305,7 +1305,8 @@ describe('the Updates screen', () => {
 			const texts = {
 				all: 'settings and data changed since then are lost',
 				most: 'most settings go back to what they were',
-				library: 'alerts, collections and API keys added since then are lost. Your settings,',
+				library:
+					'alerts, collections, marks on torrents and API keys added since then are lost. Your settings,',
 				check: 'Check VPN interface in Settings afterwards.',
 				lacks: `Version ${to === 'image' ? image : to} can't limit crawling to a VPN interface`
 			};
