@@ -182,6 +182,14 @@ fn not_found(code: &'static str, message: &'static str) -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, code, message)
 }
 
+/// `hashes` and those paired with one, which their holds cover too: read
+/// before a release, which can drop the pair with the hold.
+fn with_partners(store: &Store, hashes: &[[u8; 20]]) -> ApiResult<Vec<[u8; 20]>> {
+    let mut all = hashes.to_vec();
+    all.extend(store.swarm_partners(hashes).map_err(internal)?);
+    Ok(all)
+}
+
 fn conflict(code: &'static str, message: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::CONFLICT, code, message.into())
 }
@@ -2208,8 +2216,9 @@ impl FiltersApi {
     /// a spam rule hid, so its clones follow it. Returns whether there was
     /// anything to release.
     fn release(&self, store: &mut Store, hash: [u8; 20]) -> ApiResult<bool> {
+        let covered = with_partners(store, &[hash])?;
         let had = store.release(&hash).map_err(internal)?;
-        self.unhold(store, &[hash])?;
+        self.unhold(store, &covered)?;
         let followed = self.release_clones(store, &[hash], None)?;
         Ok(had || followed > 0)
     }
@@ -2356,8 +2365,9 @@ impl FiltersApi {
     /// [`release`](Self::release) for many hashes: one transaction and one
     /// WAL scrub in the store, not one per hash.
     fn release_many(&self, store: &mut Store, hashes: &[[u8; 20]]) -> ApiResult<()> {
+        let covered = with_partners(store, hashes)?;
         store.release_many(hashes).map_err(internal)?;
-        self.unhold(store, hashes)?;
+        self.unhold(store, &covered)?;
         self.release_clones(store, hashes, None).map(|_| ())
     }
 
@@ -7677,31 +7687,63 @@ mod tests {
         assert_eq!(r.unwrap().held_by.as_deref(), Some("U-1"));
     }
 
-    /// A hold counts for the hash paired with its own, and a release lets
-    /// intake fetch both again.
+    /// A hold counts for the hash paired with its own, and a release, by
+    /// hash, of many, of a rule or by judging again, lets intake fetch both again, whether
+    /// the pair's record stays (the core's hold) or goes with the hold.
     #[test]
     fn a_release_lets_both_hashes_be_fetched() {
-        let (_dir, api, _) = sig_library(&["Plain"]);
         let (a, b) = ([0x5a; 20], [0x5b; 20]);
-        {
-            let store = api.store();
-            let c = store.connection();
-            c.execute(
-                "INSERT INTO swarm_pair_keys (k, sealed)
-                 VALUES (pair_k(?1), pair_open(?1, ?2)), (pair_k(?2), pair_open(?2, ?1))",
-                [&a[..], &b[..]],
-            )
-            .unwrap();
-            c.execute(
-                "INSERT INTO tombstones (hash, rule, at) VALUES (?1, 'CS-4a', 0)",
-                [&a[..]],
-            )
-            .unwrap();
+        for (rule, table, how) in [
+            ("CS-4a", "tombstones", 0),
+            ("P-1", "tombstones", 0),
+            ("P-1", "quarantine", 0),
+            ("P-1", "tombstones", 1),
+            ("P-1", "tombstones", 2),
+            ("P-1", "quarantine", 2),
+            ("P-1", "quarantine", 3),
+        ] {
+            let (_dir, api, _) = sig_library(&["Plain"]);
+            {
+                let store = api.store();
+                let c = store.connection();
+                c.execute(
+                    "INSERT INTO swarm_pair_keys (k, sealed)
+                     VALUES (pair_k(?1), pair_open(?1, ?2)), (pair_k(?2), pair_open(?2, ?1))",
+                    [&a[..], &b[..]],
+                )
+                .unwrap();
+                let ends = if table == "quarantine" {
+                    ", expires_at"
+                } else {
+                    ""
+                };
+                let end = if table == "quarantine" { ", 1" } else { "" };
+                c.execute(
+                    &format!("INSERT INTO {table} (hash, rule, at{ends}) VALUES (?1, ?2, 0{end})"),
+                    lodestar_store::rusqlite::params![&a[..], rule],
+                )
+                .unwrap();
+            }
+            api.held.insert(a);
+            api.held.insert(b);
+            match how {
+                0 => assert!(api.release(&mut api.store(), a).unwrap()),
+                1 => api.release_many(&mut api.store(), &[a]).unwrap(),
+                2 => {
+                    let n = api.release_rules(&mut api.store(), &[rule.into()]);
+                    assert_eq!(n.unwrap(), 1);
+                }
+                _ => {
+                    let mut done = Default::default();
+                    api.rejudge(rule, (0, 1), 2, &mut done).unwrap();
+                    assert_eq!(done.released, 1);
+                }
+            }
+            assert!(
+                !api.held.contains(&a) && !api.held.contains(&b),
+                "{rule} in {table}, {how}"
+            );
         }
-        api.held.insert(a);
-        api.held.insert(b);
-        assert!(api.release(&mut api.store(), a).unwrap());
-        assert!(!api.held.contains(&a) && !api.held.contains(&b));
     }
 
     /// A hash that something else still holds when its entry goes, taken

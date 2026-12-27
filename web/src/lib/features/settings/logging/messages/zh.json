@@ -611,6 +611,8 @@
 	"settings_logging_ev_pipeline_cs_origin_unknown_h": "某条共享规则来自 Lodestar 不认识的来源。",
 	"settings_logging_ev_pipeline_starting_n": "流程正在启动",
 	"settings_logging_ev_pipeline_starting_h": "处理流程正在启动。",
+	"settings_logging_ev_pipeline_pair_records_checked_n": "已检查混合种子记录",
+	"settings_logging_ev_pipeline_pair_records_checked_h": "Lodestar 删除了不再使用的双哈希种子记录。如果未能完成，下次启动时会重试。",
 	"settings_logging_ev_pipeline_torrents_counted_n": "已统计存储的种子",
 	"settings_logging_ev_pipeline_torrents_counted_h": "已统计启动时存储的种子。在此之前，存储数量显示为未知。",
 	"settings_logging_ev_pipeline_filter_rule_skipped_n": "流程跳过筛选规则",

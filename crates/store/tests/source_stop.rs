@@ -94,6 +94,42 @@ fn a_fetch_written_after_its_source_stops_is_refused() {
     assert!(matches!(write(&mut store, &raw, nyaa, 0), Inserted::New(_)));
 }
 
+/// A hybrid that isn't written leaves no record that its two hashes are
+/// one torrent's.
+#[test]
+fn a_refused_hybrid_leaves_no_pair() {
+    let (mut store, _, nyaa) = setup();
+    let leaf = OwnedValue::Dict(
+        [
+            (b"length".to_vec(), OwnedValue::Int(100)),
+            (b"pieces root".to_vec(), OwnedValue::Bytes(vec![5; 32])),
+        ]
+        .into(),
+    );
+    let file = OwnedValue::Dict([(Vec::new(), leaf)].into());
+    let raw = to_vec(&OwnedValue::Dict(
+        [
+            (b"length".to_vec(), OwnedValue::Int(100)),
+            (b"name".to_vec(), OwnedValue::Bytes(b"x".to_vec())),
+            (b"piece length".to_vec(), OwnedValue::Int(1 << 20)),
+            (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 20])),
+            (b"meta version".to_vec(), OwnedValue::Int(2)),
+            (
+                b"file tree".to_vec(),
+                OwnedValue::Dict([(b"x".to_vec(), file)].into()),
+            ),
+        ]
+        .into(),
+    ));
+    let paired = |s: &Store| s.swarm_partners(&[hash(&raw).0]).unwrap().len();
+    store.set_source_state(nyaa, SourceState::Disabled).unwrap();
+    assert_eq!(write(&mut store, &raw, nyaa, 0), Inserted::Refused);
+    assert_eq!(paired(&store), 0);
+    store.enable_source(nyaa, None).unwrap();
+    assert!(matches!(write(&mut store, &raw, nyaa, 0), Inserted::New(_)));
+    assert_eq!(paired(&store), 1);
+}
+
 #[test]
 fn a_torrent_another_source_found_keeps_all_but_the_stopped_bit() {
     let (mut store, dht, nyaa) = setup();

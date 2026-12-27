@@ -41,6 +41,9 @@ mod pack_scan;
 pub mod pair_key;
 #[cfg(test)]
 mod pair_tests;
+pub mod pair_use;
+#[cfg(test)]
+mod pair_use_tests;
 mod pairs;
 mod queue_log;
 pub mod reindex_prune;
@@ -2519,6 +2522,9 @@ fn commit_live(
         .filter_map(|h| finders.get(&h))
         .fold(0u64, |a, b| a | b);
     if live == 0 {
+        // Nothing is stored for the pair recorded above.
+        let hs: Vec<[u8; 20]> = t.torrent.swarm_hashes().map(|h| h.0).collect();
+        pair_use::forget(tx, &hs)?;
         return Ok((Inserted::Refused, false));
     }
     let source = SourceId::new(live.trailing_zeros() as u8).expect("bit under 64");

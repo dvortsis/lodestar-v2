@@ -341,3 +341,26 @@ async fn no_read_returns_an_unverified_item() {
     assert_eq!(routes(&answers, mark::FEED_UNVERIFIED), set(&[]));
     assert_eq!(routes(&answers, &hex(&KEY)), set(&[]));
 }
+
+/// Nor an import record that waits for its details as a candidate.
+#[tokio::test]
+async fn no_read_returns_an_import_candidate() {
+    const NAME: &str = "Qxcandidatewaiting";
+    const HASH: [u8; 20] = [0x5b; 20];
+    let mut f = fixture();
+    with_filters(&mut f);
+    let c = f.callers().await;
+    f.store
+        .lock()
+        .unwrap()
+        .connection()
+        .execute(
+            "INSERT INTO import_candidates (hash, job, name, missing, privacy, at)
+             SELECT ?1, min(id), CAST(?2 AS BLOB), 6, 0, 0 FROM import_jobs",
+            lodestar_store::rusqlite::params![&HASH[..], NAME],
+        )
+        .unwrap();
+    let answers = read_all(&f, &c, NAME, &hex(&HASH)).await;
+    assert_eq!(routes(&answers, NAME), BTreeSet::new());
+    assert_eq!(routes(&answers, &hex(&HASH)), BTreeSet::new());
+}

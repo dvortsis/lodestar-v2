@@ -611,7 +611,8 @@ const eventNamesLimits = {
 	// runner §2.26, X-healthz-count-async: measured 3432 B with the torrents-counted event and the
 	// have_fill_failed stage wording, rounded up to 64 B.
 	// runner §2.26, X-sec-S8-29-31: measured 3500 B with the file-list event, + 10%, rounded up to 64 B.
-	pipeline: '3960 B',
+	// runner's grant, X-sec-PURGE-H4 (2026-12-27): 3,960 → 4,100 B, measured 4,001 B with the pair-records event.
+	pipeline: '4100 B',
 	fetch: '680 B'
 };
 for (const c of Object.keys(eventNamesLimits)) {
