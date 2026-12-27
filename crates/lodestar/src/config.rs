@@ -262,7 +262,7 @@ pub struct Dht {
     /// UI.
     pub soft_timeout: bool,
     /// CR-1c: the DHT runs up to the intensity preset's count of peer
-    /// lookups at once (32, 80 or 256 for Low, Balanced, Aggressive) instead
+    /// lookups at once (32, 128 or 256 for Low, Balanced, Aggressive) instead
     /// of 32, for the intensity it starts with. Off by default
     /// (docs/decisions/2026-11-21-CR-1c.md); not in the Settings UI.
     pub preset_slots: bool,
@@ -3130,11 +3130,11 @@ mod tests {
         let on = Config::load(None, env).unwrap();
         assert!(on.dht_config().preset_slots);
         // The pool's permits are the DHT's slots, for the start preset.
-        assert_eq!(on.dht_config().peer_slots(), 80);
-        assert_eq!(finders(&on), 80);
+        assert_eq!(on.dht_config().peer_slots(), 128);
+        assert_eq!(finders(&on), 128);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        for (name, slots) in [("low", 32), ("balanced", 80), ("aggressive", 256)] {
+        for (name, slots) in [("low", 32), ("balanced", 128), ("aggressive", 256)] {
             std::fs::write(
                 &path,
                 format!("[dht]\npreset_slots = true\nintensity = \"{name}\"\n"),

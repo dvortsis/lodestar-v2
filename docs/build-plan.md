@@ -325,7 +325,7 @@ Every question the earlier plans raised was answered, except rows 13, 15 and 20 
 2. **X-crawler-sim-calibrate:** a CR-SIM scenario that reproduces the live lookup (about 24 s residence, about 38 % timeouts). Today's scenarios end lookups in 5.5–16 s, so their verdicts on lookup changes are weak either way.
 3. **CR-LOOKUP-END** (`dht.lookup_end`): a `get_peers` request ends, and frees its slot, once it holds enough values or its closest set has answered, whichever comes first; an admitted request starts at once rather than on the next tick. The 25 s deadline, the 64-query cap, `ALPHA`, the rate and the outstanding cap don't change.
 4. **CR-HINT-FIRST** (`dht.hint_first`): a hash captured from a BEP 51 reply gets one direct `get_peers` to that responder at once (CR-2's T1 tier at the pool), one hash per responder, and the request finishes if it returns values. The per-IP hint guard stays as it is.
-5. **CR-1c:** slots sized to the preset, once `q` has fallen, so the Balanced 200 a second binds before the slot count.
+5. **CR-1c:** slots sized to the preset, once `q` has fallen, so the Balanced 200 a second binds before the slot count. (Since X-cr-balanced-rate, Balanced asks up to 250 a second and has 128 slots.)
 6. **X-sampler-cooldown-split:** cooldown memory apart from admission capacity, never shortening a cooldown. The 2026-11-16 AWS crawl showed the 200,000-entry table full of 6 h timeout cooldowns about 35 minutes after suppression, then about 5.5 h without sampling. Without this, a faster crawler empties its backlog and fails the worst hour.
 
 A bounded soft timeout is CR-5's first candidate if the ledger still shows residence dominated by unanswered queries. Conversion work (CR-4's outcome, fetch phases, freshness) follows, to raise `y`.

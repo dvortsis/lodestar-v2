@@ -1756,6 +1756,79 @@ fn latency_regimes_screen() {
     }
 }
 
+/// X-cr-balanced-rate: what Balanced's rate, slots and sampling share give
+/// with every switch of the 1.0 defaults on, where lookups can't keep up
+/// (`live-lookup`, `steady-overload`) and where they can (`healthy`). One
+/// row a seed, then the mean. To compare two builds, run it on each.
+/// `cargo test -p lodestar-crawler-sim --test sim balanced_rate_screen -- --ignored --nocapture`
+#[test]
+#[ignore = "measurement: minutes of wall time"]
+fn balanced_rate_screen() {
+    use lodestar_dht::node::LedgerEnd;
+    let mut live = scenario::live_lookup();
+    live.minutes = 30;
+    let mut overload = scenario::steady_overload();
+    overload.minutes = 60;
+    overload.ledger = true;
+    let mut healthy = scenario::healthy();
+    healthy.minutes = 30;
+    healthy.ledger = true;
+    println!(
+        "scenario | seed | stored/min | steady/min | queries/s | samples/s | lookups/s | L | W s | q | y | ended on values | on enough | hinted/lookup | useful hints/lookup | stored/1,000 queries | backlog p50 s | clear p95 s | found/min | spill"
+    );
+    for base in [live, overload, healthy] {
+        let arms: Vec<Scenario> = SCREEN_SEEDS
+            .map(|seed| {
+                let mut s = latency_arm(base.clone(), true);
+                s.switches.sampler_cooldown_split = true;
+                s.switches.sample_backoff_escalate = true;
+                Scenario { seed, ..s }
+            })
+            .collect();
+        let rows: Vec<Vec<f64>> = simulate_all(&arms)
+            .iter()
+            .map(|r| {
+                let (l, d) = (&r.ledger, &r.dht);
+                let secs = r.sampling.len() as f64 * 60.0;
+                let per_lookup = |n: u64| n as f64 / d.peer_admitted.max(1) as f64;
+                let g = r.regimes();
+                let q = |v: &[i64], at| run::quantile(v, at).map_or(f64::NAN, |s| s as f64);
+                vec![
+                    l.stored_per_min,
+                    r.steady_stored,
+                    l.queries_per_s,
+                    d.samples_sent as f64 / secs,
+                    l.admitted_per_s,
+                    l.slots,
+                    l.w,
+                    l.q,
+                    l.y,
+                    l.ended_share[LedgerEnd::Values as usize],
+                    l.ended_share[LedgerEnd::EnoughValues as usize],
+                    per_lookup(d.hint_queries),
+                    per_lookup(d.hint_useful),
+                    l.stored_per_min / 60.0 / l.queries_per_s.max(1e-9) * 1000.0,
+                    q(&g.backlog, 0.5),
+                    q(&g.clear, 0.95),
+                    d.harvested_sample as f64 / secs * 60.0,
+                    d.sample_spill_slots as f64,
+                ]
+            })
+            .collect();
+        let line = |who: String, row: &[f64]| {
+            let row: Vec<String> = row.iter().map(|v| format!("{v:.3}")).collect();
+            println!("{} | {who} | {}", base.name, row.join(" | "));
+        };
+        for (s, row) in arms.iter().zip(&rows) {
+            line(s.seed.to_string(), row);
+        }
+        let mean: Vec<f64> = (0..rows[0].len())
+            .map(|i| rows.iter().map(|r| r[i]).sum::<f64>() / rows.len() as f64)
+            .collect();
+        line("mean".to_owned(), &mean);
+    }
+}
+
 /// X-latency-searchable: the band's age, for the runner's §2.26 call. The
 /// band at 300 s, 900 s and with no aging (`Duration::MAX`), on every
 /// [`SCREEN_SEEDS`] seed and the four scenarios.
@@ -1829,14 +1902,14 @@ fn imports(switches: Switches, wanted: usize) -> Scenario {
 /// X-verify-feed-share: beside a crawl that never catches up, imports hold
 /// about an eighth of the slots the DHT has, not of the pool's own limit,
 /// and the crawl keeps the rest: with the switches off (32 slots) and on
-/// (80). One seed here; the screen below runs them all.
+/// (128). One seed here; the screen below runs them all.
 #[test]
 fn imports_hold_an_eighth_of_a_saturated_crawl() {
     let arms = [Switches::default(), latency_switches()].map(|switches| Scenario {
         minutes: 8,
         ..imports(switches, 20_000)
     });
-    for (r, slots) in simulate_all(&arms).iter().zip([32.0, 80.0]) {
+    for (r, slots) in simulate_all(&arms).iter().zip([32.0, 128.0]) {
         let r = r.share;
         println!("{slots} slots: {r:?}");
         assert!(r.slots > 0.9 * slots, "the crawl is saturated: {r:?}");

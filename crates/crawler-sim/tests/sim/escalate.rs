@@ -90,13 +90,13 @@ fn a_struck_node_gets_its_second_sample_on_a_full_table() {
     );
 
     let off = full_table(false);
-    // Re-pinned 2026-12-14 from a run with the escalation switch off. A
+    // Re-pinned 2026-12-27 from a run with the escalation switch off. A
     // later change to the base scenario, the network or the actor may move
     // them: re-pin from a run with the escalation switch off, which takes
     // none of this slice's paths.
     assert_eq!(
         (off.dht.samples_sent, off.dht.sample_full_seconds),
-        (387, 1_040),
+        (386, 1_038),
         "{}",
         off.text
     );

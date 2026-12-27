@@ -56,7 +56,7 @@ class Round1Sim(col6.Stage3Sim):
         self.api = {"intensity": preset, "paused": False}
         self.env_preset = "unset" if preset == "balanced" else preset
         self.effective = dict(self.switches)
-        self.qps = 100.0               # queries per second (Balanced allows 200)
+        self.qps = 100.0               # queries per second (Balanced allows 250)
         self.outstanding = lambda e: 500
         self.bundle = {"dht_hints_captured_total": 2.0, "fetch_stream_batches_total": 3.0,
                        "dht_target_prefix_queries_total": 4.0}
@@ -449,14 +449,14 @@ class BundleEvidenceTests(SegmentBase):
 
     def test_an_interval_over_the_preset_query_rate_voids(self):
         sim = Round1Sim()
-        sim.qps = 260.0  # over Balanced's 200 × 1.05, with its slack
+        sim.qps = 320.0  # over Balanced's 250 × 1.05, with its slack
         report = self.judge(sim)
         self.assertEqual(report["verdict"], "void")
         self.assertIn("query_rate_within_declared_preset", report["verdict_reasons"])
 
     def test_the_query_rate_is_checked_in_the_control_too(self):
         sim = Round1Sim(arm="C", switches=mk.ALL_OFF)
-        sim.qps = 260.0
+        sim.qps = 320.0
         self.assertIn("query_rate_within_declared_preset", self.judge(sim)["verdict_reasons"])
 
     def test_a_scrape_over_the_outstanding_cap_voids(self):

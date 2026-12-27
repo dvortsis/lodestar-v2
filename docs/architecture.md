@@ -2452,7 +2452,7 @@ docs/               architecture.md (this plan), query-language.md, operations.m
   - Read-only nodes still answer nothing (BEP 43).
 - **Scrape lookups are their own kind:** a get_peers lookup with `scrape=1`. It has its own queue (1,024 requests, then refused), at most 16 at once, and its own completion: it never emits a `Lookup` harvest, so scrapes don't feed the fetch pool.
 - **Budget:**
-  - Scrapes get 10% of the query rate, paid when a lookup starts, at 20 queries a lookup. That's 1 lookup a second at Balanced, 0.25 at Low and 5 at Aggressive. The bucket always holds at least one token, so Low still scrapes.
+  - Scrapes get 10% of the query rate, paid when a lookup starts, at 20 queries a lookup. That's 1.25 lookups a second at Balanced, 0.25 at Low and 5 at Aggressive. The bucket always holds at least one token, so Low still scrapes.
   - A scrape query refused by the global limiter puts its node back to "fresh" and resumes the lookup next tick. Failing it would end scrapes early with few filters, because throttled sends count as failures for other lookups.
   - A scrape still running after 30 s answers with what it has.
 - **Merging:**
