@@ -50,6 +50,7 @@ mod saved;
 mod schema;
 mod schema_check;
 mod settings;
+mod settings_class;
 pub mod snapshots;
 mod sources;
 pub mod space;
@@ -970,6 +971,8 @@ impl Store {
         schema::migrate(&mut conn, path)?;
         schema_check::check(&conn)?;
         pair_key::verify(&conn, open::Access::ReadWrite, key.as_ref())?;
+        #[cfg(debug_assertions)]
+        settings_class::check_writes(&conn)?;
         let mut store = Store::load(conn, config)?;
         store.copies_dropped = blob_check::run(&mut store.conn, &mut store.codec)?;
         store.path = path.map(Path::to_path_buf);

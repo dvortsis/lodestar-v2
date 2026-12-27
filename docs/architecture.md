@@ -1662,7 +1662,7 @@ Logs exist to diagnose Lodestar, not to record what it found. **You decide what 
     - **On Windows,** the helper sets the service's start type to manual for the rollback, and restores it as its last step. A reboot mid-rollback then can't start the failed version against the restored store.
     1. **Stop the child:** SIGTERM, a 30-second grace period, then SIGKILL, then wait for it to exit.
     2. **Write the journal** `<data>/bin/rollback.json`: the failed and previous versions, the snapshot, and the steps done so far. It's fsynced, and updated after each step.
-    3. **Record the outcome outside the store**, in `<data>/bin/history.json` (below): the reason, and how many torrents the restore will lose (stored since the snapshot, counted before restoring). A snapshot restore erases `settings`, so nothing here may live in the store.
+    3. **Record the outcome outside the store**, in `<data>/bin/history.json` (below): the reason, and how many torrents the restore will lose (stored since the snapshot, counted before restoring). A snapshot restore replaces the store, and keeps only the choices in `settings` (`crates/store/src/settings_class.rs`), so nothing here may live in it.
     4. **Restore the store** if the failed version ran a migration, **by renaming, not copying**, so a restore needs no free space:
        - The pre-update snapshot is written in the store's own directory, so the rename is atomic. The journal records its SHA-256 before the step starts.
        - Delete `-wal` and `-shm`, rename the snapshot over `lodestar.db`, then fsync the directory.
