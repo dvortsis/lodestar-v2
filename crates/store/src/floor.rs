@@ -107,7 +107,7 @@ fn write(c: &Connection, key: &str, set: &Set) -> Result<()> {
 /// and reports aren't any file's to drop.
 fn imported(c: &Connection, hash: &[u8; 20]) -> Result<bool> {
     Ok(c.query_row(
-        "SELECT EXISTS (SELECT 1 FROM cs_hashes WHERE hash = ?1 AND origin = ?2)",
+        "SELECT EXISTS (SELECT 1 FROM cs_hashes WHERE hash = ?1 AND (origin = ?2 OR imported))",
         params![&hash[..], IMPORTED],
         |r| r.get(0),
     )?)
@@ -600,9 +600,15 @@ impl Store {
                     let others = listed_by_other_files(&tx, path)?;
                     let mut del =
                         tx.prepare_cached("DELETE FROM cs_hashes WHERE hash = ?1 AND origin = ?2")?;
+                    // Your own entry stays, no longer the import's too.
+                    let mut yours = tx.prepare_cached(
+                        "UPDATE cs_hashes SET imported = 0 WHERE hash = ?1 AND imported",
+                    )?;
                     for h in chosen.difference(&others) {
                         if del.execute(params![&h[..], IMPORTED])? > 0 {
                             unblocked.push(*h);
+                        } else {
+                            yours.execute([&h[..]])?;
                         }
                     }
                 }
@@ -704,8 +710,8 @@ mod tests {
         let (a, b, mine) = ([1; 20], [2; 20], [9; 20]);
         s.add_cs_hashes(&[mine], 0, 1).unwrap();
         s.sync_floor_file("f.txt", &[a, b, mine], 10).unwrap();
-        // Your confirmation isn't the file's to drop, so it never waits.
-        assert_eq!(s.sync_floor_file("f.txt", &[], 20).unwrap(), 2);
+        // Your confirmation is the import's too, so that waits with them.
+        assert_eq!(s.sync_floor_file("f.txt", &[], 20).unwrap(), 3);
         let src = FloorSource::File("f.txt".into());
         // Keeping `a` makes it an ordinary entry; removing `b` unblocks it.
         assert_eq!(
@@ -719,15 +725,37 @@ mod tests {
         assert_eq!(
             s.resolve_pending_floor(&src, None, true, 30).unwrap(),
             Settled {
-                settled: vec![b],
+                settled: vec![b, mine],
                 unblocked: vec![b]
             }
         );
+        // Yours stays, and is only yours now.
         assert_eq!(cs(&s), [(a, IMPORTED), (mine, 0)]);
+        assert!(!imported(&s.conn, &mine).unwrap());
+        assert!(s.take_back_cs(&[mine]).unwrap().kept.is_empty());
+        assert_eq!(cs(&s), [(a, IMPORTED)]);
+        s.add_cs_hashes(&[mine], 0, 1).unwrap();
         assert!(s.pending_floor().unwrap().is_empty());
         // Settled entries aren't the file's any more.
         assert_eq!(s.sync_floor_file("f.txt", &[], 40).unwrap(), 0);
         assert_eq!(cs(&s).len(), 2);
+    }
+
+    /// What a file added and you confirmed waits when the file drops it, and
+    /// can still be removed there once yours is taken back.
+    #[test]
+    fn an_entry_yours_and_a_files_waits_when_the_file_drops_it() {
+        let mut s = store();
+        let h = [1; 20];
+        s.sync_floor_file("f.txt", &[h], 10).unwrap();
+        s.add_cs_hashes(&[h], 0, 11).unwrap();
+        assert_eq!(s.sync_floor_file("f.txt", &[], 20).unwrap(), 1);
+        assert_eq!(s.take_back_cs(&[h]).unwrap().kept, [h]);
+        assert_eq!(s.sync_floor_file("f.txt", &[], 30).unwrap(), 1);
+        let src = FloorSource::File("f.txt".into());
+        let done = s.resolve_pending_floor(&src, None, true, 40).unwrap();
+        assert_eq!(done.unblocked, [h]);
+        assert!(cs(&s).is_empty());
     }
 
     /// An entry two files list stays blocked while either lists it, and

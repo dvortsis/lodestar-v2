@@ -18,6 +18,8 @@ export interface Pending {
 	/** Apply in the danger style: the change loosens child safety. It changes nothing else. */
 	danger?: boolean;
 	shadowDays?: number;
+	/** Where focus goes when the dialog closes and the button that opened it is gone. */
+	back?: () => HTMLElement | null | undefined;
 }
 
 /** Whether "Show adult content" is on. Anything but a clear `true` reads as off. */

@@ -128,6 +128,8 @@ END;
 /// - `cs_sig_drops` links a hash CS-8a dropped to each payload signature
 ///   that matched it. A drop written before this has none, so it stays
 ///   until it's released by its hash, or no signature is left.
+/// - `cs_drop_reports` keeps a worker's floor report, with its time, that a
+///   drop by CS-8a or your own entry's row has taken the place of.
 /// - `files` and `bytes` are how many content files a signature's payload
 ///   has and their size together: on a hold beside its `sig`, and on the
 ///   floor's signature. NULL for those kept before this.
@@ -145,6 +147,11 @@ CREATE TABLE cs_sig_drops (
     PRIMARY KEY (hash, sig)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX cs_sig_drops_sig ON cs_sig_drops (sig);
+CREATE TABLE cs_drop_reports (
+    hash BLOB PRIMARY KEY CHECK (length(hash) = 20),
+    rule TEXT NOT NULL,
+    at   INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
 ALTER TABLE quarantine ADD COLUMN files INTEGER;
 ALTER TABLE quarantine ADD COLUMN bytes INTEGER;
 ALTER TABLE cs_sigs ADD COLUMN files INTEGER;

@@ -2187,8 +2187,8 @@ export default [
 	entry('Filters packs list (on demand)', filtersPacksLazy, '2050 B'),
 	entry('Filters pack panels (on demand)', filtersPackPanelsLazy, '8360 B'),
 	entry('Filters pack impact (on demand)', filtersPackImpactLazy, '2.4 KB'),
-	// X-filter17-fix: the torrents you marked as abuse, and what marking one also refuses.
-	entry('Filters marked torrents (on demand)', filtersMarkedLazy, '4430 B'),
+	// X-filter17-fix (runner grant, 2026-12-27: measured + 100 B): the torrents you marked as abuse, and what marking one also refuses.
+	entry('Filters marked torrents (on demand)', filtersMarkedLazy, '4633 B'),
 	// X-sources-restructure: 41.3 KB; this walk includes the screen's own chunk, so it grows with the
 	// first view above (the dialogs are unchanged). Limit = measured + ~1.2%.
 	// X-crfix-sources-b (runner §2.26): 41.8 → 43.18 KB, measured 42.75 kB: the same messages, in the shared chunk.

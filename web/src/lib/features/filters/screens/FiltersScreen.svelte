@@ -39,14 +39,21 @@
 	};
 
 	let heading = $state<HTMLElement>();
-	// A change can remove the row whose button opened the dialog; focus then falls to the page's top
-	// rather than to <body> (§10.13).
+	// A change can remove the row whose button opened the dialog; focus then goes where the change
+	// says, or to the page's top, rather than to <body> (§10.13).
+	// It's lost once it's nowhere for two frames: the closing dialog can hold it while it leaves the
+	// page, and then puts it back itself where it can.
 	function keepFocus() {
-		requestAnimationFrame(() =>
-			requestAnimationFrame(() => {
-				if (!document.activeElement || document.activeElement === document.body) heading?.focus();
-			})
-		);
+		let frames = 0;
+		let lost = 0;
+		const look = () => {
+			const now = document.activeElement;
+			lost = !now || now === document.body ? lost + 1 : 0;
+			if (lost > 1) (model.pending.back?.() ?? heading)?.focus();
+			else if ((lost || now?.closest('[role="dialog"]')) && frames++ < 60)
+				requestAnimationFrame(look);
+		};
+		requestAnimationFrame(look);
 	}
 
 	// The rules' names load beside the first request, and the screen waits for them so a row doesn't

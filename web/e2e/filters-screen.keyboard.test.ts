@@ -197,6 +197,8 @@ test('take back a mark from the keyboard: the list, then the password', async ({
 	await kbd.press('Enter');
 	const back = page.getByTestId(`mine-take-back-${H}`);
 	await expect(back).toBeVisible();
+	// The button that showed the list is gone: its heading has the focus.
+	await expect(page.getByRole('heading', { name: 'Torrents you marked as abuse' })).toBeFocused();
 	await expect(page.getByTestId('filters-mine')).toContainText('Refused so far: 2');
 	await expectNoA11yViolations(page);
 	await kbd.tabTo(back, 60);
@@ -207,4 +209,47 @@ test('take back a mark from the keyboard: the list, then the password', async ({
 	await expect(page.getByRole('dialog')).toHaveCount(0);
 	await expect(back).toBeFocused();
 	expect(mock.calls('applyFilterChange')).toHaveLength(0);
+});
+
+test('after a mark is taken back, focus goes to the next one, then to the heading', async ({
+	page,
+	go,
+	mock,
+	kbd
+}) => {
+	serve(mock);
+	const list = (...hashes: string[]) =>
+		mock.on('getFilterConfirmed', {
+			entries: hashes.map((h) => ({
+				hashes: [h],
+				reported: false,
+				added_at: 1_766_700_000,
+				by_sizes: []
+			})),
+			next_cursor: null
+		});
+	const C = 'c'.repeat(40);
+	list(HA, H, C);
+	mock.on('applyFilterChange', { applied: true, assessment: weakening, version: 5, removed: 1 });
+	await go('/settings/filters');
+	await kbd.tabTo(page.getByTestId('filters-mine-show'), 40);
+	await kbd.press('Enter');
+	const button = (h: string) => page.getByTestId(`mine-take-back-${h}`);
+	const heading = page.getByRole('heading', { name: 'Torrents you marked as abuse' });
+	await kbd.tabTo(button(H), 60);
+	for (const [taken, left, focused] of [
+		[H, [HA, C], button(C)],
+		[C, [HA], heading]
+	] as const) {
+		await expect(button(taken)).toBeFocused();
+		await kbd.press('Enter');
+		await expect(page.getByLabel('Password')).toBeFocused();
+		await page.keyboard.type('pw');
+		list(...left);
+		await kbd.press('Enter');
+		await expect(button(taken)).toHaveCount(0);
+		await kbd.press('Escape');
+		await expect(page.getByRole('dialog')).toHaveCount(0);
+		await expect(focused).toBeFocused();
+	}
 });

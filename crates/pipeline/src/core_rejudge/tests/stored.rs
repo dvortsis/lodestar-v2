@@ -1356,7 +1356,7 @@ fn a_change_to_the_core_judges_a_judged_store_again() {
     assert_eq!(pass(&mut store), None);
     // The drop records the signature it stands for: with it gone from the
     // floor, nothing holds the torrent any more.
-    assert_eq!(store.release_unfounded(false, |_| {}).unwrap(), 0);
+    assert_eq!(store.release_unfounded(|_| {}).unwrap(), 0);
     let causes: Vec<i64> = store
         .connection()
         .prepare("SELECT sig FROM cs_sig_drops")

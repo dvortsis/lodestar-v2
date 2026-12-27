@@ -80,7 +80,7 @@ fn drop_by_sizes(s: &mut Store, hash: [u8; 20], sigs: &[u64]) {
 fn take_back(s: &mut Store, hashes: &[[u8; 20]]) -> Vec<[u8; 20]> {
     let back = s.take_back_cs(hashes).unwrap();
     let mut freed = back.freed;
-    s.release_unfounded(!back.sigs.is_empty(), |hs| freed.extend_from_slice(hs))
+    s.release_unfounded(|hs| freed.extend_from_slice(hs))
         .unwrap();
     freed.sort_unstable();
     freed
@@ -123,7 +123,8 @@ fn another_confirmation_with_the_same_sizes_keeps_them() {
     assert_eq!(s.take_back_releases(&[A]).unwrap(), 0);
     assert!(take_back(&mut s, &[A]).is_empty());
     assert!(held(&s, x), "the other entry gives the same sizes");
-    assert_eq!(take_back(&mut s, &[B]), [x]);
+    assert!(held(&s, A), "which are its own as well");
+    assert_eq!(take_back(&mut s, &[B]), [x, A]);
 }
 
 #[test]
@@ -249,7 +250,7 @@ fn an_entry_an_import_gives_too_stays_as_the_imports() {
         assert_eq!(origins(&s), [(A, 2)], "{way}");
         assert!(s.own_cs_entries(None, 10).unwrap().is_empty(), "{way}");
         // The import never blocked by sizes: only the hash stays refused.
-        assert_eq!(s.release_unfounded(true, |_| {}).unwrap(), 1, "{way}");
+        assert_eq!(s.release_unfounded(|_| {}).unwrap(), 1, "{way}");
         assert!(held(&s, A), "{way}");
         // It isn't yours any more, so there's nothing to take back.
         assert!(s.take_back_cs(&[A]).unwrap().own.is_empty(), "{way}");
@@ -295,6 +296,270 @@ fn an_adult_holds_row_outlasts_a_confirmation() {
     }
 }
 
+/// Holds `x` by an adult hold of `rule`, tombstoned or expiring into it.
+fn adult_hold(s: &mut Store, x: [u8; 20], rule: &str, held: Held) {
+    s.write(&WriteBatch {
+        filtered: &[Filtered {
+            hashes: &[x],
+            rule,
+            action: 3,
+            held: Some(held),
+            sealed: None,
+            evidence: &[],
+            at: 25,
+            expires_at: 50,
+            adult_hold: true,
+        }],
+        ..WriteBatch::default()
+    })
+    .unwrap();
+}
+
+fn row(s: &Store, h: [u8; 20]) -> Option<(String, bool)> {
+    let t = s.tombstone_row(&h).unwrap()?;
+    Some((t.rule, t.adult_hold))
+}
+
+/// An adult hold's row over a drop by sizes ends, in each way it can: while
+/// the signature is on the floor the drop stands again, and nothing calls
+/// the hash free.
+#[test]
+fn a_drop_by_sizes_stands_again_when_the_adult_row_over_it_ends() {
+    for order in ["adult first", "drop first", "expiring"] {
+        for how in ["rule", "rule hashes", "release", "many"] {
+            let what = format!("{order}, {how}");
+            let mut s = mem();
+            confirm(&mut s, A, SIG);
+            let x = [1; 20];
+            if order == "drop first" {
+                drop_by_sizes(&mut s, x, &[SIG]);
+            }
+            let held_as = if order == "expiring" {
+                Held::Quarantine
+            } else {
+                Held::Tombstone
+            };
+            adult_hold(&mut s, x, "CS-3a", held_as);
+            if order != "drop first" {
+                drop_by_sizes(&mut s, x, &[SIG]);
+            }
+            s.purge_filter(60, 0).unwrap();
+            assert_eq!(row(&s, x), Some(("CS-3a".into(), true)), "{what}");
+
+            let mut freed = Vec::new();
+            match how {
+                "rule" => {
+                    s.release_rules(&["CS-3a".into()], |hs| freed.extend_from_slice(hs))
+                        .unwrap();
+                }
+                "rule hashes" => {
+                    s.release_rule_hashes("CS-3a", &[x], |hs| freed.extend_from_slice(hs))
+                        .unwrap();
+                }
+                "release" => assert!(s.release(&x).unwrap()),
+                _ => assert_eq!(s.release_many(&[x]).unwrap(), [true]),
+            }
+            assert!(freed.is_empty(), "{what}");
+            assert_eq!(row(&s, x), Some(("CS-8a".into(), false)), "{what}");
+            // And it goes with its signature, as any other.
+            assert_eq!(take_back(&mut s, &[A]), [x], "{what}");
+        }
+    }
+}
+
+/// A drop that records no cause couldn't stand again, so no adult hold's
+/// row takes its place.
+#[test]
+fn an_adult_row_never_replaces_a_drop_without_a_recorded_cause() {
+    for held_as in [Held::Tombstone, Held::Quarantine] {
+        for adult_first in [false, true] {
+            let mut s = mem();
+            confirm(&mut s, A, SIG);
+            let x = [1; 20];
+            if adult_first {
+                adult_hold(&mut s, x, "CS-3a", held_as);
+            }
+            drop_by_sizes(&mut s, x, &[]);
+            if !adult_first {
+                adult_hold(&mut s, x, "CS-3a", held_as);
+            }
+            s.purge_filter(60, 0).unwrap();
+            assert_eq!(row(&s, x), Some(("CS-8a".into(), false)));
+            s.release_rules(&["CS-3a".into()], |_| {}).unwrap();
+            assert!(held(&s, x));
+        }
+    }
+}
+
+/// Taken back, a hash whose sizes something else on the floor blocks is
+/// held for them at once: a drop's from before it was confirmed, or its
+/// own, given by another entry or by none.
+#[test]
+fn a_hash_whose_sizes_stay_blocked_is_held_when_its_entry_goes() {
+    // Another signature dropped it, and confirming took that row.
+    let mut s = mem();
+    confirm(&mut s, B, OTHER);
+    drop_by_sizes(&mut s, A, &[OTHER]);
+    confirm(&mut s, A, SIG);
+    assert_eq!(row(&s, A), None);
+    assert!(take_back(&mut s, &[A]).is_empty());
+    assert_eq!(row(&s, A), Some(("CS-8a".into(), false)));
+    assert_eq!(take_back(&mut s, &[B]), [A]);
+
+    // Two confirmed with the same sizes.
+    let mut s = mem();
+    confirm(&mut s, A, SIG);
+    confirm(&mut s, B, SIG);
+    assert!(take_back(&mut s, &[A]).is_empty());
+    assert_eq!(row(&s, A), Some(("CS-8a".into(), false)));
+    assert_eq!(take_back(&mut s, &[B]), [A]);
+
+    // The signature is on the floor without an entry.
+    let mut s = mem();
+    s.add_cs_sig(SIG, 1).unwrap();
+    confirm(&mut s, A, SIG);
+    assert!(take_back(&mut s, &[A]).is_empty());
+    assert_eq!(row(&s, A), Some(("CS-8a".into(), false)));
+    // Once that's gone, the next look releases it.
+    assert!(s.remove_cs_sig(SIG).unwrap());
+    assert_eq!(s.release_unfounded(|_| {}).unwrap(), 1);
+}
+
+/// A worker's floor report on a hash stands for the rest of its time once
+/// what took its place is taken back, however that came about; it goes when
+/// its time is up or its worker is revoked, as any report.
+#[test]
+fn a_workers_report_stands_again_for_the_rest_of_its_time() {
+    let report = |s: &mut Store, h| {
+        s.tombstone_from_worker(&[h], 7, 15).unwrap();
+    };
+    let x = [1; 20];
+    let ways = [
+        "dropped",
+        "own row",
+        "late",
+        "confirmed after",
+        "adult between",
+    ];
+    for way in ways {
+        for end in ["expiry", "revoke"] {
+            for early in [false, true] {
+                let what = format!("{way}, {end}, early {early}");
+                let mut s = mem();
+                confirm(&mut s, A, SIG);
+                let mut mine = vec![A];
+                match way {
+                    "dropped" => {
+                        report(&mut s, x);
+                        drop_by_sizes(&mut s, x, &[SIG]);
+                    }
+                    "own row" => {
+                        s.report_cs_hashes(&[x], 1, 20).unwrap();
+                        mine.push(x);
+                        report(&mut s, x);
+                        write(&mut s, &[x], "CS-1a", Held::Tombstone, &[], 40);
+                    }
+                    "late" => {
+                        drop_by_sizes(&mut s, x, &[SIG]);
+                        report(&mut s, x);
+                    }
+                    "confirmed after" => {
+                        report(&mut s, x);
+                        drop_by_sizes(&mut s, x, &[SIG]);
+                        confirm(&mut s, x, SIG);
+                        mine.push(x);
+                    }
+                    _ => {
+                        report(&mut s, x);
+                        drop_by_sizes(&mut s, x, &[SIG]);
+                        adult_hold(&mut s, x, "CS-3a", Held::Tombstone);
+                    }
+                }
+                let lapse = |s: &mut Store| match end {
+                    "expiry" => {
+                        assert!(s.expire_worker_floor(15).unwrap().is_empty());
+                        s.expire_worker_floor(16).unwrap().len()
+                    }
+                    _ => {
+                        assert!(s.purge_worker_floor(8).unwrap().is_empty());
+                        s.purge_worker_floor(7).unwrap().len()
+                    }
+                };
+                if early {
+                    assert_eq!(lapse(&mut s), 0, "{what}: it isn't the row that holds");
+                }
+                let mut freed = take_back(&mut s, &mine);
+                if way == "adult between" {
+                    assert_eq!(row(&s, x), Some(("CS-3a".into(), true)), "{what}");
+                    s.release_rules(&["CS-3a".into()], |hs| freed.extend_from_slice(hs))
+                        .unwrap();
+                }
+                if !early {
+                    assert!(!freed.contains(&x), "{what}");
+                    let t = s.tombstone_row(&x).unwrap().expect("reported");
+                    assert_eq!((t.rule.as_str(), t.at), ("worker-floor:7", 15), "{what}");
+                    assert_eq!(lapse(&mut s), 1, "{what}");
+                }
+                assert!(!held(&s, x), "{what}");
+                assert_eq!(count(&s, "SELECT count(*) FROM cs_drop_reports"), 0);
+            }
+        }
+    }
+}
+
+/// With no signature left, a drop that says nothing is released whenever
+/// it's looked for: after a stop between the two steps, or when its own
+/// entry outlasted the last signature.
+#[test]
+fn drops_without_a_cause_go_whenever_no_signature_is_left() {
+    let mut s = mem();
+    confirm(&mut s, A, SIG);
+    let (old, entry) = ([1; 20], [2; 20]);
+    for h in [old, entry] {
+        drop_by_sizes(&mut s, h, &[]);
+    }
+    s.report_cs_hashes(&[entry], 1, 50).unwrap();
+    // Stopped after the entry went: the next start looks again.
+    s.take_back_cs(&[A]).unwrap();
+    assert_eq!(s.release_unfounded(|_| {}).unwrap(), 1);
+    assert!(!held(&s, old));
+    assert!(held(&s, entry), "its own entry holds it");
+    assert_eq!(take_back(&mut s, &[entry]), [entry]);
+}
+
+/// The list counts a signature's drops once, however many entries share it.
+#[test]
+fn entries_that_share_a_signature_are_listed_quickly() {
+    let mut s = mem();
+    let entries: Vec<[u8; 20]> = (1..=200u8).map(|n| [n; 20]).collect();
+    for h in &entries {
+        confirm(&mut s, *h, SIG);
+    }
+    many_drops(&s, 100_000);
+    let started = std::time::Instant::now();
+    let listed = s.own_cs_entries(None, 200).unwrap();
+    println!("200 entries, one signature: {:?}", started.elapsed());
+    assert_eq!(listed.len(), 200);
+    assert!(
+        listed
+            .iter()
+            .all(|e| e.payloads[0].dropped == 100_000 && e.payloads[0].shared)
+    );
+}
+
+/// `n` drops by [`SIG`].
+fn many_drops(s: &Store, n: usize) {
+    s.connection()
+        .execute_batch(&format!(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {n})
+             INSERT INTO cs_sig_drops (hash, sig)
+                 SELECT unhex(printf('%040x', i)), {} FROM n;
+             INSERT INTO tombstones (hash, rule, at) SELECT hash, 'CS-8a', 1 FROM cs_sig_drops;",
+            SIG as i64
+        ))
+        .unwrap();
+}
+
 /// Its own row goes only when no signature refuses it for another entry.
 #[test]
 fn a_hash_another_entrys_sizes_refuse_stays_when_its_own_entry_goes() {
@@ -320,7 +585,7 @@ fn a_drop_committed_after_the_undo_goes_at_the_next_start() {
     write(&mut s, &[old], "CS-8a", Held::Tombstone, &[], 5);
     let mut freed = Vec::new();
     assert_eq!(
-        s.release_unfounded(false, |hs| freed.extend_from_slice(hs))
+        s.release_unfounded(|hs| freed.extend_from_slice(hs))
             .unwrap(),
         1
     );
@@ -329,7 +594,7 @@ fn a_drop_committed_after_the_undo_goes_at_the_next_start() {
     // Confirmed again: what it drops from then on stays.
     confirm(&mut s, A, SIG);
     drop_by_sizes(&mut s, late, &[SIG]);
-    assert_eq!(s.release_unfounded(false, |_| {}).unwrap(), 0);
+    assert_eq!(s.release_unfounded(|_| {}).unwrap(), 0);
     assert!(held(&s, late));
 }
 
@@ -379,22 +644,14 @@ fn the_starts_check_is_bounded() {
         plan.contains("cs_sig_drops_sig") && !plan.contains("tombstones"),
         "{plan}"
     );
-    s.connection()
-        .execute_batch(&format!(
-            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000)
-             INSERT INTO cs_sig_drops (hash, sig)
-                 SELECT unhex(printf('%040x', i)), {} FROM n;
-             INSERT INTO tombstones (hash, rule, at) SELECT hash, 'CS-8a', 1 FROM cs_sig_drops;",
-            SIG as i64
-        ))
-        .unwrap();
+    many_drops(&s, 100_000);
     let started = std::time::Instant::now();
-    assert_eq!(s.release_unfounded(false, |_| {}).unwrap(), 0);
+    assert_eq!(s.release_unfounded(|_| {}).unwrap(), 0);
     println!("100,000 links, nothing to release: {:?}", started.elapsed());
     let started = std::time::Instant::now();
     let mut pages = 0;
     let back = s.take_back_cs(&[A]).unwrap();
     assert_eq!(back.sigs, [SIG]);
-    assert_eq!(s.release_unfounded(true, |_| pages += 1).unwrap(), 100_000);
+    assert_eq!(s.release_unfounded(|_| pages += 1).unwrap(), 100_000);
     println!("released in {pages} transactions: {:?}", started.elapsed());
 }

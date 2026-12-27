@@ -2124,8 +2124,8 @@ fn purge_one(
             }
             // As `Store::purge_filter`: an expired adult hold becomes a
             // tombstone, replacing any but a local floor row that isn't a
-            // drop by a payload signature (a worker's floor report gives
-            // way: it lasts only its hold time).
+            // drop by sizes with its cause recorded (a worker's floor
+            // report gives way: it lasts only its hold time).
             tx.execute(
                 &format!(
                     "INSERT INTO tombstones (hash, rule, at)
@@ -2135,7 +2135,12 @@ fn purge_one(
                      WHERE NOT {} OR {}",
                     crate::filter::kept_hold_sql("rule"),
                     crate::filter::local_floor_sql("tombstones.rule"),
-                    crate::filter::adult_stays_sql("excluded.rule", "tombstones.rule")
+                    crate::filter::adult_over_drop_sql(
+                        "excluded.rule",
+                        "tombstones.rule",
+                        "tombstones.hash",
+                        crate::size_drops::has_schema(&tx)?
+                    )
                 ),
                 params![now, ADULT_HOLD],
             )?;
@@ -2461,13 +2466,16 @@ fn carry_rank(rule: &str) -> String {
 /// - a CS-1 entry is kept as `add_cs_hashes` keeps it: your own
 ///   confirmation or report outranks an import;
 /// - a tombstone or quarantine row keeps the stronger hold
-///   ([`carry_rank`]), then the later one, the store's on a tie.
+///   ([`carry_rank`]), then the later one, the store's on a tie. An adult
+///   hold's row stands for a drop by sizes with its cause recorded
+///   ([`crate::filter::adult_over_drop_sql`]).
 ///
 /// Rows are copied as they are, but for a blocklist's, which name the list
 /// by its id in the copy (`lists`): a sealed name stays sealed, and the
 /// quarantine purge that follows expires or unseals them as the store did.
 fn carry_holds(tx: &Connection, live: &Connection, lists: &ListPlan) -> rusqlite::Result<()> {
-    crate::size_drops::carry_imports(tx, live)?;
+    crate::size_drops::carry_first(tx, live)?;
+    let causes = crate::size_drops::has_schema(tx)?;
     let mut add = tx.prepare(
         "INSERT INTO cs_hashes (hash, origin, added_at) VALUES (?1, ?2, ?3)
          ON CONFLICT (hash) DO UPDATE SET origin = excluded.origin
@@ -2479,14 +2487,17 @@ fn carry_holds(tx: &Connection, live: &Connection, lists: &ListPlan) -> rusqlite
         let (hash, origin, at): (Vec<u8>, i64, i64) = (r.get(0)?, r.get(1)?, r.get(2)?);
         add.execute(params![hash, origin, at, IMPORTED])?;
     }
+    let adult_over = |adult: &str, drop: &str| {
+        crate::filter::adult_over_drop_sql(adult, drop, "tombstones.hash", causes)
+    };
     let mut add = tx.prepare(&format!(
         "INSERT INTO tombstones (hash, rule, at) VALUES (?1, ?2, ?3)
          ON CONFLICT (hash) DO UPDATE SET rule = excluded.rule, at = excluded.at
          WHERE (({}, excluded.at) >= ({}, tombstones.at) AND NOT {}) OR {}",
         carry_rank("excluded.rule"),
         carry_rank("tombstones.rule"),
-        crate::filter::adult_stays_sql("tombstones.rule", "excluded.rule"),
-        crate::filter::adult_stays_sql("excluded.rule", "tombstones.rule"),
+        adult_over("tombstones.rule", "excluded.rule"),
+        adult_over("excluded.rule", "tombstones.rule"),
     ))?;
     let mut stmt = live.prepare("SELECT hash, rule, at FROM tombstones")?;
     let mut rows = stmt.query([])?;
@@ -2553,7 +2564,7 @@ fn carry_holds(tx: &Connection, live: &Connection, lists: &ListPlan) -> rusqlite
             add.execute(params![r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?])?;
         }
     }
-    // Why each drop by file sizes stands, and the sizes (V29).
+    // The sizes, and workers' reports under a drop by sizes (V29).
     crate::size_drops::carry(tx, live)?;
     // Core switches: a rule is on unless it's listed off, so one the copy
     // has off goes back on when the store has it on (listed or not).
@@ -3037,12 +3048,17 @@ fn release_off(tx: &Connection, live: &Connection, lists: &ListPlan) -> rusqlite
         let now = ids(live)?;
         gone.extend(ids(tx)?.difference(&now).map(|id| format!("U-{id}")));
     }
+    let causes = crate::size_drops::has_schema(tx)?;
     for rule in &gone {
-        for table in ["quarantine", "tombstones"] {
-            tx.execute(
-                &format!("DELETE FROM {table} WHERE rule IN (?1, ?2)"),
-                params![rule, crate::held_rule(rule, true)],
-            )?;
+        let args = [rule, &crate::held_rule(rule, true)];
+        tx.execute("DELETE FROM quarantine WHERE rule IN (?1, ?2)", args)?;
+        let ended = tx
+            .prepare_cached("DELETE FROM tombstones WHERE rule IN (?1, ?2) RETURNING hash, at")?
+            .query_map(args, |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<([u8; 20], i64)>>>()?;
+        // A drop by sizes under one of them stands again.
+        for (h, at) in ended.iter().filter(|_| causes) {
+            crate::size_drops::uncover(tx, h, *at).map_err(crate::pairs::as_sqlite)?;
         }
     }
     Ok(())
@@ -4237,9 +4253,9 @@ mod tests {
             ["5 Null Null", "400 3 9000"]
         );
         let mut back = Store::open(&copy, StoreConfig::default()).unwrap();
-        assert_eq!(back.release_unfounded(false, |_| {}).unwrap(), 0);
+        assert_eq!(back.release_unfounded(|_| {}).unwrap(), 0);
         back.take_back_cs(&[[40; 20]]).unwrap();
-        assert_eq!(back.release_unfounded(true, |_| {}).unwrap(), 1);
+        assert_eq!(back.release_unfounded(|_| {}).unwrap(), 1);
         assert_eq!(
             rows(&copy, "SELECT hash FROM tombstones ORDER BY hash"),
             ["h0", "h42"],
@@ -4255,12 +4271,159 @@ mod tests {
         assert_eq!(rows(&old, "SELECT sig FROM cs_sigs"), ["400"]);
         let mut back = Store::open(&old, StoreConfig::default()).unwrap();
         assert!(rows(&old, "SELECT hash FROM cs_sig_drops").is_empty());
-        assert_eq!(back.release_unfounded(true, |_| {}).unwrap(), 0);
+        assert_eq!(back.release_unfounded(|_| {}).unwrap(), 0);
         assert!(back.tombstone_row(&[41; 20]).unwrap().is_some());
         // Its last size entry takes it along.
         back.take_back_cs(&[[40; 20]]).unwrap();
-        assert_eq!(back.release_unfounded(true, |_| {}).unwrap(), 2);
+        assert_eq!(back.release_unfounded(|_| {}).unwrap(), 2);
         assert!(back.tombstone_row(&[41; 20]).unwrap().is_none());
+    }
+
+    /// A drop of hash `h` by signature 9, which is on `c`'s floor.
+    fn dropped_by_sizes(c: &Connection, h: u8) {
+        c.execute_batch(&format!(
+            "INSERT INTO cs_sigs (sig, added_at) VALUES (9, 1);
+             INSERT INTO tombstones (hash, rule, at) VALUES (x'{0}', 'CS-8a', {T});
+             INSERT INTO cs_sig_drops (hash, sig) VALUES (x'{0}', 9);",
+            format!("{h:02x}").repeat(20)
+        ))
+        .unwrap();
+    }
+
+    /// A tombstone as its table holds it.
+    fn put_tombstone(c: &Connection, h: u8, rule: &str, at: i64) {
+        c.execute(
+            "INSERT INTO tombstones (hash, rule, at) VALUES (?1, ?2, ?3)",
+            params![&[h; 20][..], rule, at],
+        )
+        .unwrap();
+    }
+
+    /// The store has a drop by sizes where the copy has only an adult hold,
+    /// or the other way round. After the rollback, ending the adult hold
+    /// leaves the hash held for as long as the signature is on the floor,
+    /// whether or not the copy has a place for causes.
+    #[test]
+    fn a_rollback_never_leaves_an_adult_hold_alone_over_a_drop_by_sizes() {
+        for schema in [28, Plan::KNOWN_THROUGH] {
+            for adult_in_copy in [true, false] {
+                for expired in [false, true] {
+                    let what = format!("V{schema}, {adult_in_copy}, {expired}");
+                    let dir = tempfile::tempdir().unwrap();
+                    let (store, _db) = live(dir.path());
+                    let copy = dir.path().join("adult.tmp");
+                    let conn = fixture(&copy, schema);
+                    let adult = |c: &Connection| {
+                        if expired {
+                            c.execute(
+                                "INSERT INTO quarantine (hash, rule, at, expires_at)
+                                 VALUES (?1, 'CS-3a+adult', ?2, ?2)",
+                                params![&[60u8; 20][..], T],
+                            )
+                            .unwrap();
+                        } else {
+                            put_tombstone(c, 60, "CS-3a+adult", T + 5);
+                        }
+                    };
+                    if adult_in_copy {
+                        adult(&conn);
+                        dropped_by_sizes(store.connection(), 60);
+                    } else if schema == 28 {
+                        adult(store.connection());
+                        conn.execute("INSERT INTO cs_sigs (sig, added_at) VALUES (9, 1)", [])
+                            .unwrap();
+                        put_tombstone(&conn, 60, "CS-8a", T);
+                    } else {
+                        adult(store.connection());
+                        dropped_by_sizes(&conn, 60);
+                    }
+                    drop(conn);
+                    purge_for_restore(store.connection(), &copy, T + DAY).unwrap();
+                    let rule = "SELECT rule FROM tombstones WHERE hash = unhex(replace(hex(zeroblob(20)), '00', '3C'))";
+                    let mut back = Store::open(&copy, StoreConfig::default()).unwrap();
+                    let over = schema != 28;
+                    assert_eq!(
+                        rows(&copy, rule),
+                        [if over { "CS-3a+adult" } else { "CS-8a" }],
+                        "{what}"
+                    );
+                    let mut freed = Vec::new();
+                    back.release_rules(&["CS-3a".into()], |hs| freed.extend_from_slice(hs))
+                        .unwrap();
+                    assert!(freed.is_empty(), "{what}");
+                    assert_eq!(rows(&copy, rule), ["CS-8a"], "{what}");
+                }
+            }
+        }
+    }
+
+    /// A rule of yours that's gone releases its adult hold in the copy, and
+    /// the drop by sizes under it stands again.
+    #[test]
+    fn a_drop_by_sizes_stands_again_when_a_rollback_ends_the_row_over_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _db) = live(dir.path());
+        store
+            .connection()
+            .execute(
+                "INSERT INTO pack_switches (id, enabled) VALUES (?1, 0)",
+                [PACK_RULES[0].0],
+            )
+            .unwrap();
+        let copy = dir.path().join("ended.tmp");
+        let conn = fixture(&copy, Plan::KNOWN_THROUGH);
+        dropped_by_sizes(&conn, 60);
+        conn.execute(
+            "UPDATE tombstones SET rule = ?1",
+            [crate::held_rule(PACK_RULES[0].1[0], true)],
+        )
+        .unwrap();
+        drop(conn);
+        purge_for_restore(store.connection(), &copy, T + DAY).unwrap();
+        assert_eq!(
+            rows(&copy, "SELECT hash, rule FROM tombstones"),
+            ["h60 CS-8a"]
+        );
+    }
+
+    /// The reports of workers under a drop by sizes are the store's: what it
+    /// keeps, what it has as a row where the copy has a drop, and none the
+    /// copy alone has, which lapsed or whose worker was revoked.
+    #[test]
+    fn a_rollback_brings_the_workers_reports_under_drops() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _db) = live(dir.path());
+        let note = |c: &Connection, h: u8, rule: &str| {
+            c.execute(
+                "INSERT INTO cs_drop_reports (hash, rule, at) VALUES (?1, ?2, ?3)",
+                params![&[h; 20][..], rule, T],
+            )
+            .unwrap();
+        };
+        let c = store.connection();
+        put_tombstone(c, 61, "CS-8a", T);
+        note(c, 61, "worker-floor:7");
+        put_tombstone(c, 62, "worker-floor:7", T);
+        put_tombstone(c, 64, "worker-floor:7", T);
+        let copy = dir.path().join("reports.tmp");
+        let conn = fixture(&copy, Plan::KNOWN_THROUGH);
+        put_tombstone(&conn, 61, "worker-floor:7", T - 5);
+        put_tombstone(&conn, 62, "CS-8a", T - 5);
+        put_tombstone(&conn, 63, "CS-8a", T - 5);
+        note(&conn, 63, "worker-floor:8");
+        drop(conn);
+        purge_for_restore(c, &copy, T + DAY).unwrap();
+        assert_eq!(
+            rows(&copy, "SELECT hash, rule FROM tombstones ORDER BY hash"),
+            ["h61 CS-8a", "h62 CS-8a", "h63 CS-8a", "h64 worker-floor:7"]
+        );
+        assert_eq!(
+            rows(
+                &copy,
+                "SELECT hash, rule FROM cs_drop_reports ORDER BY hash"
+            ),
+            ["h61 worker-floor:7", "h62 worker-floor:7"]
+        );
     }
 
     /// A rollback carries a hold's payload signature and the CS-1 entries

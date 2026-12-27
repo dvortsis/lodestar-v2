@@ -954,6 +954,24 @@ fn release_tombstone_sql() -> String {
     )
 }
 
+/// After a release by hash took `h`'s tombstone `rows`, and their copies
+/// under `partners`: what those covered comes back
+/// ([`crate::size_drops::uncover`]), unless a drop by sizes itself was what
+/// was released.
+fn uncover_released(
+    tx: &Transaction<'_>,
+    h: &[u8; 20],
+    partners: &[[u8; 20]],
+    rows: &[crate::pairs::RowKey],
+) -> Result<()> {
+    for (_, at) in rows.iter().filter(|(r, _)| r != crate::size_drops::RULE) {
+        for g in std::iter::once(h).chain(partners) {
+            crate::size_drops::uncover(tx, g, *at)?;
+        }
+    }
+    Ok(())
+}
+
 /// Appended to the stored rule id of an adult hold
 /// ([`Filtered::adult_hold`]) in `quarantine` and `tombstones`. Reads
 /// strip it, so callers see plain rule ids.
@@ -992,13 +1010,21 @@ pub(crate) fn hold_rank_sql(col: &str) -> String {
     )
 }
 
-/// Whether tombstone rule `new` gives way to `old`, in SQL: an adult hold's
-/// row stays over a drop by a payload signature. Both refuse the hash, and
-/// taking the confirmation behind the signature back lifts only the
-/// drop ([`crate::size_drops`]).
-pub(crate) fn adult_stays_sql(old: &str, new: &str) -> String {
+/// Whether of the tombstone rules `adult` and `drop` for `hash`, in SQL,
+/// the first is an adult hold's and the second a drop by a payload
+/// signature that records its cause. The adult hold's row is the one kept
+/// then: both refuse the hash, taking the confirmation behind the
+/// signature back lifts only the drop, and the drop comes back when the
+/// adult hold's row ends ([`crate::size_drops::uncover`]). A drop without a
+/// recorded cause couldn't, so it's never replaced: `causes` says whether
+/// the store has a place for them.
+pub(crate) fn adult_over_drop_sql(adult: &str, drop: &str, hash: &str, causes: bool) -> String {
+    if !causes {
+        return "0".to_owned();
+    }
     format!(
-        "({new} = '{}' AND substr({old}, -{}) = '{ADULT_HOLD}')",
+        "({drop} = '{}' AND substr({adult}, -{}) = '{ADULT_HOLD}'
+          AND EXISTS (SELECT 1 FROM cs_sig_drops d WHERE d.hash = {hash}))",
         crate::size_drops::RULE,
         ADULT_HOLD.len(),
     )
@@ -1097,11 +1123,12 @@ pub(crate) fn write_with_sigs(
         "INSERT OR REPLACE INTO tombstones (hash, rule, at)
          SELECT ?1, coalesce((
              SELECT rule FROM tombstones
-             WHERE hash = ?1 AND ({} > {} OR {}) AND NOT {}
+             WHERE hash = ?1 AND (({} > {} AND NOT {}) OR {}) AND NOT {}
          ), ?2), ?3",
         hold_rank_sql("rule"),
         hold_rank_sql("?2"),
-        adult_stays_sql("rule", "?2"),
+        adult_over_drop_sql("?2", "rule", "?1", true),
+        adult_over_drop_sql("rule", "?2", "?1", true),
         worker_floor_sql("rule"),
     ))?;
     // A later quarantine replaces an earlier one that holds no more firmly
@@ -1135,6 +1162,9 @@ pub(crate) fn write_with_sigs(
         // confirmation behind it back can release it.
         if f.held == Some(Held::Tombstone) && f.rule == crate::size_drops::RULE {
             crate::size_drops::note(tx, f.hashes, f.evidence)?;
+        }
+        if f.held == Some(Held::Tombstone) {
+            crate::size_drops::note_reports(tx, f.hashes, &rule)?;
         }
         for h in f.hashes {
             match f.held {
@@ -1284,7 +1314,8 @@ pub struct SigAside {
 /// it added ([`keys_added`] takes them). A key already held that no
 /// entry gives (one a rollback carried back without its entries) stays
 /// unowned: an entry linked to it could remove it while what it came from
-/// needs it.
+/// needs it. That the entry has these sizes is recorded all the same
+/// ([`crate::size_drops`]): they refuse it once the entry is taken back.
 fn link_sigs(
     tx: &Transaction<'_>,
     linked: &[([u8; 20], Payload)],
@@ -1301,6 +1332,8 @@ fn link_sigs(
         let mut add = tx.prepare_cached(
             "INSERT OR IGNORE INTO cs_sigs (sig, added_at, files, bytes) VALUES (?1, ?2, ?3, ?4)",
         )?;
+        let mut same =
+            tx.prepare_cached("INSERT OR IGNORE INTO cs_sig_drops (hash, sig) VALUES (?1, ?2)")?;
         let mut link =
             tx.prepare_cached("INSERT OR IGNORE INTO cs_sig_hashes (hash, sig) VALUES (?1, ?2)")?;
         for &(h, Payload { sig, files, bytes }) in linked {
@@ -1308,6 +1341,7 @@ fn link_sigs(
                 sigs.push(sig);
             }
             if unowned.query_row([sig as i64], |r| r.get::<_, bool>(0))? {
+                same.execute(params![&h[..], sig as i64])?;
                 continue;
             }
             if add.execute(params![
@@ -1776,7 +1810,11 @@ impl Store {
                  ON CONFLICT (hash) DO NOTHING",
             )?;
             for h in hashes {
-                added += ins.execute(params![&h[..], rule, at])?;
+                let n = ins.execute(params![&h[..], rule, at])?;
+                if n == 0 {
+                    crate::size_drops::note_late_report(&tx, h, &rule, at)?;
+                }
+                added += n;
             }
         }
         tx.commit()?;
@@ -1836,7 +1874,11 @@ impl Store {
                     stored.push(*h);
                     continue;
                 }
-                added += ins.execute(params![&h[..], rule, at])?;
+                let n = ins.execute(params![&h[..], rule, at])?;
+                if n == 0 {
+                    crate::size_drops::note_late_report(&tx, h, &rule, at)?;
+                }
+                added += n;
             }
         }
         tx.commit()?;
@@ -1883,6 +1925,8 @@ impl Store {
             }
             out
         };
+        // And those kept beside a drop or an entry's row, which holds on.
+        tx.execute("DELETE FROM cs_drop_reports WHERE at < ?1", [before])?;
         before_commit(&gone);
         tx.commit()?;
         if !gone.is_empty() {
@@ -1897,6 +1941,9 @@ impl Store {
     /// [`expire_worker_floor`](Self::expire_worker_floor) does.
     pub fn purge_worker_floor(&mut self, worker: u32) -> Result<Vec<[u8; 20]>> {
         let rule = format!("{WORKER_FLOOR_PREFIX}{worker}");
+        // Its reports kept beside a drop or an entry's row, first.
+        self.conn
+            .execute("DELETE FROM cs_drop_reports WHERE rule = ?1", [&rule])?;
         self.delete_returning(
             "DELETE FROM tombstones WHERE rule = ?1 RETURNING hash",
             params![rule],
@@ -1943,8 +1990,9 @@ impl Store {
         let quar = crate::pairs::rows_of(&tx, "quarantine", hash, "true")?;
         let n = tx.execute(&release_tombstone_sql(), [&hash[..]])?
             + tx.execute("DELETE FROM quarantine WHERE hash = ?1", [&hash[..]])?;
-        crate::pairs::release_copies(&tx, "tombstones", hash, &tomb)?;
+        let gone = crate::pairs::release_copies(&tx, "tombstones", hash, &tomb)?;
         crate::pairs::release_copies(&tx, "quarantine", hash, &quar)?;
+        uncover_released(&tx, hash, &gone, &tomb)?;
         tx.commit()?;
         if n > 0 {
             self.scrub_wal();
@@ -2056,7 +2104,7 @@ impl Store {
             // correction went with the torrent), so it replaces another
             // rule's tombstone, a worker's floor report included (that
             // lasts only its hold time); a local floor row stays, except a
-            // drop by a payload signature ([`adult_stays_sql`]).
+            // drop by sizes that records its cause ([`adult_over_drop_sql`]).
             tx.execute(
                 &format!(
                     "INSERT INTO tombstones (hash, rule, at)
@@ -2066,7 +2114,12 @@ impl Store {
                      WHERE NOT {} OR {}",
                     kept_hold_sql("rule"),
                     local_floor_sql("tombstones.rule"),
-                    adult_stays_sql("excluded.rule", "tombstones.rule")
+                    adult_over_drop_sql(
+                        "excluded.rule",
+                        "tombstones.rule",
+                        "tombstones.hash",
+                        true
+                    )
                 ),
                 params![now, adult],
             )?;
@@ -2093,7 +2146,8 @@ impl Store {
     /// transactions of up to [`MARK_CHUNK`](crate::MARK_CHUNK) rows, so
     /// ingest isn't kept waiting, and calls `released` after each with the
     /// hashes no longer held by anything (another rule may still hold
-    /// one). Returns how many were released.
+    /// one, as may what the row covered, [`crate::size_drops::uncover`]).
+    /// Returns how many were released.
     pub fn release_rules(
         &mut self,
         rules: &[String],
@@ -2116,18 +2170,24 @@ impl Store {
                         let mut stmt = tx.prepare_cached(&format!(
                             "DELETE FROM {table} WHERE hash IN (
                                  SELECT hash FROM {table} WHERE rule IN (?1, ?2) LIMIT ?3
-                             ) RETURNING hash"
+                             ) RETURNING hash, coalesce(at, 0)"
                         ))?;
                         let rows = stmt.query_map(
                             params![rule, held_rule(rule, true), crate::MARK_CHUNK as i64],
-                            |r| r.get::<_, Vec<u8>>(0),
+                            |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?)),
                         )?;
-                        for h in rows {
-                            deleted.push(hash20(h?)?);
+                        for row in rows {
+                            let (h, at) = row?;
+                            deleted.push((hash20(h)?, at));
+                        }
+                    }
+                    if table == "tombstones" && rule != crate::size_drops::RULE {
+                        for (h, at) in &deleted {
+                            crate::size_drops::uncover(&tx, h, *at)?;
                         }
                     }
                     let mut free = Vec::with_capacity(deleted.len());
-                    for h in &deleted {
+                    for (h, _) in &deleted {
                         // Free only once no hold covers it or its partner.
                         if !crate::pairs::row_held(&tx, h)? {
                             free.push(*h);
@@ -2218,7 +2278,9 @@ impl Store {
                         deleted_any = true;
                         let mut gone = vec![*h];
                         gone.extend(crate::pairs::release_copies(&tx, "quarantine", h, &quar)?);
-                        gone.extend(crate::pairs::release_copies(&tx, "tombstones", h, &tomb)?);
+                        let copies = crate::pairs::release_copies(&tx, "tombstones", h, &tomb)?;
+                        uncover_released(&tx, h, &copies, &tomb)?;
+                        gone.extend(copies);
                         for g in gone {
                             if !seen.contains(&g) && !crate::pairs::row_held(&tx, &g)? {
                                 seen.insert(g);
@@ -2298,8 +2360,9 @@ impl Store {
                 );
                 had.push(tomb.execute([&h[..]])? + quar.execute([&h[..]])? > 0);
                 // The copies its partners were given go with it.
-                crate::pairs::release_copies(&tx, "tombstones", h, &rows.0)?;
+                let gone = crate::pairs::release_copies(&tx, "tombstones", h, &rows.0)?;
                 crate::pairs::release_copies(&tx, "quarantine", h, &rows.1)?;
+                uncover_released(&tx, h, &gone, &rows.0)?;
             }
         }
         tx.commit()?;

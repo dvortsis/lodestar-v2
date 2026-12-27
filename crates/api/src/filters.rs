@@ -2837,8 +2837,7 @@ impl FiltersApi {
                 // gone was in the queue: `unhold` asks the store of each.
                 let mut freed = back.freed;
                 freed.extend_from_slice(&hs);
-                let released = store
-                    .release_unfounded(!back.sigs.is_empty(), |hs| freed.extend_from_slice(hs));
+                let released = store.release_unfounded(|hs| freed.extend_from_slice(hs));
                 self.unhold(store, &freed)?;
                 out.released = Some(released.map_err(internal)?);
                 out.removed = Some(back.entries);
