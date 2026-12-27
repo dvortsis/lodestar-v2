@@ -1167,6 +1167,128 @@ class NextStepTests(RuleBase):
             self.assertEqual(self.next(), "owner_choice")
 
 
+CRAWL = "G-v1-crawl-1"
+SHIPPED = {"switch_env": dict.fromkeys(watching.collect.SWITCH_ENV, "unset")}
+
+
+class CandidateTests(RunBase):
+    """The 1.0 release candidate's run: as shipped, against what the qualification had in effect."""
+
+    def qualification(self, had="balanced", **said):
+        root = self.tmp / f"qualified{self.n}"
+        self.n += 1
+        (root / "verdict").mkdir(parents=True)
+        (root / "run").mkdir()
+        switches = {**verdict.SWITCHES, "safe_restart": True}
+        (root / "run/run.json").write_text(json.dumps({"commit": cr.COMMIT, "config": {"effective_switches": switches}}))
+        qual = {"schema": 1, "kind": "cr_qual_run", "preset": had, "commit": cr.COMMIT, "image_id": "sha256:" + IMAGE,
+                "fresh_folder": True, "entry_id": "G-cr-qual-2", "tools_commit": "c" * 40, "notice_version": 3,
+                "written_utc": "2026-11-01T05:50:00Z"}
+        (root / "qual.json").write_text(json.dumps(qual))
+        (root / "verdict/verdict.json").write_text(json.dumps({
+            **{k: qual[k] for k in ("entry_id", "commit", "image_id", "preset")}, "verdict": "PASS", "next": f"promote_{had}", **said}))
+        return root
+
+    def test_what_a_qualification_gives(self):
+        for preset in ("balanced", "aggressive"):
+            self.assertEqual(verdict.qualified(self.qualification(preset)), {
+                "commit": cr.COMMIT, "entry_id": "G-cr-qual-2", "preset": preset,
+                "switches": {**verdict.SWITCHES, "safe_restart": True}})
+        self.assertIsNotNone(verdict.qualified(self.qualification(next="runner_confirms")))
+        for said in ({"verdict": "FAIL"}, {"verdict": "NO VERDICT"}, {"next": "new_entry"}, {"commit": "9" * 40},
+                     {"image_id": "sha256:" + "0" * 64}, {"entry_id": "G-cr-qual-3"}, {"preset": "aggressive"}):
+            self.assertIsNone(verdict.qualified(self.qualification(**said)), said)
+
+        # A candidate's own PASS is no qualification, also while the runner still has to confirm it.
+        had = verdict.qualified(self.qualification())
+        root = self.qualification(entry_id=CRAWL, next="runner_confirms")
+        qual = {**json.loads((root / "qual.json").read_text()), "entry_id": CRAWL, "qualified": had}
+        self.assertIsNotNone(verdict.check_qual(qual))
+        (root / "qual.json").write_text(json.dumps(qual))
+        self.assertIsNone(verdict.qualified(root))
+
+        def change(name, edit):
+            root = self.qualification()
+            doc = json.loads((root / name).read_text())
+            edit(doc)
+            (root / name).write_text(json.dumps(doc))
+            self.assertIsNone(verdict.qualified(root), name)
+        change("run/run.json", lambda d: d["config"]["effective_switches"].update(utp=False))
+        change("run/run.json", lambda d: d["config"]["effective_switches"].pop("utp"))
+        change("run/run.json", lambda d: d.update(commit="9" * 40))
+        change("run/run.json", lambda d: d.pop("config"))
+        change("qual.json", lambda d: d.update(schema=2))
+        for name in ("run/run.json", "qual.json", "verdict/verdict.json"):
+            root = self.qualification()
+            (root / name).unlink()
+            self.assertIsNone(verdict.qualified(root), name)
+
+    def candidate(self, config=None, **sim):
+        return verdict.judge(self.evidence(config, **sim))
+
+    def evidence(self, config=None, **sim):
+        had = {"commit": "9" * 40, "entry_id": "G-cr-qual-2", "preset": "balanced",
+               "switches": {**verdict.SWITCHES, "safe_restart": True}}
+        root = self.run_of(Sim(**sim), qual={"entry_id": CRAWL, "qualified": had}, watch={"entry_id": CRAWL}, end={"entry_id": CRAWL})
+        run = json.loads((root / "run/run.json").read_text())
+        run["config"].update({**SHIPPED, **(config or {})})
+        (root / "run/run.json").write_text(json.dumps(run))
+        return verdict.load(root)
+
+    def test_a_clean_run_meets_both_gates(self):
+        report = self.candidate()
+        self.assertEqual((report["verdict"], report["next"], report["invalid"], report["entry_id"]), ("PASS", "gates_met", [], CRAWL))
+        self.assertEqual(verdict.problems(report), [])
+        self.assertIn("G-v1-soak-linux", verdict.markdown(report))
+
+    def test_a_slow_run_needs_a_new_candidate(self):
+        report = self.candidate(rate=90.0)
+        self.assertEqual((report["verdict"], report["next"]), ("FAIL", "new_candidate"))
+
+    def test_a_setting_from_outside_is_no_candidate(self):
+        env = SHIPPED["switch_env"]
+        for config in ({"switch_env": {**env, "utp": "true"}}, {"switch_env": {**env, "utp": "invalid"}}, {"switch_env": None},
+                       {"switch_env": {}}, {"env_preset": "balanced"}):
+            with self.subTest(config=config):
+                report = self.candidate(config)
+                self.assertEqual((report["verdict"], report["next"]), ("NO VERDICT", "new_run"))
+                self.assertNotIn("login", verdict.markdown(report))
+                self.assertIn("settings_from_outside", report["invalid"])
+                self.assertEqual(verdict.problems(report), [])
+
+    def test_a_crash_counts_against_the_candidate_only_as_shipped(self):
+        for config, want in ((None, ("FAIL", "new_candidate")),
+                             ({"switch_env": {**SHIPPED["switch_env"], "utp": "true"}}, ("NO VERDICT", "new_run"))):
+            with self.subTest(config=config):
+                ev = self.evidence(config)
+                ev["result"].update(reason="process_exited_101", shutdown={"exit_code": 101})
+                ev["end"] = {**ev["end"], "exit_code": 101}
+                ev["segment"].pop("numerator", None)
+                ev["watch"] = verdict.check_watch({**WATCH, "entry_id": CRAWL, "stop": "lodestar_exited"})
+                report = verdict.judge(ev)
+                self.assertEqual((report["verdict"], report["next"]), want)
+
+    def test_the_qualified_switches_are_the_ones_it_must_show(self):
+        sim = Sim()
+        for name in ("utp", "route_backoff", "safe_restart"):
+            with self.subTest(name):
+                other = {**sim.effective, name: not sim.effective[name]}
+                report = self.candidate({"effective_switches": other})  # the program's defaults are others
+                self.assertEqual(report["verdict"], "NO VERDICT")
+                self.assertIn("segment_void", report["invalid"])
+
+    def test_its_record_names_a_whole_qualification_and_only_its_own_does(self):
+        good = {"schema": 1, "kind": "cr_qual_run", "preset": "balanced", "commit": cr.COMMIT, "image_id": "sha256:" + IMAGE,
+                "fresh_folder": True, "entry_id": CRAWL, "tools_commit": "c" * 40, "notice_version": 3, "written_utc": START,
+                "qualified": {"commit": "b" * 40, "entry_id": "G-cr-qual-2", "preset": "balanced",
+                              "switches": {**verdict.SWITCHES, "safe_restart": True}}}
+        self.assertIsNotNone(verdict.check_qual(good))
+        self.assertIsNone(verdict.check_qual({**good, "entry_id": "G-cr-qual-1"}))
+        self.assertIsNone(verdict.check_qual({k: v for k, v in good.items() if k != "qualified"}))
+        for change in ({"preset": "aggressive"}, {"entry_id": CRAWL}, {"commit": "x"}, {"switches": {"utp": True}}):
+            self.assertIsNone(verdict.check_qual({**good, "qualified": {**good["qualified"], **change}}), change)
+
+
 class ReportTests(RunBase):
     """Nothing from the evidence's own text may leave the machine."""
 
@@ -1697,9 +1819,11 @@ class RealWatchTests(unittest.TestCase):
         with mock.patch.object(watch, "check_lodestar", side_effect=watch.check_lodestar) as check:
             check.side_effect = lambda now, real=type(watch).check_lodestar: (looks.append(list(watch.events)), real(watch, now))
             machine.at = [(10, lambda m: m.act("lodestar", "health_status: healthy")),  # on the border of two spans
-                          (20, lambda m: m.act("lodestar", "health_status: healthy", -1.5))]  # written down late
-            self.assertIsNone(watch.loop())
-        self.assertEqual([len(x) for x in looks[:4]], [0, 1, 1, 0])
+                          (22, lambda m: m.act("lodestar", "health_status: healthy", -3))]  # of second 19, after the look at 20
+            with mock.patch.object(machine, "events", side_effect=machine.events) as asked:
+                self.assertIsNone(watch.loop())
+        self.assertEqual([round(c.args[2] - c.args[1]) for c in asked.call_args_list], [2] + [12] * 6)
+        self.assertEqual([len(x) for x in looks[:4]], [0, 1, 0, 1])
         self.assertEqual(sum(map(len, looks)), 2)
 
     def test_an_act_seen_by_a_check_that_broke_off_is_judged_by_the_next(self):
@@ -1718,6 +1842,29 @@ class RealWatchTests(unittest.TestCase):
 
     def test_a_time_of_day_set_back_is_no_unread_docker(self):
         self.assertIsNone(self.started(at={11: self.set(corrected=-30)}))
+
+    def test_a_time_of_day_set_back_hides_nothing_that_happens_after_it(self):
+        """Lodestar's event comes 1 s after the clock is set, 7 s before the next look."""
+        for back in (-5, -30):
+            for name, action, want in (("lodestar", "kill", "lodestar_restarted"),
+                                       ("gluetun", "health_status: unhealthy", "gluetun_unhealthy")):
+                with self.subTest(back=back, name=name):
+                    machine = Machine(end=80, at={41: self.set(corrected=back), 43: lambda m: m.act(name, action)})
+                    self.assertEqual(watching.Watch(machine, "G-cr-qual-1").loop(), want)
+                    self.assertEqual(machine.t, 50)
+
+    def test_what_happens_while_the_containers_are_first_read_counts(self):
+        machine = Machine(end=60)
+        real = machine.container
+
+        def container(name):
+            box = real(name)
+            if machine.t == 0:
+                machine.act("lodestar", "kill", 0.001)  # after this reading, and before the next step
+                machine.t = 0.01
+            return box
+        with mock.patch.object(machine, "container", container):
+            self.assertEqual(watching.Watch(machine, "G-cr-qual-1").loop(), "lodestar_restarted")
 
     def test_a_failed_reading_is_a_gap_and_a_silent_lodestar_a_hang(self):
         bad = {"metrics_ok": False, "health": 0}
@@ -1815,6 +1962,29 @@ class RealWatchTests(unittest.TestCase):
                 self.assertEqual((code, json.loads((Path(temp) / "watch.json").read_text())["stop"]), (1, want))
 
 
+class CandidateSheetTests(unittest.TestCase):
+    """The candidate's run uses a VPN connection that only the owner can make again."""
+
+    SHEET = (HERE.parents[2] / "docs/operations/v1-testerbox/crawl.md").read_text()
+
+    def test_no_command_in_it_takes_the_connection_away(self):
+        commands = re.findall(r"(?ms)^```sh\n(.*?)^```", self.SHEET) + re.findall(r"`([^`\n]+)`", self.SHEET)
+        self.assertGreater(len(commands), 20)
+        for command in commands:
+            for line in command.splitlines():
+                with self.subTest(line=line):
+                    self.assertNotRegex(line, r"compose\b.*\b(down|rm|stop|kill)\b")
+                    self.assertNotRegex(line, r"docker (container )?(stop|kill|rm|restart)\b.*\bgluetun(?!-check)")
+                    self.assertNotRegex(line, r"docker (system|container|volume) prune")
+                    if re.search(r"\b(rm|mv|shred|truncate)\b", line):
+                        self.assertNotRegex(line, r"wg0|/secrets(?!/(password|salt)\b)|\$\{?S(:\?)?\}?\"?(/\*?)?( |;|$)")
+
+    def test_it_sends_nobody_to_the_other_sheets_commands(self):
+        links = re.findall(r"\]\(\.\./crawler-qual/[^)]*\)", self.SHEET)
+        self.assertEqual(links, ["](../crawler-qual/README.md#rules)"])
+        self.assertNotIn("/opt/lodestar-qual-report/names", self.SHEET)
+
+
 class ChangeListTests(unittest.TestCase):
     def test_only_crawl_path_changes_after_the_qualified_commit_are_listed(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -1906,6 +2076,7 @@ case "$*" in
   *api/v1/setup*) cat >"$S/setup"; echo setup >>"$S/log"
     printf 'HTTP/1.1 %s OK\r\nset-cookie: lodestar_session=abc; HttpOnly\r\n\r\n{"page_value":"pv"}' "${SETUP:-200}" ;;
   *api/v1/crawler/start*) { cat; echo "$*"; } >"$S/crawl-start"; echo "crawl started" >>"$S/log"; printf "${CRAWL_START:-200}" ;;
+  *api/v1/crawler) cat >"$S/crawler-asked"; printf '{"state":"%s"}' "${CRAWLER:-running}" ;;
 esac""",
     "systemctl": 'case "$*" in *cr-qual-backstop*) echo "${BACKSTOP:-active}" ;; *) echo "${TIMERS:-inactive}" ;; esac', "timedatectl": 'echo "${CLOCK:-yes}"',
     "ip": 'echo "1.1.1.1 via 192.0.2.1 dev eth9 src 192.0.2.2 uid 0"',
@@ -1941,9 +2112,11 @@ if os.environ.get("STOP", "").startswith("lodestar"):
 open(s + "/log", "a").write("collector ended, lodestar " + ("up" if os.path.exists(s + "/up") else "down") + "\n")
 """
 WATCH_STUB = r"""import json, os, sys, time
-if sys.argv[1] == "env":
+if sys.argv[1] in ("env", "qualified"):
     sys.path.insert(0, os.environ["REAL"])
     import watch
+    if sys.argv[1] == "qualified":
+        sys.exit(watch.main(sys.argv[1:]))
     print("\n".join(watch.settings(sys.argv[2])))
     sys.exit()
 if sys.argv[1] == "probe":
@@ -2069,8 +2242,21 @@ class ScriptTests(unittest.TestCase):
                 self.setUp()
                 _, out = self.run_it(CRAWL_START=answer)
                 self.assertEqual("fail crawl_started" not in out, passes, out)
+                self.assertEqual("ok crawler_running" in out, passes, out)
                 self.assertEqual(out[-1] == "PASS", passes, out)
                 self.assertCleanedUp()
+
+    def test_a_crawler_that_isnt_running_stops_the_run_whatever_the_answer_said(self):
+        self.run_it()
+        self.assertIn('header = "Cookie: lodestar_session=abc"', (self.s / "crawler-asked").read_text())
+        for answer in ("200", "404"):
+            for state in ("waiting", "paused", "vpn_down", "null"):
+                with self.subTest(answer=answer, state=state):
+                    self.setUp()
+                    _, out = self.run_it(CRAWL_START=answer, CRAWLER=state, QUAL_CRAWL_WAIT="1")
+                    self.assertIn("fail crawler_running", out)
+                    self.assertFalse(any("collector" in l for l in self.log), self.log)
+                    self.assertCleanedUp()
 
     def test_lodestar_gets_exactly_the_settings_under_test(self):
         for preset in ("balanced", "aggressive"):
@@ -2080,6 +2266,58 @@ class ScriptTests(unittest.TestCase):
                 got = set((self.s / "env").read_text().split())  # LODESTAR_DHT_UTP=false in the caller's shell is gone
                 self.assertEqual(got, set(watching.settings(preset)) | {
                     "LODESTAR_IMAGE=sha256:" + IMAGE, "LODESTAR_GLUETUN_RESTART=no"})
+
+    def candidate(self, *mode, preset="balanced", had="balanced", **env):
+        report = self.tmp / "qualification"
+        if not report.exists():
+            shutil.copytree(CandidateTests.qualification(self, had), report)
+        full = json.dumps(verdict.qualified(report), sort_keys=True, separators=(",", ":"))
+        (self.report / "checked").write_text(self.checked.replace("G-cr-qual-1", CRAWL).rstrip("\n") + f" {full}\n")
+        self.argv = lambda *m, entry, preset: [*ScriptTests.argv(self, *m, entry=entry, preset=preset), str(report)]
+        return self.run_it(*mode, entry=CRAWL, preset=preset, **env)
+
+    n = 0  # CandidateTests.qualification counts its folders
+
+    def test_the_candidate_gets_no_crawler_setting_at_all(self):
+        code, out = self.candidate()
+        self.assertEqual((code, [l for l in out if l.startswith("fail")]), (0, []), (self.report / "errors.log").read_text())
+        self.assertEqual(set((self.s / "env").read_text().split()), {"LODESTAR_IMAGE=sha256:" + IMAGE, "LODESTAR_GLUETUN_RESTART=no"})
+        qual = verdict.check_qual(json.loads((self.report / "qual.json").read_text()))
+        self.assertEqual((qual["entry_id"], qual["qualified"]["entry_id"]), (CRAWL, "G-cr-qual-2"))
+        args = watching.collect.build_parser().parse_args((self.s / "collect-args").read_text().splitlines())
+        self.assertEqual((args.intensity, args.rehearsal), ("balanced", False))
+
+    def test_the_candidates_dry_run_gets_none_either(self):
+        (self.report / "checked").unlink()
+        self.argv = None
+        code, out = self.candidate_check()
+        self.assertEqual((code, out[-1]), (0, "ok check"), (self.report / "errors.log").read_text())
+        self.assertEqual((self.s / "env").read_text().split(), ["LODESTAR_SCRAPE_ENABLED=false"])
+        self.assertIn(f"{CRAWL} balanced ", (self.report / "checked").read_text())
+        self.assertIn('"entry_id":"G-cr-qual-2"', (self.report / "checked").read_text())
+
+    def candidate_check(self):
+        report = CandidateTests.qualification(self)
+        self.argv = lambda *m, entry, preset: [*ScriptTests.argv(self, *m, entry=entry, preset=preset), str(report)]
+        return self.run_it("--check", entry=CRAWL, VERDICT="4", REPORTED=json.dumps(self.REPORTED))
+
+    def test_only_the_candidates_stack_may_hold_the_port_already(self):
+        """Its VPN connection stays up between runs, and gluetun has the port with it."""
+        server = http.server.HTTPServer(("127.0.0.1", 8090), http.server.BaseHTTPRequestHandler)
+        self.addCleanup(server.server_close)
+        self.assertEqual(self.check(), (1, ["ok preflight", "fail port_free"]))
+        self.setUp()
+        (self.report / "checked").unlink()
+        self.assertEqual(self.candidate_check()[1][-1], "ok check")
+
+    def test_a_candidate_needs_a_qualification_that_passed_with_its_preset(self):
+        self.assertEqual(self.run_it(entry=CRAWL), (1, ["fail args_valid"]))  # none named
+        whole = self.argv
+        self.argv = lambda *m, **kw: [*whole(*m, **kw), str(self.tmp)]
+        self.assertEqual(self.run_it(), (1, ["fail args_valid"]))  # and none for a qualification run
+        self.assertEqual(self.run_it(entry=CRAWL), (1, ["fail qualified"]))  # a folder that is none
+        self.assertEqual(self.candidate(had="aggressive"), (1, ["fail qualified_preset"]))
+        self.assertFalse((self.s / "up").exists())
 
     def test_the_real_collector_takes_the_arguments(self):
         self.run_it(preset="aggressive")
@@ -2325,6 +2563,8 @@ class ScriptTests(unittest.TestCase):
         self.assertTrue(any(l.endswith(" down") for l in self.log))
         self.assertFalse((self.stack / "data").exists() or (self.report / "qual.json").exists())
         self.assertTrue(any("network create --internal" in l for l in self.log))
+        run = next(i for i, l in enumerate(self.log) if l.startswith("docker run -d --name cr-qual-check-"))
+        self.assertEqual(self.log[run + 1], "probe")  # at once: the watch can begin in the second of the start
         self.assertTrue(any(l.startswith("docker rm -f cr-qual-check-") for l in self.log))
         self.assertTrue(any(l.startswith("docker network rm cr-qual-check-") for l in self.log))
         self.assertFalse((self.report / "check/secrets").exists() or (self.report / "check/data").exists())
