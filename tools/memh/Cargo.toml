@@ -1,0 +1,25 @@
+[package]
+name = "memh"
+version = "0.0.0"
+edition = "2024"
+publish = false
+[workspace]
+[features]
+default = ["mimalloc/override"]
+dhat-heap = ["dhat"]
+[dependencies]
+lodestar-bench = { path = "/path/to/lodestar-v2/bench" }
+lodestar-metainfo = { path = "/path/to/lodestar-v2/crates/metainfo" }
+lodestar-peer-wire = { path = "/path/to/lodestar-v2/crates/peer-wire" }
+lodestar-pipeline = { path = "/path/to/lodestar-v2/crates/pipeline" }
+lodestar-search = { path = "/path/to/lodestar-v2/crates/search" }
+lodestar-sources = { path = "/path/to/lodestar-v2/crates/sources" }
+lodestar-store = { path = "/path/to/lodestar-v2/crates/store" }
+mimalloc = { version = "0.1", default-features = false, features = ["extended"] }
+dhat = { version = "0.3", optional = true }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+[profile.release]
+debug = 1
+codegen-units = 16
