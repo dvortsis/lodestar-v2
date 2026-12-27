@@ -77,5 +77,8 @@
 	"shell_stale_unsaved": "请先保存或放弃你的更改。",
 	"shell_stale_reload": "重新加载",
 	"shell_status_restart": "需要重启",
-	"shell_status_restart_help": "已保存的设置将在重启后生效。打开设置查看并重启。"
+	"shell_status_restart_help": "已保存的设置将在重启后生效。打开设置查看并重启。",
+	"shell_status_waiting": "等你回答",
+	"shell_status_waiting_help": "爬取尚未开始。Lodestar 在等你回答：你使用 VPN 吗？",
+	"shell_status_waiting_restart_help": "爬取尚未开始。Lodestar 重启后才会开始。"
 }

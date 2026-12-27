@@ -87,7 +87,7 @@ preflight() {
 # First-run setup as start-block.sh does it: the token from Lodestar's own log, the one notice
 # version the run entry names, and a random password that stays in a root-only file.
 first_setup() {  # container url password-file
-  local token="" served pw code until=$((SECONDS + 90))
+  local token="" served pw answer until=$((SECONDS + 90))
   while [[ -z $token ]] && ((SECONDS < until)); do
     token=$(timeout 30 docker logs "$1" 2>&1 | grep -oE 'enter setup token [0-9A-F]{4}(-[0-9A-F]{4}){3}' | tail -n 1 | cut -d' ' -f4)
     [[ -n $token ]] || sleep 2
@@ -101,10 +101,23 @@ first_setup() {  # container url password-file
   fi
   pw=$(od -An -tx1 -N24 /dev/urandom | tr -dc '0-9a-f')
   [[ ${#pw} -eq 48 ]] && printf '%s\n' "$pw" >"$3" || { echo "fail password_made"; return 1; }
-  code=$(printf '{"token":"%s","password":"%s","notice_version":%s}' "$token" "$pw" "$NOTICE" |
-    curl -s -m 20 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data-binary @- "$2/api/v1/setup")
-  [[ $code == 200 ]] || { echo "fail setup_done"; return 1; }
+  answer=$(printf '{"token":"%s","password":"%s","notice_version":%s}' "$token" "$pw" "$NOTICE" |
+    curl -s -m 20 -i -H 'Content-Type: application/json' --data-binary @- "$2/api/v1/setup" | tr -d '\r')
+  [[ $(head -n 1 <<<"$answer") =~ ^HTTP/[0-9.]+\ 200 ]] || { echo "fail setup_done"; return 1; }
   echo "ok setup_done"
+  start_crawl "$2" "$answer" || { echo "fail crawl_started"; return 1; }
+}
+
+# Answers "Do you use a VPN?", which a new version's first crawl waits for: this machine's network is
+# already the VPN's. A version up to 0.6.1 doesn't ask (404), and crawls. The session goes in on
+# standard input, never as an argument.
+start_crawl() {  # url setup-answer
+  local cookie page code
+  cookie=$(grep -ioE '^set-cookie: [^;]+' <<<"$2" | head -n 1 | cut -d' ' -f2-)
+  page=$(grep -oE '"page_value":"[^"]*"' <<<"$2" | head -n 1 | cut -d'"' -f4)
+  code=$(printf 'header = "Cookie: %s"\nheader = "X-Lodestar-Page: %s"\n' "$cookie" "${page:-none}" |
+    curl -s -m 20 -o /dev/null -w '%{http_code}' -K - -H 'Content-Type: application/json' -d '{"vpn":false}' "$1/api/v1/crawler/start")
+  [[ $code == 200 || $code == 404 ]]
 }
 
 write_qual() {  # path; written before Lodestar starts, once the folder was seen empty

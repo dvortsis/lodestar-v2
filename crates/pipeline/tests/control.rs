@@ -545,7 +545,8 @@ async fn a_restart_switches_off_a_source_whose_condition_no_longer_holds() {
     // Kept on: an accepted acknowledgement of exactly what's shown now, of
     // a class the gate passes. `ext_current` is External, which stays
     // behind the gate in this version.
-    let kept_on = ["on", "current", "rereg"];
+    // `acct_ready` is an Account source with its credentials stored.
+    let kept_on = ["on", "current", "rereg", "acct_ready"];
     let acks = {
         // Enabled some other way (an older build, a hand edit, an import
         // that registered it): no record, or a stale one.
@@ -607,8 +608,8 @@ async fn a_restart_switches_off_a_source_whose_condition_no_longer_holds() {
         };
         let id = row(&store, "moved");
         store.enable_source(id, Some(&moved.encode())).unwrap();
-        // An Account source with its credentials is switched off: its
-        // dialog is X-consent-gate-lift r2's. Its credentials are kept.
+        // An Account source with its credentials stays on: they are its
+        // condition.
         let ready = row(&store, "acct_ready");
         store
             .update_source_secrets(ready, &[("api_key", b"sealed")], &[], None)
@@ -711,22 +712,17 @@ async fn an_account_source_needs_credentials_and_losing_them_disables_it() {
         SourceCredentials::with_keys(store.clone(), Arc::new(SecretStore::from_key(&[3; 32])));
     let on = SourceChange {
         enabled: Some(true),
-        // An acknowledgement of any class doesn't stand in for them.
+        // Neither an acknowledgement of any class nor the password stands
+        // in for them.
         consent: Some(Consent::Account),
+        shown: Some(control.sources().unwrap()[0].addresses.clone()),
+        password_confirmed: true,
         ..SourceChange::default()
     };
-    // Account's credentials dialog isn't approved text yet (§2.49,
-    // X-consent-gate-polish): enabling is refused before credentials are
-    // looked at, with or without them. The source still says it needs
-    // them.
-    let gated = |r: Result<_, SourceError>| {
-        matches!(
-            r,
-            Err(SourceError::Invalid { field: "enabled", ref reason })
-                if reason == lodestar_pipeline::control::CONSENT_GATE_REASON
-        )
-    };
-    assert!(gated(control.update_source(id, on.clone()).await));
+    assert!(matches!(
+        control.update_source(id, on.clone()).await,
+        Err(SourceError::CredentialsRequired)
+    ));
     let need = |control: &Control| {
         control
             .sources()
@@ -791,11 +787,28 @@ async fn an_account_source_needs_credentials_and_losing_them_disables_it() {
         "the-key-value"
     );
     assert_eq!(need(&control), None);
-    assert!(gated(control.update_source(id, on).await));
-    assert_eq!(stored(&db, "acct"), SourceState::Disabled);
-    // One a build before the gate turned on (seeded here, as the API no
-    // longer can): removing its credential disables it in the same write.
-    store.lock().unwrap().enable_source(id, None).unwrap();
+    // With them stored, the password is still asked, every time.
+    let bare = SourceChange {
+        password_confirmed: false,
+        ..on.clone()
+    };
+    for _ in 0..2 {
+        assert!(matches!(
+            control.update_source(id, bare.clone()).await,
+            Err(SourceError::PasswordRequired)
+        ));
+        assert_eq!(stored(&db, "acct"), SourceState::Disabled);
+        let view = control.update_source(id, on.clone()).await.unwrap();
+        assert_eq!(view.state, SourceState::Enabled);
+        let off = SourceChange {
+            enabled: Some(false),
+            ..SourceChange::default()
+        };
+        control.update_source(id, off).await.unwrap();
+    }
+    // Removing the credential it needs disables it in the same write.
+    control.update_source(id, on).await.unwrap();
+    assert_eq!(stored(&db, "acct"), SourceState::Enabled);
     let view = control
         .update_credentials(id, &creds, vec![("api_key".into(), None)])
         .await
@@ -1660,14 +1673,8 @@ async fn turning_a_running_source_off_stops_it_at_once() {
 /// Removing the credential an enabled Account source needs disables it
 /// and stops its running plugin at once (a key read once at start, as
 /// Prowlarr's is, isn't used again).
-///
-/// Until Account's credentials dialog ships approved text (§2.49,
-/// X-consent-gate-polish), no Account source can run: enabling one is
-/// refused, and one a build before the gate turned on is switched off at
-/// the start before it runs. X-consent-gate-lift brings back the running
-/// leg when it opens Account.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_account_source_never_runs_and_losing_its_credential_keeps_it_off() {
+async fn a_running_account_source_that_loses_its_credential_stops_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("t.db");
     {
@@ -1686,29 +1693,29 @@ async fn an_account_source_never_runs_and_losing_its_credential_keeps_it_off() {
             .unwrap();
         let on = SourceChange {
             enabled: Some(true),
-            consent: Some(Consent::Account),
+            password_confirmed: true,
             ..SourceChange::default()
         };
-        assert!(matches!(
-            control.update_source(id, on).await,
-            Err(SourceError::Invalid {
-                field: "enabled",
-                ..
-            })
-        ));
-        // As a build before the gate could have left it.
-        store.lock().unwrap().enable_source(id, None).unwrap();
+        // Everything it needs, but not what the user was shown.
+        let r = control.update_source(id, on.clone()).await;
+        assert!(
+            matches!(&r, Err(SourceError::Invalid { field: "endpoints", reason })
+                if reason == lodestar_pipeline::control::NOT_SHOWN_REASON),
+            "{r:?}"
+        );
+        let view = control.sources().unwrap().remove(0);
+        assert_eq!(view.state, SourceState::Disabled);
+        let on = SourceChange {
+            shown: Some(view.addresses),
+            ..on
+        };
+        control.update_source(id, on).await.unwrap();
         drop(control);
         pipeline.shutdown().await.unwrap();
     }
     let (p, sent) = ticker("acct", Consent::Account);
     let (pipeline, control, store) = started(&db, p).await;
-    // The start switched it off before running it: `start_with` returns
-    // once its sources are started, so nothing is still on its way.
-    assert!(!pipeline.sources()[0].enabled);
-    assert!(!pipeline.sources()[0].running);
-    assert_eq!(sent.load(Ordering::SeqCst), 0, "it never ran");
-    assert_eq!(stored(&db, "acct"), SourceState::Disabled);
+    until("it sends", || sent.load(Ordering::SeqCst) >= 1).await;
     let id = pipeline.sources()[0].id;
     let creds = SourceCredentials::with_keys(store, Arc::new(SecretStore::from_key(&[3; 32])));
     let view = control
@@ -1716,10 +1723,71 @@ async fn an_account_source_never_runs_and_losing_its_credential_keeps_it_off() {
         .await
         .unwrap();
     assert_eq!(view.state, SourceState::Disabled);
+    // Ended by the time the change returned, so nothing more can go out.
     assert!(
         !pipeline.sources()[0].running,
         "still running without its key"
     );
+    assert_eq!(stored(&db, "acct"), SourceState::Disabled);
+    pipeline.shutdown().await.unwrap();
+}
+
+/// X-consent-gate-lift-account: a source whose address comes from its
+/// settings shows the saved one, which the next start uses, and can't be
+/// turned on without one, whatever else is there: its dialog would name
+/// nothing its credentials are sent to.
+#[tokio::test]
+async fn a_source_with_no_saved_address_cant_be_turned_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("t.db");
+    let manifest = probe("acct", Consent::Account).0.manifest.clone();
+    let (pipeline, control, store) = started(&db, Arc::new(Addressed(manifest, true))).await;
+    let id = pipeline.sources()[0].id;
+    let creds = SourceCredentials::with_keys(store, Arc::new(SecretStore::from_key(&[3; 32])));
+    let view = control
+        .update_credentials(id, &creds, vec![("api_key".into(), Some(Secret::new("k")))])
+        .await
+        .unwrap();
+    assert!(view.addresses.is_empty(), "{:?}", view.addresses);
+    let on = |shown: &[&str], config: Option<&str>| SourceChange {
+        enabled: Some(true),
+        shown: Some(shown.iter().map(|a| (*a).to_owned()).collect()),
+        password_confirmed: true,
+        config: config.map(str::to_owned),
+        ..SourceChange::default()
+    };
+    let r = control.update_source(id, on(&[], None)).await;
+    assert!(
+        matches!(&r, Err(SourceError::Invalid { field: "enabled", reason })
+            if reason == lodestar_pipeline::control::NO_ADDRESS_REASON),
+        "{r:?}"
+    );
+    assert_eq!(stored(&db, "acct"), SourceState::Disabled);
+    // Sent with the enable counts: it's the first one, so the key stays.
+    let view = control
+        .update_source(id, on(&[], Some("http://one.lan:9696")))
+        .await
+        .unwrap();
+    assert_eq!(view.addresses, ["http://one.lan:9696"]);
+    assert_eq!(view.state, SourceState::Enabled);
+    // Another one, sent with an enable: the key was for the first, so
+    // nothing is written and it stays off.
+    let off = SourceChange {
+        enabled: Some(false),
+        ..SourceChange::default()
+    };
+    control.update_source(id, off).await.unwrap();
+    let r = control
+        .update_source(
+            id,
+            on(&["http://one.lan:9696"], Some("http://two.lan:9696")),
+        )
+        .await;
+    assert!(matches!(r, Err(SourceError::CredentialsRequired)), "{r:?}");
+    let view = control.sources().unwrap().remove(0);
+    assert_eq!(view.addresses, ["http://one.lan:9696"]);
+    assert_eq!(view.credentials, ["api_key"]);
+    assert_eq!(view.state, SourceState::Disabled);
     pipeline.shutdown().await.unwrap();
 }
 
@@ -2630,6 +2698,64 @@ async fn a_changed_address_removes_the_credentials_for_it() {
         .await;
     assert!(r.is_err(), "{r:?}");
     assert_eq!(stored(&db, "acct"), SourceState::Disabled);
+    // Nor with a key saved for the address before: the change is refused
+    // whole, so the address and its key stay as they were.
+    let both = |k: &str| (k.to_owned(), Some(Secret::new("the-key")));
+    let keys = KEYS.map(both).to_vec();
+    control.update_credentials(id, &creds, keys).await.unwrap();
+    let on = |config: &str| SourceChange {
+        enabled: Some(true),
+        shown: Some(vec!["http://two.lan".to_owned()]),
+        ..save(config)
+    };
+    let r = control.update_source(id, on("http://three.lan")).await;
+    assert!(matches!(r, Err(SourceError::CredentialsRequired)), "{r:?}");
+    let view = control.sources().unwrap().remove(0);
+    assert_eq!(view.addresses, ["http://two.lan"]);
+    assert_eq!(view.credentials.len(), 4);
+    assert_eq!(view.state, SourceState::Disabled);
+    // With the address unchanged, the same change turns it on.
+    let view = control
+        .update_source(id, on("http://two.lan"))
+        .await
+        .unwrap();
+    assert_eq!(view.state, SourceState::Enabled);
+    let off = SourceChange {
+        enabled: Some(false),
+        ..SourceChange::default()
+    };
+    control.update_source(id, off).await.unwrap();
+    // One who was shown another address, or none: neither a credential nor
+    // the enable is taken.
+    for shown in [vec!["http://one.lan".to_owned()], vec![]] {
+        let change = SourceChange {
+            shown: Some(shown.clone()),
+            ..on("http://two.lan")
+        };
+        let r = control.update_source(id, change).await;
+        assert!(matches!(r, Err(SourceError::AddressesChanged)), "{r:?}");
+        let other = vec![("k0".into(), None)];
+        let r = control
+            .update_credentials_shown(id, &creds, other, Some(shown))
+            .await;
+        assert!(matches!(r, Err(SourceError::AddressesChanged)), "{r:?}");
+        let view = control.sources().unwrap().remove(0);
+        assert_eq!(view.credentials.len(), 4);
+        assert_eq!(view.state, SourceState::Disabled);
+    }
+    let now = SourceChange {
+        enabled: Some(true),
+        password_confirmed: true,
+        shown: Some(vec!["http://two.lan".to_owned()]),
+        ..SourceChange::default()
+    };
+    let view = control.update_source(id, now).await.unwrap();
+    assert_eq!(view.state, SourceState::Enabled);
+    let off = SourceChange {
+        enabled: Some(false),
+        ..SourceChange::default()
+    };
+    control.update_source(id, off).await.unwrap();
     // Saved settings that name no address: whose key it is isn't known.
     store
         .lock()
@@ -2642,7 +2768,7 @@ async fn a_changed_address_removes_the_credentials_for_it() {
         .update_source(id, save("http://two.lan"))
         .await
         .unwrap();
-    assert_eq!(view.credentials_removed, ["api_key"]);
+    assert_eq!(view.credentials_removed, ["api_key", "k0"]);
     pipeline.shutdown().await.unwrap();
 }
 

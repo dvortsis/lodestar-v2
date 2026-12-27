@@ -8,9 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use lodestar_cluster::LeaseAuthority;
 use lodestar_store::rusqlite::types::ValueRef;
+use lodestar_store::{CORE_SEEN_KEY, PACK_SCAN_COVERED_KEY};
 
 use super::chaos::check::Funnel;
-use super::chaos::coord::{Coord, reader};
+use super::chaos::coord::{Coord, OWED, reader};
 use super::chaos::{DEADLINE, wait_until};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -48,7 +49,12 @@ fn rows(db: &Path) -> BTreeMap<String, Vec<String>> {
     names
         .into_iter()
         .map(|t| {
-            let mut s = (c.prepare(&format!("SELECT * FROM \"{t}\""))).expect("a table");
+            // The counts the harness makes itself aren't the coordinator's.
+            let but = match t.as_str() {
+                "rollup_hour" => format!(" WHERE metric != {OWED}"),
+                _ => String::new(),
+            };
+            let mut s = (c.prepare(&format!("SELECT * FROM \"{t}\"{but}"))).expect("a table");
             let n = s.column_count();
             let mut out: Vec<String> = s
                 .query_map([], |r| {
@@ -76,6 +82,23 @@ fn rows(db: &Path) -> BTreeMap<String, Vec<String>> {
         .collect()
 }
 
+/// Whether the writer's own marks have caught up with the torrents: up to
+/// where they were judged by this build's core filter, and the pack rules
+/// they were judged under. It moves them after a commit, in a write of
+/// their own.
+fn marked(db: &Path) -> bool {
+    let store = reader(db);
+    (store.connection())
+        .query_row(
+            "SELECT coalesce((SELECT value FROM settings WHERE key = ?1), -1)
+                 >= (SELECT coalesce(max(id), 0) FROM torrents)
+                 AND EXISTS (SELECT 1 FROM settings WHERE key = ?2)",
+            [CORE_SEEN_KEY, PACK_SCAN_COVERED_KEY],
+            |r| r.get(0),
+        )
+        .expect("the marks")
+}
+
 impl State {
     pub fn read(db: &Path, a: &LeaseAuthority) -> State {
         let mut leases: Vec<String> = (a.outstanding_remote().iter())
@@ -90,11 +113,20 @@ impl State {
         }
     }
 
-    /// What's there once the store has counted every key: the funnel
-    /// reconciles, and it's the same for [`STILL`] looks in a row. A caller
-    /// that sent results waits until they're read first ([`Taken`]).
+    /// What's there once the writer has written all it owed ([`Coord::written`]) and
+    /// moved its marks ([`marked`]), the funnel reconciles, and it's the
+    /// same for [`STILL`] looks in a row. Being still isn't enough: a disk
+    /// that stalls between two writes looks settled for as long as it
+    /// stalls. A caller that sent results waits until they're read first
+    /// ([`Taken`]).
     pub async fn settled(coord: &Coord) -> Result<State, String> {
         let (db, a) = (coord.db.clone(), coord.authority());
+        coord.written().await?;
+        wait_until("the writer's marks to catch up", DEADLINE, || {
+            let done = marked(&db);
+            (done, done)
+        })
+        .await?;
         wait_until("the funnel to reconcile", DEADLINE, || {
             let f = Funnel::read(&db, &a);
             (f.reconciles(), f)
@@ -197,3 +229,76 @@ impl Taken {
 /// Equal looks in a row, 10 ms or more apart: the writer flushes every
 /// 50 ms here.
 const STILL: usize = 20;
+
+#[cfg(test)]
+mod tests {
+    use lodestar_cluster::WorkerId;
+    use lodestar_store::{Store, StoreConfig};
+
+    use super::super::{Base, keys, prep};
+    use super::*;
+
+    async fn base(name: &str) -> Base {
+        let scratch = super::super::Folder::new(&format!("{name}-prep"));
+        Base::start(name, &keys(&prep(&scratch), name, 1)).await
+    }
+
+    /// A count for `worker`, as the intake makes one for a lease.
+    fn count(coord: &Coord, worker: WorkerId) {
+        let rollups = coord.pipeline.monitor().rollups().clone();
+        rollups.add_dim(0, lodestar_pipeline::metric::WORKER_LEASES, worker.0, 2, 1);
+    }
+
+    /// A row written for a worker after its revoke is a change, however late.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_revoked_workers_late_change_is_seen() {
+        let base = base("late-change").await;
+        let w = base.worker(0).await.expect("a worker");
+        let revoked = base.server().revoke_worker(w.id).await;
+        revoked.expect("the revoke");
+        let before = State::settled(base.coord()).await.expect("a state");
+        (before.unchanged(base.coord(), "nothing").await).expect("no change");
+        count(base.coord(), w.id);
+        let e = (before.unchanged(base.coord(), "a revoked worker").await).expect_err("a change");
+        assert!(e.starts_with("a revoked worker changed"), "{e}");
+        assert!(e.contains("rollup_hour + 0|"), "{e}");
+        drop(w);
+        base.stop().await;
+    }
+
+    /// A store that stands still because its writer can't write isn't
+    /// settled: what the writer owes is in the state once it can.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stalled_store_isnt_settled() {
+        let base = base("stalled").await;
+        let before = State::settled(base.coord()).await.expect("a state");
+        let db = base.coord().db.clone();
+        let blocker = Store::open(&db, StoreConfig::default()).expect("a store");
+        let sql = |s| blocker.connection().execute_batch(s).expect(s);
+        sql("BEGIN IMMEDIATE");
+        count(base.coord(), WorkerId(7));
+        let a = base.coord().authority();
+        let still = async {
+            // Longer than a store that's only been still for a while takes.
+            let (mut same, mut looks) = (true, 0);
+            wait_until("a still store", DEADLINE, || {
+                same &= State::read(&db, &a) == before;
+                looks += 1;
+                (looks > 2 * STILL, looks)
+            })
+            .await
+            .expect("its looks");
+            assert!(same, "the store wasn't still");
+        };
+        let mut settled = Box::pin(State::settled(base.coord()));
+        tokio::select! {
+            _ = &mut settled => panic!("a stalled store was taken as settled"),
+            () = still => {}
+        }
+        sql("ROLLBACK");
+        let after = settled.as_mut().await.expect("a state");
+        drop(settled);
+        assert!(after != before, "the late count isn't in the state");
+        base.stop().await;
+    }
+}

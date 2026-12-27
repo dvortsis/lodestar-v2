@@ -122,6 +122,12 @@ Only the build runner replaces the key: it makes a pair, commits the certificate
 openssl req -x509 -newkey rsa:4096 -sha256 -days 1095 -nodes -subj "/CN=Lodestar fuzz findings" -keyout ~/findings.key -out fuzz/findings.pem
 ```
 
+**A failing chaos seed's output is kept the same way** (`gates-v1.yml`): one file for each seed, `<test>-<seed>.pem`, in the run's `gates-results-checks-attempt-<m>` artifact. It holds plain text: the first run's output, then that of up to three more. Like a finding, it doesn't show who made it.
+
+```sh
+openssl cms -decrypt -binary -inform PEM -in <test>-<seed>.pem -inkey ~/findings.key -out output.txt
+```
+
 On your own machine, crashes land in `fuzz/artifacts/<target>/`. Minimise one with `cargo +nightly fuzz tmin <target> <file>`, then add it as a regression test in the owning crate.
 
 To run a target as CI does:

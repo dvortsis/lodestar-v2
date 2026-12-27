@@ -788,7 +788,7 @@ impl Store {
     /// Runs `write` with its commit synced to the disk (`synchronous=FULL`),
     /// which the store's other commits aren't. `write` changes a row, by
     /// [`queue_log::written`] if nothing else does.
-    fn durably<T>(&mut self, write: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+    pub(crate) fn durably<T>(&mut self, write: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         self.conn.pragma_update(None, "synchronous", "FULL")?;
         let done = write(self);
         // Left at FULL, the next commits are slower, not wrong.

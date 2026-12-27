@@ -56,11 +56,9 @@ export type Status =
  * toggle. `needs` is the server's own answer (null once the class's condition holds, so a source
  * acknowledged earlier toggles back on). `password_required` asks every time: for Restricted and
  * Overlay that's a setup step of its own, the SRC-15b prompt. For Account it isn't: every Account
- * enable already goes through the Account dialog, which asks for whatever the class needs, and
- * while this build's gate refuses Account the dialog shows that refusal. So a disabled Account
- * source whose credentials are stored shows no "needs your password" note
- * (X-sources-restructure, from X-consent-gate-lift r2, which makes `password_required` true for
- * Account). The server's gate still judges every PATCH.
+ * enable already goes through the Account dialog, which asks for whatever the class needs, the
+ * password included. So a disabled Account source whose credentials are stored shows no "needs
+ * your password" note (X-sources-restructure). The server judges every PATCH.
  */
 export function setupNeed(s: Source): 'consent' | 'endpoints' | 'credentials' | 'password' | null {
 	if (s.enabled) return null;

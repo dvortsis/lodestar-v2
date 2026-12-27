@@ -6,10 +6,12 @@
 //!   decision's own evidence, in the transaction that writes the drop.
 //! - **Taking an entry back** ([`Store::take_back_cs`]) removes the entry,
 //!   the signatures no remaining entry gives, and the tombstones the entry
-//!   itself caused; an entry an import gives too stays as the import's. Then [`Store::release_unfounded`] releases each drop
-//!   none of whose signatures is on the floor any more.
-//! - **Nothing else is lifted:** not a hold by another rule or a list, nor a drop another signature on the floor also matched, nor
-//!   one whose hash, or a hash paired with it, the floor itself holds.
+//!   itself caused; an entry an import gives too stays as the import's.
+//!   Then [`Store::release_unfounded`] releases each drop none of whose
+//!   signatures is on the floor any more.
+//! - **Nothing else is lifted:** not a hold by another rule or a list, nor
+//!   a drop another signature on the floor also matched, nor one whose
+//!   hash, or a hash paired with it, the floor itself holds.
 //! - Released means that the hash may be fetched again. Nothing is put
 //!   back, and every rule judges it afresh.
 //!

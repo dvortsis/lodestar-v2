@@ -11,5 +11,9 @@
 	"search_home_health_paused": "The crawler is paused. Open Insights to resume it.",
 	"search_home_health_restart": "A change needs a restart. Open Settings.",
 	"search_home_health_attention": "Something needs attention. Open Insights to see what.",
-	"search_home_help": "New here? Help explains each screen."
+	"search_home_help": "New here? Help explains each screen.",
+	"search_home_health_waiting": "Crawling hasn't started. Lodestar waits for your answer: do you use a VPN?",
+	"search_home_health_answer": "Answer",
+	"search_home_health_waiting_restart": "Crawling hasn't started. It starts when Lodestar restarts.",
+	"search_home_health_how": "How to restart"
 }

@@ -551,6 +551,37 @@ fn a_failed_save_changes_nothing() {
     );
 }
 
+/// A power cut can't lose a setting that was answered as saved: the save's
+/// commit is synced. The first crawl's answer relies on it.
+#[test]
+fn a_save_is_synced_to_the_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = config(dir.path(), None, &[]);
+    let r = registry(dir.path(), &c);
+    // Each write, as it runs, sees its commit set to sync.
+    r.store
+        .lock()
+        .unwrap()
+        .connection()
+        .execute_batch(
+            "CREATE TEMP TABLE seen (key TEXT, sync INTEGER);
+             CREATE TEMP TRIGGER t AFTER INSERT ON main.settings
+                 BEGIN INSERT INTO seen SELECT new.key, synchronous FROM pragma_synchronous; END;",
+        )
+        .unwrap();
+    r.patch("crawler", patch(json!({ "interface": "wg0" })))
+        .unwrap();
+    let store = r.store.lock().unwrap();
+    let (writes, least): (i64, i64) = store
+        .connection()
+        .query_row("SELECT count(*), min(sync) FROM seen", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert!(writes > 0);
+    assert_eq!(least, 2, "FULL");
+}
+
 fn rusqlite_connection(dir: &Path) -> lodestar_store::rusqlite::Connection {
     lodestar_store::rusqlite::Connection::open(dir.join("t.db")).unwrap()
 }

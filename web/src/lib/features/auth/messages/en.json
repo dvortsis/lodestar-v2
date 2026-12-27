@@ -11,7 +11,7 @@
 	"auth_logout_unsaved": "You're signed out in this browser. Lodestar couldn't save that, so free up disk space and sign out other sessions once you're back in.",
 	"auth_setup_title": "Set up Lodestar",
 	"auth_setup_lead": "Verify access, then set a password.",
-	"auth_setup_crawler_waits": "The crawler doesn't connect to the network until setup is done. It then starts on its own.",
+	"auth_setup_crawler_waits": "Lodestar contacts nobody on the network yet. First, it asks whether you use a VPN.",
 	"auth_setup_steps": "Setup steps",
 	"auth_setup_step_token": "Setup token",
 	"auth_setup_step_password": "Admin password",

@@ -539,7 +539,7 @@ test('at 390 px the tiles are two to a row and the chart is mostly plot', async 
 	await go('/insights');
 	await drawn(page);
 	const tiles = await page
-		.getByTestId('insights-strip')
+		.getByTestId('insights-tiles')
 		.locator('li')
 		.evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
 	expect(tiles[0]).toBe(tiles[1]);

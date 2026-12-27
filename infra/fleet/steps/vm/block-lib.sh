@@ -301,8 +301,9 @@ collectors_running() {  # 0 yes, 1 no, 2 Docker can't say
 }
 stop_lodestar() { timeout 90 docker stop -t 60 lodestar >/dev/null 2>&1; }
 running() { [[ "$(timeout 30 docker inspect --type container -f '{{.State.Running}}' "$1" 2>/dev/null)" == "true" ]]; }
-# A throwaway container in gluetun's namespace (no capabilities), for Lodestar's API.
-api() { timeout 30 docker run --rm -i --network container:gluetun --cap-drop ALL "$PROBE_IMAGE" curl -s -m 20 "$@"; }
+# A throwaway container in gluetun's namespace (no capabilities), for Lodestar's API. Docker logs
+# nothing of it: setup's answer carries the session.
+api() { timeout 30 docker run --rm -i --log-driver none --network container:gluetun --cap-drop ALL "$PROBE_IMAGE" curl -s -m 20 "$@"; }
 api_up() { [[ "$(api -o /dev/null -w '%{http_code}' "$API/healthz" 2>/dev/null)" == "200" ]]; }
 wait_api() {  # at least one try, then up to API_WAIT seconds (tests shorten it)
   local until=$((SECONDS + ${API_WAIT:-180}))

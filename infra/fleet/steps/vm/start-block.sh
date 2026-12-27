@@ -172,12 +172,21 @@ fi
 pw=$(od -An -tx1 -N24 /dev/urandom | tr -dc '0-9a-f')
 [[ ${#pw} -eq 48 ]] || fail password_made
 (umask 077 && printf '%s\n' "$pw" >"$BLOCK/password") || fail password_made
-code=$(printf '{"token":"%s","password":"%s","notice_version":%s}' "$token" "$pw" "$NOTICE_VERSION" \
-  | api -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data-binary @- "$API/api/v1/setup" \
-    2>/dev/null)
+answer=$(printf '{"token":"%s","password":"%s","notice_version":%s}' "$token" "$pw" "$NOTICE_VERSION" \
+  | api -i -H 'Content-Type: application/json' --data-binary @- "$API/api/v1/setup" 2>/dev/null | tr -d '\r')
 unset pw token
-[[ $code == 200 ]] || fail setup_done
+[[ $(head -n 1 <<<"$answer") =~ ^HTTP/[0-9.]+\ 200 ]] || fail setup_done
 echo "ok setup_done"
+# "Do you use a VPN?": a new version's first crawl waits for the answer. This network is gluetun's
+# already. A version up to 0.6.1 doesn't ask (404), and crawls. The session goes in on standard
+# input, never as an argument.
+cookie=$(grep -ioE '^set-cookie: [^;]+' <<<"$answer" | head -n 1 | cut -d' ' -f2-)
+page=$(grep -oE '"page_value":"[^"]*"' <<<"$answer" | head -n 1 | cut -d'"' -f4)
+code=$(printf 'header = "Cookie: %s"\nheader = "X-Lodestar-Page: %s"\n' "$cookie" "${page:-none}" \
+  | api -o /dev/null -w '%{http_code}' -K - -H 'Content-Type: application/json' -d '{"vpn":false}' \
+    "$API/api/v1/crawler/start" 2>/dev/null)
+unset answer cookie page
+[[ $code == 200 || $code == 404 ]] || fail crawl_started
 
 start_collector 1 || fail collector_started
 collector_ok 1 || fail collector_started

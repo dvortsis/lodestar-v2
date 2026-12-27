@@ -211,8 +211,25 @@ steps, and `packaging/windows/README.md` for every option.
 4. The token is generated fresh at each start while no admin exists, and is
    not stored. Once the admin password is set, no token is printed or needed.
 
-The crawler starts once setup is done. There is no wait after a start: sampling begins once the DHT has found its first nodes, and the index still grows over days and weeks.
-Search remains available. The development behavior that waits for setup before starting the crawler is not in this release.
+5. Answer **Do you use a VPN?** (newer than v0.6.1). Until then Lodestar contacts no DHT node, peer or tracker. v0.6.1 doesn't ask, and starts crawling once the password is set.
+
+There is no wait after that: sampling begins once the DHT has found its first nodes, and the index still grows over days and weeks. An installation from before the question never gets it, and keeps crawling after the update.
+
+**Setting up without a browser** takes one more call (newer than v0.6.1). After `POST /api/v1/setup`, send its session cookie, and its `page_value` in the `X-Lodestar-Page` header, with:
+
+```sh
+printf 'header = "Cookie: %s"\nheader = "X-Lodestar-Page: %s"\n' "$COOKIE" "$PAGE_VALUE" |
+  curl -K - -H 'Content-Type: application/json' -d '{"vpn": false}' http://127.0.0.1:8090/api/v1/crawler/start
+```
+
+The session goes in on standard input, so other users of the computer can't read it in the list of running programs.
+
+- `{"vpn": false}` starts crawling over the usual route.
+- `{"vpn": true}` does too: use it when the whole container or computer goes through a VPN.
+- `{"vpn": true, "interface": "wg0"}` limits the crawl to that interface. The answer has `"restart_required": true`: restart Lodestar, and crawling starts then.
+- `GET /api/v1/crawler/start` says whether Lodestar still waits, and lists the interfaces it found.
+- Once it's answered, the call changes nothing. For an interface that the crawl isn't limited to, it answers `409` (`already_answered`): change **VPN interface** in **Settings → Crawler** instead.
+- A version up to v0.6.1 answers `404`, and crawls without the call.
 
 ## 4. Networking
 
@@ -416,6 +433,14 @@ lodestar import inspect --source bitmagnet --host <host> --password-file <file>
 ```
 It prints what the source is, how many torrents it holds, and how much space the import needs. If the data folder doesn't have room, it says so and the import is refused. Free space is checked on every platform, and again between batches: if the disk fills during an import, the job is blocked for space. Free some space, then `resume` carries on from the last saved batch.
 
+**Leave out private torrents that aren't marked.** To check an imported torrent, Lodestar later looks it up on the public BitTorrent network. A torrent marked private is never looked up; for one whose source doesn't say, Lodestar can't know. Private trackers usually forbid public lookups, and may close your account for them.
+- **Magnetico** doesn't record which torrents are private, so that isn't known for any of them.
+- **Bitmagnet** marks some torrents private. One without the mark can still be private.
+- **If the database holds torrents from a private tracker that aren't marked,** remove them from a copy of the database and import the copy. If you can't tell which ones they are, don't import that database.
+- **If you already imported them,** don't start Lodestar yet: nothing is looked up until it runs. Take the import back first (below).
+
+`inspect` and `start` say this too, before anything is written.
+
 **Try a pilot, then import the rest.** `--limit` pauses after about that many torrents:
 ```bash
 lodestar import start --source magnetico --path /import/database.sqlite3 --limit 10000
@@ -429,7 +454,7 @@ lodestar import resume 1 --source magnetico --path /import/database.sqlite3
 - **Ctrl-C pauses the job at the last saved batch.** A second Ctrl-C quits at once. Either way, `resume` carries on from the last saved batch, with the same source flags. Nothing is imported twice.
 - **`resume` checks the source is the same database** the job started on. If it changed, the job is blocked and says why. Start a new job for the new database.
 - **Start Lodestar again afterwards.** It indexes the imported torrents. Search shows them as imported, not verified, until Lodestar has fetched each one's info dict from other BitTorrent users and checked it against the torrent's hash.
-- **Verifying takes time, and needs nothing from you.** Lodestar fetches the info dicts in the background. It gives the work an eighth of its peer lookups, and up to a quarter while nothing new is waiting, so finding new torrents keeps most of its capacity. An imported torrent you open goes next, then the ones the crawler sees again, with one place in four kept for the rest. Those follow in order, slowly: beside a busy crawl about three weeks for each million at the Balanced intensity, sometimes much longer. A torrent no one shares any more can't be verified: it stays imported, and Lodestar tries again about a month after each full pass. Lodestar never looks up a torrent that's private or that only a private source reported. To follow the progress, see `verify_feed_cursor` and `verify_feed_upgraded_total` in [docs/metrics.md](metrics.md#verify-feeder-x-import-verify-refetch-2026-12-18).
+- **Verifying takes time, and needs nothing from you.** Lodestar fetches the info dicts in the background. It gives the work an eighth of its peer lookups, and up to a quarter while nothing new is waiting, so finding new torrents keeps most of its capacity. An imported torrent you open goes next, then the ones the crawler sees again, with one place in four kept for the rest. Those follow in order, slowly: beside a busy crawl about three weeks for each million at the Balanced intensity, sometimes much longer. A torrent no one shares any more can't be verified: it stays imported, and Lodestar tries again about a month after each full pass. A torrent marked private is never looked up, nor is one that only a private source reported; for one whose source doesn't say, Lodestar can't know (see **Leave out private torrents that aren't marked**, above). To follow the progress, see `verify_feed_cursor` and `verify_feed_upgraded_total` in [docs/metrics.md](metrics.md#verify-feeder-x-import-verify-refetch-2026-12-18).
 - **Every imported torrent goes through your content filters,** as found torrents do. A torrent the filters removed earlier is never brought back.
 - Add `--json` to `inspect`, `start`, `resume`, `status` and `remove` for output a script can read.
 
@@ -518,7 +543,9 @@ If you can't run magneticod again, write the changes in on a copy with the `sqli
 
 **Check health.** `lodestar healthcheck` exits 0 when the local instance
 answers `/healthz`, and 1 with the reason otherwise:
-- `stopped: dht`: a source that should be running isn't.
+- `stopped: dht`: the crawler should be running and isn't. Turned off, it
+  doesn't count. Nor does any other source: when one can't reach its service,
+  or its key or address is wrong, **Settings → Sources** says so.
 - `store_writes_failing`: saving to the database has
   kept failing for a minute, most often because the disk is full. See below.
 

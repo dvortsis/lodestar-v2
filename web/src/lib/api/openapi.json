@@ -2980,6 +2980,72 @@
         ]
       }
     },
+    "/crawler/start": {
+      "get": {
+        "tags": [
+          "crawler"
+        ],
+        "summary": "The question before the first crawl: whether it waits for an answer,\nand what the page that asks it shows. A new instance contacts no DHT\nnode, peer or tracker until it's answered.",
+        "operationId": "getCrawlStart",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CrawlStart"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "crawler"
+        ],
+        "summary": "Answers the question and starts the first crawl. One call is enough for\na setup without a browser: `{\"vpn\": false}` after `POST /setup`. With\n`interface` the crawl is limited to it, which takes a restart:\n`restart_required` is then true, and nothing crawls before. Answered\nalready, or never asked: it changes nothing, and `409\nalready_answered` says so for an `interface` the crawl isn't limited to.\nStopping the crawl later is `POST /crawler/pause`.",
+        "operationId": "answerCrawlStart",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CrawlAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CrawlStart"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/digest/preview": {
       "get": {
         "tags": [
@@ -8852,7 +8918,7 @@
           "crawler"
         ],
         "summary": "Enables or disables a source, or sets its priority. A priority\napplies at once; enabling or disabling at the next start.",
-        "description": "A `none` source is a toggle. A `restricted` or `overlay` source is\nturned on only when the request sends `\"consent\"` naming its class and\nthe `\"consent_version\"` `GET /sources` gives for it, exactly, unless an\nacceptance of that version is already stored, and the admin\n`\"password\"` every time: otherwise `409 consent_required` or `428\nconfirm_required`, and nothing is saved. A new consent text or address\nlist changes the version, and the source asks again. Enabling an\n`external` or `account` source is refused with `400 invalid_setting` on\n`enabled`, before its consent, acknowledgement or credentials are looked\nat, whatever the request sends: this version can't turn it on yet. A\n`\"password\"` sent with the enable is checked first (`401` when it's\nwrong). `needs` and `credential_spec` say what the source needs, and\ncredentials can be stored and removed meanwhile (`PATCH\n/sources/{id}/credentials`). Disabling works for every class.\n\nAgents, egress and the schedule apply at the next start; changing\negress needs the admin `\"password\"` (`428 confirm_required`), and the\n`interface` and `bind_address` routes are refused (`409\nroute_unavailable`). `config` sets the source's settings, for a source\nwhose `editable` lists it: a JSON object of at most 16 KiB, shaped by\nits `config_schema`, that the source's own rules check (`400\ninvalid_config` names the rule, never a value). Changing an `account`\nsource's `config` needs the admin `\"password\"` (`428\nconfirm_required`, `401` when it's wrong). It applies at the next\nstart; a torrent cache whose new list holds an address its\nacknowledgement doesn't is switched off there.\n\nA saved credential is only ever sent where it was saved for. A route\nto another proxy, or to none, removes the proxy's login; an indexer\nmanager's `config` with another address removes its API key. A route\nthrough another proxy, or a proxy switched on or off, also removes the\ncredentials of a source with an address that isn't `https`, because the\nproxy could read them. An `account` source that loses what it needs is\nturned off. `credentials_removed` names what went: enter it\nagain with `PATCH /sources/{id}/credentials`. A purge isn't a field:\nit's `POST /sources/{id}/purge` (`409 not_editable` here).",
+        "description": "A `none` source is a toggle. A `restricted` or `overlay` source is\nturned on only when the request sends `\"consent\"` naming its class and\nthe `\"consent_version\"` `GET /sources` gives for it, exactly, unless an\nacceptance of that version is already stored, and the admin\n`\"password\"` every time: otherwise `409 consent_required` or `428\nconfirm_required`, and nothing is saved. A new consent text or address\nlist changes the version, and the source asks again. An `account`\nsource is turned on only with its credentials stored (`409\ncredentials_required`), an address in its `endpoints` (`400\ninvalid_setting` on `enabled` without one) and the admin `\"password\"`\nevery time, and the `\"endpoints\"` you showed (`400 invalid_setting` on\n`endpoints` without them): if they've changed since, nothing is saved\n(`409 addresses_changed`). Enabling an `external`\nsource is refused with `400 invalid_setting` on `enabled`, before its\nconsent or acknowledgement is looked at, whatever the request sends:\nthis version can't turn it on yet. A `\"password\"` sent with the enable is checked first (`401` when it's\nwrong). `needs` and `credential_spec` say what the source needs, and\ncredentials can be stored and removed meanwhile (`PATCH\n/sources/{id}/credentials`). Disabling works for every class.\n\nAgents, egress and the schedule apply at the next start; changing\negress needs the admin `\"password\"` (`428 confirm_required`), and the\n`interface` and `bind_address` routes are refused (`409\nroute_unavailable`). `config` sets the source's settings, for a source\nwhose `editable` lists it: a JSON object of at most 16 KiB, shaped by\nits `config_schema`, that the source's own rules check (`400\ninvalid_config` names the rule, never a value). Changing an `account`\nsource's `config` needs the admin `\"password\"` (`428\nconfirm_required`, `401` when it's wrong). It applies at the next\nstart; a torrent cache whose new list holds an address its\nacknowledgement doesn't is switched off there.\n\nA saved credential is only ever sent where it was saved for. A route\nto another proxy, or to none, removes the proxy's login; an indexer\nmanager's `config` with another address removes its API key. A route\nthrough another proxy, or a proxy switched on or off, also removes the\ncredentials of a source with an address that isn't `https`, because the\nproxy could read them. An `account` source that loses what it needs is\nturned off. `credentials_removed` names what went: enter it\nagain with `PATCH /sources/{id}/credentials`. A purge isn't a field:\nit's `POST /sources/{id}/purge` (`409 not_editable` here).",
         "operationId": "patchSource",
         "parameters": [
           {
@@ -8905,7 +8971,7 @@
           "crawler"
         ],
         "summary": "Stores or removes a source's credentials: each name maps to a value\n(stored, sealed with the install's key) or `null` (removed). A value\nis stored only under a name the source's `credential_spec` lists, or\none of the two SOCKS5 names; any name can be removed. Values are never\nreturned: the response lists the names stored. Storing a value needs\nthe admin `\"password\"` (`428 confirm_required`, `401` when it's\nwrong); removing one doesn't. Removing what an enabled `account`\nsource needs disables it. `400 invalid_credentials`\nnames the rule a change broke, never a name or a value.",
-        "description": "`\"enabled\": true` then turns the source on, as `PATCH /sources/{id}`\nwith `\"enabled\": true` and the password would, so one password check\ncovers both: it always needs the password, checked before anything is\nwritten. A refusal to turn it on (the consent gate's `400\ninvalid_setting` in this version) leaves the values stored and says\nso with `\"reason\": \"credentials_saved\"` when a value was stored; any\nother refusal changed nothing. It sends no consent: a `restricted` or\n`overlay` source's acknowledgement is given with `PATCH\n/sources/{id}` (its `consent`, `consent_version` and the password),\nso a `409 consent_required` here means turning it on there.",
+        "description": "`\"enabled\": true` then turns the source on, as `PATCH /sources/{id}`\nwith `\"enabled\": true` and the password would, so one password check\ncovers both: it always needs the password, checked before anything is\nwritten. An `account` source needs the `\"endpoints\"` you showed with\nit: without them (`400 invalid_setting`), or if they've changed since\n(`409 addresses_changed`), nothing is stored. A refusal to turn it\non leaves the values stored and says so with `\"reason\": \"credentials_saved\"` when a value was stored; any\nother refusal changed nothing. It sends no consent: a `restricted` or\n`overlay` source's acknowledgement is given with `PATCH\n/sources/{id}` (its `consent`, `consent_version` and the password),\nso a `409 consent_required` here means turning it on there.",
         "operationId": "patchSourceCredentials",
         "parameters": [
           {
@@ -16134,6 +16200,87 @@
           }
         }
       },
+      "CrawlAnswer": {
+        "type": "object",
+        "description": "`POST /crawler/start`: the answer. It starts the first crawl.",
+        "required": [
+          "vpn"
+        ],
+        "properties": {
+          "interface": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `vpn`: the interface to limit the crawl to, saved as\n`crawler.interface`. Without it the crawl uses the usual route, as\nin a container that goes through a VPN container."
+          },
+          "vpn": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "example": {
+          "vpn": false
+        }
+      },
+      "CrawlStart": {
+        "type": "object",
+        "description": "`GET /crawler/start`: the question before the first crawl, \"Do you use\na VPN?\", and what helps to answer it.",
+        "required": [
+          "waiting",
+          "restart_required",
+          "container",
+          "interfaces"
+        ],
+        "properties": {
+          "container": {
+            "type": "boolean",
+            "description": "Lodestar runs in a container."
+          },
+          "interfaces": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One interface the crawl could be limited to.",
+              "required": [
+                "name",
+                "address",
+                "vpn"
+              ],
+              "properties": {
+                "address": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "vpn": {
+                  "type": "boolean",
+                  "description": "It looks like a VPN's: a tunnel, not a network card. A guess, to\nsort by."
+                }
+              }
+            },
+            "description": "The network interfaces that are up and have an address, likely\nVPNs first. Empty unless `waiting`."
+          },
+          "restart_required": {
+            "type": "boolean",
+            "description": "Answered, and the crawl starts when Lodestar restarts: the answer\nchose an interface, which only a start applies."
+          },
+          "waiting": {
+            "type": "boolean",
+            "description": "The question is open: nothing crawls until `POST /crawler/start`\nanswers it. False once answered, and on an instance that was never\nasked."
+          }
+        },
+        "example": {
+          "container": false,
+          "interfaces": [],
+          "restart_required": false,
+          "waiting": false
+        }
+      },
       "CrawlerEvent": {
         "type": "object",
         "description": "`event: crawler`: the same counters as the status page and\n`/metrics`, sent every 5 s while anyone subscribes.",
@@ -16237,6 +16384,22 @@
               }
             ],
             "description": "X-vpn-bind: why the crawl's VPN interface is down, while it holds\nthe crawl (`paused` is then true too, whatever the user chose);\nabsent or null while it's up or no interface is set. The status\npill's \"VPN down\". Never the interface's name."
+          },
+          "waiting": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "description": "What a first crawl that hasn't started waits for.",
+                "enum": [
+                  "answer",
+                  "restart"
+                ]
+              }
+            ],
+            "description": "What the first crawl waits for (`GET /crawler/start`), so nothing\ncrawls (`paused` is then true too); absent otherwise."
           }
         },
         "example": {
@@ -16376,8 +16539,25 @@
             "enum": [
               "running",
               "paused",
-              "vpn_down"
+              "vpn_down",
+              "waiting"
             ]
+          },
+          "waiting": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "description": "What a first crawl that hasn't started waits for.",
+                "enum": [
+                  "answer",
+                  "restart"
+                ]
+              }
+            ],
+            "description": "With `waiting`: whether it's for the answer or for the restart that\napplies it; absent otherwise."
           }
         },
         "example": {
@@ -16528,6 +16708,13 @@
           "enabled": {
             "type": "boolean",
             "description": "`true` turns the source on after storing, as `PATCH /sources/{id}`\nwith `\"enabled\": true` would, under this request's one password\ncheck. Only `true` turns it on; `false` is refused (turn a source\noff with `PATCH /sources/{id}`)."
+          },
+          "endpoints": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The source's `endpoints` as you showed them, needed with `enabled`\nfor an `account` source. If they've changed since, nothing is\nstored (`409 addresses_changed`)."
           },
           "password": {
             "type": [
@@ -20959,8 +21146,8 @@
         },
         "example": {
           "summary": "- **An example point.** What the notice says, in short.",
-          "text": "# Lodestar Legal Notice and Network Risks\n\n**Version 6 · 2026-11-27**\n\nLodestar shows this notice before first use.\n\n## 1. Who publishes Lodestar\n- The **AGPL** lets you run, study, change and share it.\n- Open an issue at https://github.com/dvortsis/lodestar-v2.",
-          "version": 6
+          "text": "# Lodestar Legal Notice and Network Risks\n\n**Version 7 · 2026-12-26**\n\nLodestar shows this notice before first use.\n\n## 1. Who publishes Lodestar\n- The **AGPL** lets you run, study, change and share it.\n- Open an issue at https://github.com/dvortsis/lodestar-v2.",
+          "version": 7
         }
       },
       "ListenerApprovals": {
@@ -27041,7 +27228,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The addresses it contacts, as `protocol://address`, sorted: what\nthe consent dialog shows and an acknowledgement covers, compared\nexactly. A built-in source lists hosts; one whose addresses come\nfrom your settings (a torrent cache) lists each full address\ntemplate, path and query included, such as\n`https://cache.example/~me/{hash}.torrent`. These are the\naddresses it runs with now: settings saved since apply at the next\nstart (`restart_required`)."
+            "description": "The addresses it contacts, as `protocol://address`, sorted: what\nthe consent dialog shows and an acknowledgement covers, compared\nexactly. A built-in source lists hosts; one whose addresses come\nfrom your settings (a torrent cache) lists each full address\ntemplate, path and query included, such as\n`https://cache.example/~me/{hash}.torrent`. These are the\naddresses it runs with now: settings saved since apply at the next\nstart (`restart_required`). An indexer manager's (Prowlarr or\nJackett) is the one saved now, which the next start uses; empty, it\ncan't be turned on."
           },
           "finds_private": {
             "type": "boolean",
@@ -27502,7 +27689,7 @@
                 ]
               }
             ],
-            "description": "The consent class you acknowledge.\n\nThis build refuses to enable any source whose class isn't `none`\n(`400 invalid_setting` on `enabled`), with or without this field: it\ncan't show its consent text yet, so nothing is acknowledged or\nstored. Once a later version shows the class's consent text, this\nis needed to enable a source whose `needs` is `endpoints_ack` or\n`consent`, and must be its class."
+            "description": "The consent class you acknowledge.\n\nNeeded to enable a source whose `needs` is `endpoints_ack` or\n`consent`, and must be its class. An `external` source is refused\nwith or without it (`400 invalid_setting` on `enabled`): this build\ncan't show its consent text yet."
           },
           "consent_version": {
             "type": "string",
@@ -27556,6 +27743,13 @@
           },
           "enabled": {
             "type": "boolean"
+          },
+          "endpoints": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The source's `endpoints` as you showed them, needed to enable an\n`account` source. If they've changed since, nothing is saved (`409\naddresses_changed`)."
           },
           "priority": {
             "type": "string",

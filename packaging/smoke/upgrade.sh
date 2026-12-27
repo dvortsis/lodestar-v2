@@ -68,15 +68,14 @@ while read -r version library digest _ <&3; do
   [ -z "$(saved)" ] || { echo "::error::the $library library already holds a saved copy"; exit 1; }
   index=$(indexes)
   echo "--- this release, over v$version"
-  # The setting came along. The copy the way back restores was made before this change.
+  # The setting came along. It's changed after the copy the way back restores was made: a rollback
+  # keeps the settings you have now.
   serve "$new" --expect 5 --set 6
-  setting=5
   copy=$(saved)
   # What this update did, for claims.py.
   echo "$version $([ -n "$copy" ] && echo yes || echo no) $([ "$(indexes)" = "$index" ] && echo no || echo yes)" >>"$did"
   if [ -z "$copy" ]; then
     echo "--- the library's format is still v$version's: no way back is needed"
-    setting=6
   else
     [ "$(wc -l <<<"$copy")" = 1 ] || { echo "::error::one update saved more than one copy"; exit 1; }
     echo "--- v$version refuses the updated library"
@@ -91,9 +90,9 @@ while read -r version library digest _ <&3; do
     echo "--- the way back, with $copy"
     docker run --rm -v "$data:/data" "$new" rollback "$copy" --yes
   fi
-  serve "$old" --expect "$setting"
+  serve "$old" --expect 6
   echo "--- and forward again"
-  serve "$new" --expect "$setting"
+  serve "$new" --expect 6
   as_root rm -rf "$data"
   data=""
   echo "update from v$version ok"

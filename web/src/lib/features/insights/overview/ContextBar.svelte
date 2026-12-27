@@ -3,9 +3,13 @@
 	// intensity. It stays usable when the overview fails to load. Compare is a parameter, not a
 	// filter; every non-default range is a chip that resets it.
 	import { tick } from 'svelte';
+	import { resolve } from '$app/paths';
 	import IconPause from '~icons/ph/pause-bold';
 	import IconPlay from '~icons/ph/play-bold';
 	import IconError from '~icons/ph/x-circle-bold';
+	import IconRunning from '~icons/ph/check-circle-bold';
+	import IconPaused from '~icons/ph/pause-circle-bold';
+	import IconDegraded from '~icons/ph/warning-bold';
 	import Button from '$lib/ui/controls/Button.svelte';
 	import SegmentedControl from '$lib/ui/controls/SegmentedControl.svelte';
 	import Lazy from './Lazy.svelte';
@@ -16,6 +20,7 @@
 	import { m } from '$lib/paraglide/messages.js';
 	import { compareAllowed, dayOf, lastDay, type InsightsQuery, type RangeId } from './query';
 	import type { CrawlerAction, CrawlerStatus, Intensity } from './state.svelte';
+	import { healthWords, type HealthNow } from './health';
 	import { vpnDownText } from './vpn';
 	import { wideScreen } from './wide.svelte';
 
@@ -26,6 +31,8 @@
 		tz: string;
 		updatedAt: number | undefined;
 		crawler: CrawlerStatus | undefined;
+		/** The process as the overview read it (§10.9.2); none before it's in, or in the first hour. */
+		health?: HealthNow;
 		busy: CrawlerAction | undefined;
 		crawlerError: { action: CrawlerAction; message: string } | undefined;
 		/** A server `400` for the custom range, shown on its field. */
@@ -48,6 +55,7 @@
 		tz,
 		updatedAt,
 		crawler,
+		health,
 		busy,
 		crawlerError,
 		fieldError,
@@ -63,6 +71,12 @@
 	}: Props = $props();
 
 	const vpnDown = $derived(vpnDownText(crawler));
+	const icons = {
+		running: IconRunning,
+		paused: IconPaused,
+		degraded: IconDegraded,
+		waiting: IconPaused
+	};
 
 	const screen = wideScreen();
 	const wide = $derived(screen.current);
@@ -277,7 +291,7 @@
 		{#if wide}
 			{@render compare()}
 		{:else if crawler}
-			{@render pause(crawler.paused)}
+			{#if crawler.state !== 'waiting'}{@render pause(crawler.paused)}{/if}
 			{@render failed()}
 		{/if}
 	</div>
@@ -292,8 +306,20 @@
 	{/if}
 
 	<div class="ins-row ins-crawler">
+		{#if crawler && wide && crawler.state !== 'waiting'}{@render pause(crawler.paused)}{/if}
+		{#if health}
+			{@const Icon = icons[health.state]}
+			{@const words = healthWords(health)}
+			<span class="ins-note" data-testid="insights-health" data-state={health.state}>
+				<Icon class="ins-icon-s" aria-hidden="true" />
+				<span class="sr-only">{m.insights_overview_kpi_health()}</span>
+				<b data-testid="insights-health-state">{words.state}</b>
+				{#if words.reason}<span class="ins-muted" data-testid="insights-health-reason"
+						>{words.reason}</span
+					>{/if}
+			</span>
+		{/if}
 		{#if crawler}
-			{#if wide}{@render pause(crawler.paused)}{/if}
 			{#if crawler.intensity_env}
 				<span data-testid="insights-intensity-locked">
 					{m.insights_overview_intensity_locked({
@@ -318,7 +344,18 @@
 			<span class="ins-muted ins-sentence" data-testid="insights-intensity-effect"
 				>{intensityEffect}</span
 			>
-			{#if vpnDown}
+			{#if crawler.state === 'waiting'}
+				<span class="ins-note ins-sentence" data-testid="insights-waiting">
+					<IconPause class="ins-icon-s" aria-hidden="true" />{crawler.waiting === 'restart'
+						? m.insights_overview_waiting_restart()
+						: m.insights_overview_waiting()}
+					<a class="link ls-focus" href="{resolve('/welcome')}?next=/insights"
+						>{crawler.waiting === 'restart'
+							? m.insights_overview_waiting_how()
+							: m.insights_overview_waiting_answer()}</a
+					>
+				</span>
+			{:else if vpnDown}
 				<span class="ins-note ins-sentence" data-testid="insights-vpn-down">
 					<IconPause class="ins-icon-s" aria-hidden="true" />{vpnDown}
 				</span>

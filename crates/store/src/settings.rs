@@ -120,6 +120,16 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+
+    /// [`update_settings_text`](Self::update_settings_text), durable once
+    /// it returns, a power loss included.
+    pub fn update_settings_text_durably(
+        &mut self,
+        set: &[(&str, &str)],
+        remove: &[&str],
+    ) -> Result<()> {
+        self.durably(|s| s.update_settings_text(set, remove))
+    }
 }
 
 #[cfg(test)]
@@ -130,6 +140,37 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("t.db"), StoreConfig::default()).unwrap();
         (dir, store)
+    }
+
+    #[test]
+    fn a_durable_update_saves_and_leaves_the_connection_as_it_was() {
+        let (_dir, mut s) = store();
+        let mode = |s: &Store| -> i64 {
+            s.conn
+                .pragma_query_value(None, "synchronous", |r| r.get(0))
+                .unwrap()
+        };
+        let before = mode(&s);
+        // The write, as it runs, sees its commit set to sync.
+        s.conn
+            .execute_batch(
+                "CREATE TEMP TABLE seen (sync INTEGER);
+                 CREATE TEMP TRIGGER t AFTER INSERT ON main.settings
+                     BEGIN INSERT INTO seen SELECT synchronous FROM pragma_synchronous; END;",
+            )
+            .unwrap();
+        s.update_settings_text_durably(&[("settings.general.x", "1")], &[])
+            .unwrap();
+        assert_eq!(
+            s.setting_text("settings.general.x").unwrap().as_deref(),
+            Some("1")
+        );
+        assert_eq!(mode(&s), before);
+        let seen: i64 = s
+            .conn
+            .query_row("SELECT sync FROM seen", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(seen, 2, "FULL");
     }
 
     #[test]

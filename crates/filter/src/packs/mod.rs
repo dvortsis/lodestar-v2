@@ -919,6 +919,23 @@ mod tests {
             .collect()
     }
 
+    /// The store knows each pack's rules, whose holds a restore releases.
+    #[test]
+    fn the_stores_pack_rules_are_the_packs() {
+        let stored = lodestar_store::snapshots::PACK_RULES;
+        let packs: BTreeSet<&str> = stored.iter().map(|(pack, _)| *pack).collect();
+        assert_eq!(packs, Pack::ALL.iter().map(|p| p.as_str()).collect());
+        for (pack, rules) in stored {
+            let own = PackRule::ALL.iter().filter(|r| r.pack().as_str() == pack);
+            let own: BTreeSet<&str> = own.map(|r| r.id()).collect();
+            assert_eq!(
+                rules.iter().copied().collect::<BTreeSet<_>>(),
+                own,
+                "{pack}"
+            );
+        }
+    }
+
     /// The pack rules that match, classified from `class_of` and read
     /// from `name` and `f`, with `neutral` neutralized.
     fn hit_as(

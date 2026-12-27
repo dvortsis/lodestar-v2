@@ -240,16 +240,23 @@ pub(crate) fn list_hashes(c: &Connection) -> Result<Set> {
         .query_map([], |r| r.get(0))?
         .collect::<std::result::Result<_, _>>()?;
     for id in ids {
-        let data: Option<Vec<u8>> = c
-            .query_row(
-                "SELECT data FROM subscription_data WHERE sub_id = ?1 AND pending = 0",
-                [id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        out.extend(data.as_deref().map(unpack).unwrap_or_default());
-        out.extend(read(c, &pending_key(&FloorSource::List(id)))?);
+        out.extend(held_by(c, id)?);
     }
+    Ok(out)
+}
+
+/// What floor-marked list `id` holds: its applied version and its pending
+/// removals.
+pub(crate) fn held_by(c: &Connection, id: i64) -> Result<Set> {
+    let data: Option<Vec<u8>> = c
+        .query_row(
+            "SELECT data FROM subscription_data WHERE sub_id = ?1 AND pending = 0",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let mut out = data.as_deref().map(unpack).unwrap_or_default();
+    out.extend(read(c, &pending_key(&FloorSource::List(id)))?);
     Ok(out)
 }
 

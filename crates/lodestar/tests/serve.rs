@@ -154,6 +154,26 @@ fn serves_status_and_stops_cleanly() {
     .unwrap();
     assert!(setup.starts_with("HTTP/1.0 200"), "{setup}");
     let cookie = session::of(&setup);
+    // The DHT binds only once the first crawl's question is answered.
+    let started = request(
+        port,
+        &format!(
+            "POST /api/v1/crawler/start HTTP/1.0\r\nContent-Type: application/json\r\nCookie: {cookie}"
+        ),
+        r#"{"vpn":false}"#,
+    )
+    .unwrap();
+    assert!(started.starts_with("HTTP/1.0 200"), "{started}");
+    // It runs, so its stop saves what it knows (`dht-state.bin`, below).
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let crawler = get_with(port, "/api/v1/crawler", &cookie);
+        if !crawler.contains("\"dht\":null") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the DHT didn't start: {crawler}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     // The count lands on the fill thread after the start
     // (X-healthz-count-async): null until then, 0 for this empty store.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);

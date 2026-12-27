@@ -1245,7 +1245,7 @@ impl Store {
 /// Rows marked per transaction by [`Store::mark_unenriched`].
 pub const MARK_CHUNK: usize = 10_000;
 
-const CLASS_GEN: &str = "class_rules_gen";
+pub(crate) const CLASS_GEN: &str = "class_rules_gen";
 
 pub(crate) fn bump_class_gen(conn: &rusqlite::Connection) -> Result<i64> {
     let next = class_gen(conn)? + 1;

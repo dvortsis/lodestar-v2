@@ -24,6 +24,16 @@
 		type StepId
 	} from './steps';
 
+	/** Why nothing crawls: said above every step, and the parts that show the crawl stay out. */
+	interface Hold {
+		kind: 'waiting' | 'restart' | 'vpn_down';
+		text: string;
+		/** Opens the page that ends it; the VPN's own hold ends by itself. */
+		act?: { label: string; go: () => void };
+	}
+	let { hold }: { hold?: Hold } = $props();
+	setContext('wizard-held', () => hold !== undefined);
+
 	interface Body {
 		save?: () => Promise<boolean>;
 		needsRestart?: () => boolean;
@@ -163,6 +173,17 @@
 		<p class="text-body text-muted-text">{m.wizard_lead()}</p>
 	</header>
 
+	{#if hold}
+		<div data-testid="wizard-hold" data-state={hold.kind}>
+			<Banner kind={hold.kind === 'vpn_down' ? 'warning' : 'info'} live={false}>
+				{hold.text}
+				{#snippet action()}
+					{#if hold.act}<Button dense onclick={hold.act.go}>{hold.act.label}</Button>{/if}
+				{/snippet}
+			</Banner>
+		</div>
+	{/if}
+
 	<nav aria-label={m.wizard_progress()} class="flex flex-col gap-2 text-small">
 		<!-- Where you are, in one line, over a row of numbered marks. The marks' names and states are for
 		     screen readers, which get the place from the list, so the line is hidden from them. -->
@@ -218,8 +239,8 @@
 		{/if}
 	</section>
 
-	<!-- The crawler is already running, so the steps after "How it works" show what it has found. -->
-	{#if index > stepIndex('how') && Live}
+	<!-- The crawler is already running, unless something holds it, so the steps after "How it works" show what it has found. -->
+	{#if index > stepIndex('how') && Live && !hold}
 		<Live />
 	{/if}
 

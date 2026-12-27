@@ -3023,6 +3023,7 @@ pub(crate) mod tests {
             &self,
             _: u8,
             _: Vec<(String, Option<crate::ops::Secret>)>,
+            _: Option<Vec<String>>,
         ) -> crate::ops::BoxFuture<'_, Result<crate::ops::Source, crate::ops::OpsError>> {
             unimplemented!()
         }

@@ -7,7 +7,7 @@ const opts = (useGrouping: boolean): Intl.NumberFormatOptions => ({
 	useGrouping
 });
 
-/** `1.2K`, `2.4M` (zh: `8.4万`). Only where metrics.md says so: KPIs, stage strip, pill, axis ticks. */
+/** `1.2K`, `2.4M` (zh: `8.4万`). Only where metrics.md says so: KPIs, the status row, pill, axis ticks. */
 export function formatCompact(value: MetricValue, locale = DEFAULT_LOCALE): string {
 	return present(value, (n) => {
 		const small = Math.abs(n) < 1e4;

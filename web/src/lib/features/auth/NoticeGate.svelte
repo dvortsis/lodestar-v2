@@ -12,7 +12,7 @@
 	import FormAlert from './FormAlert.svelte';
 	import { noticeError } from './machine';
 	import { acceptNotice, resetNoticeCache, type LegalNotice } from './notice';
-	import { toNext, toSetup } from './nav';
+	import { afterSignIn, toSetup } from './nav';
 	import { setSession } from './session.svelte';
 
 	interface Props {
@@ -44,7 +44,7 @@
 		}
 		const version = notice.version;
 		if (await form.submit(() => acceptNotice(version))) {
-			await toNext(next);
+			await afterSignIn(next);
 			return;
 		}
 		const failure = form.state.name === 'error' ? form.state.failure.kind : undefined;

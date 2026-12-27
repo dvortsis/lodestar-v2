@@ -71,7 +71,8 @@ use crate::{InfoHash, Store};
 pub mod backups;
 pub mod claims;
 mod follow;
-pub use follow::losing_credentials;
+pub(crate) use follow::Raw;
+pub use follow::unreadable_choices;
 mod purges;
 
 pub(crate) use purges::{PURGED_NETWORK_KEY, PURGED_WORKER_KEY, record_purge};
@@ -671,8 +672,9 @@ struct Live {
     /// Per table in [`USER_TABLES`]: the highest id it has issued
     /// (`sqlite_sequence`) and the ids it holds.
     user_ids: Vec<(i64, HashSet<i64>)>,
-    /// Revoked API keys and feed tokens: id and when.
-    revoked: HashMap<i64, i64>,
+    /// Revoked API keys and feed tokens, by the key's own prefix and hash,
+    /// and when.
+    revoked: HashMap<(Raw, Raw), i64>,
     /// Purged sources (SRC-14b): the plugin and when its purge ended
     /// (`sources.purged.<plugin>`). Few, so every pass reads them all.
     purged_sources: Vec<(String, i64)>,
@@ -751,10 +753,14 @@ impl Live {
             }
         }
         let revoked = if has_table(conn, "api_keys")? {
-            let mut stmt =
-                conn.prepare("SELECT id, revoked_at FROM api_keys WHERE revoked_at IS NOT NULL")?;
-            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<rusqlite::Result<HashMap<i64, i64>>>()?
+            let mut stmt = conn.prepare(
+                "SELECT prefix, hash, revoked_at FROM api_keys WHERE revoked_at IS NOT NULL",
+            )?;
+            stmt.query_map([], |r| {
+                let key = (r.get_ref(0)?.into(), r.get_ref(1)?.into());
+                Ok((key, r.get(2)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?
         } else {
             HashMap::new()
         };
@@ -1839,14 +1845,33 @@ fn purge_one(
                 }
             }
         }
-        let mut stmt = conn.prepare("SELECT id FROM api_keys WHERE revoked_at IS NULL")?;
-        for id in stmt.query_map([], |r| r.get::<_, i64>(0))? {
-            let id = id?;
-            if let Some(at) = live.revoked.get(&id) {
-                revoke.push((id, *at));
+        let mut stmt =
+            conn.prepare("SELECT id, prefix, hash FROM api_keys WHERE revoked_at IS NULL")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let key = (r.get_ref(1)?.into(), r.get_ref(2)?.into());
+            if let Some(at) = live.revoked.get(&key) {
+                revoke.push((r.get::<_, i64>(0)?, *at));
             }
         }
     }
+    // Revoked keys a rollback's copy never held: it takes their rows, so a
+    // later rollback to a copy that does hold one still revokes it.
+    let revoked_rows = match carry {
+        Some(c) if plan.user_data && has_table(c.holds, "api_keys")? => {
+            revoked_rows(&conn, c.holds)?
+        }
+        _ => Vec::new(),
+    };
+    // The alerts both hold whose settings differ.
+    let alerts = match carry {
+        Some(c) if plan.user_data && has_table(c.holds, "saved_searches")? => changed_alerts(
+            &conn,
+            c.holds,
+            version.is_some_and(|v| v < crate::settings_class::V0_6_0),
+        )?,
+        _ => Vec::new(),
+    };
     // Journal rows the snapshot lacks, or holds at an older time.
     let mut journal = Vec::new();
     let carried = carry.map_or(&[][..], |c| c.journal);
@@ -1918,7 +1943,7 @@ fn purge_one(
     // The settings a rollback's copy takes from the store as they are now
     // ([`follow`]).
     let follows = match carry {
-        Some(c) => !follow::changes(&conn, c.holds)?.is_empty(),
+        Some(c) => !follow::changes(&conn, c.holds, &live.records)?.is_empty(),
         None => false,
     };
     let plain_unused = match plain {
@@ -1944,6 +1969,8 @@ fn purge_one(
         && logged == 0
         && gone_user.is_empty()
         && revoke.is_empty()
+        && revoked_rows.is_empty()
+        && alerts.is_empty()
         && !plain_unused
     {
         return Ok(Outcome::Unchanged);
@@ -1981,9 +2008,12 @@ fn purge_one(
             // where its core switches or override list differ from the
             // copy's: the copy's torrents weren't judged by them.
             let gate = crate::filter::gate_differs(&tx, live)?;
-            carry_holds(&tx, live)?;
-            carry_lists(&tx, live)?;
+            let lists = ListPlan::read(&tx, live)?;
+            release_off(&tx, live, &lists)?;
+            carry_holds(&tx, live, &lists)?;
+            carry_lists(&tx, live, &lists)?;
             carry_packs(&tx, live)?;
+            carry_rules(&tx, live, &lists.ids)?;
             // The copy now holds the live core's switches, signatures and
             // floor lists, which its torrents weren't judged by: its core
             // re-judge is due from the start, and its floor lists'
@@ -1996,7 +2026,7 @@ fn purge_one(
             }
             let generation = |c: &Connection| -> rusqlite::Result<i64> {
                 Ok(c.query_row(
-                    "SELECT value FROM settings WHERE key = ?1",
+                    "SELECT value FROM settings WHERE key = ?1 AND typeof(value) = 'integer'",
                     [crate::LISTS_GEN_KEY],
                     |r| r.get(0),
                 )
@@ -2046,7 +2076,7 @@ fn purge_one(
             }
             let epoch = |c: &Connection| -> rusqlite::Result<i64> {
                 Ok(c.query_row(
-                    "SELECT value FROM settings WHERE key = ?1",
+                    "SELECT value FROM settings WHERE key = ?1 AND typeof(value) = 'integer'",
                     [crate::LISTS_EPOCH_KEY],
                     |r| r.get(0),
                 )
@@ -2138,6 +2168,10 @@ fn purge_one(
                 [id, at],
             )?;
         }
+        if !revoked_rows.is_empty() {
+            add_revoked(&tx, &revoked_rows)?;
+        }
+        set_alerts(&tx, &alerts)?;
         for (h, at) in &journal {
             tx.execute(
                 "INSERT INTO snapshot_deletions (hash, at) VALUES (?1, ?2)
@@ -2226,7 +2260,7 @@ fn purge_one(
         && result.is_ok()
         && failed.is_none()
         && purge_failed.is_none()
-        && let Err(e) = follow::apply(&mut conn, c.holds)
+        && let Err(e) = follow::apply(&mut conn, c.holds, &live.records)
     {
         purge_failed = Some(e);
     }
@@ -2429,10 +2463,10 @@ fn carry_rank(rule: &str) -> String {
 /// - a tombstone or quarantine row keeps the stronger hold
 ///   ([`carry_rank`]), then the later one, the store's on a tie.
 ///
-/// Rows are copied as they are: a sealed name stays sealed, and the
-/// quarantine purge that follows expires or unseals them as the store
-/// did.
-fn carry_holds(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
+/// Rows are copied as they are, but for a blocklist's, which name the list
+/// by its id in the copy (`lists`): a sealed name stays sealed, and the
+/// quarantine purge that follows expires or unseals them as the store did.
+fn carry_holds(tx: &Connection, live: &Connection, lists: &ListPlan) -> rusqlite::Result<()> {
     crate::size_drops::carry_imports(tx, live)?;
     let mut add = tx.prepare(
         "INSERT INTO cs_hashes (hash, origin, added_at) VALUES (?1, ?2, ?3)
@@ -2458,7 +2492,7 @@ fn carry_holds(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
         let (hash, rule, at): (Vec<u8>, String, i64) = (r.get(0)?, r.get(1)?, r.get(2)?);
-        add.execute(params![hash, rule, at])?;
+        add.execute(params![hash, lists.rule(rule), at])?;
     }
     let mut add = tx.prepare(&format!(
         "INSERT INTO quarantine (hash, rule, sealed, at, expires_at)
@@ -2489,6 +2523,7 @@ fn carry_holds(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
         let (hash, rule, sealed, at, expires_at): (Vec<u8>, String, Option<Vec<u8>>, i64, i64) =
             (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?);
         let sig: Option<i64> = r.get(5)?;
+        let rule = lists.rule(rule);
         add.execute(params![hash, rule, sealed, at, expires_at])?;
         if let (Some(put), Some(sig)) = (put_sig.as_mut(), sig) {
             put.execute(params![hash, sig, at, rule])?;
@@ -2551,6 +2586,17 @@ const PACK_PREFIXES: [&str; 3] = [
     "packs.",
 ];
 
+/// Each pack and its rules, by the ids switches and holds have. A test of
+/// the filter's keeps it equal to its own.
+pub const PACK_RULES: [(&str, &[&str]); 6] = [
+    ("malware", &["MW-1", "MW-2", "MW-3", "MW-4", "MW-5", "MW-6"]),
+    ("lures", &["LU-1", "LU-2", "LU-3", "LU-4"]),
+    ("fakes", &["FK-1", "FK-2", "FK-4", "FK-5"]),
+    ("spam", &["SP-1", "SP-2", "SP-3", "SP-4"]),
+    ("scams", &["SC-1", "SC-2"]),
+    ("unauthorised-copy", &["UC-1", "UC-2", "UC-3"]),
+];
+
 /// Gives a rollback's copy the packs' state of `live` (the store the
 /// rollback restores over), in the copy's transaction: the pack and
 /// pack-rule switches, the overrides, and the applied versions with their
@@ -2595,15 +2641,18 @@ fn carry_packs(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
             live.prepare("SELECT key, value FROM settings WHERE substr(key, 1, ?2) = ?1")?;
         let mut rows = stmt.query(params![prefix, len])?;
         while let Some(r) = rows.next()? {
-            let key: String = r.get(0)?;
+            // Not UTF-8: none of the program's.
+            let Ok(key) = r.get_ref(0)?.as_str() else {
+                continue;
+            };
             let markers = [crate::PACKS_DEFAULTS_KEY, crate::PACKS_FRESH_KEY];
             // The store's own carried row, from a rollback it wasn't yet
             // upgraded past, is written below from its switches.
             if key == crate::rules::PACKS_CARRIED_KEY {
                 continue;
             }
-            if tables || !markers.contains(&key.as_str()) {
-                add.execute(params![key, r.get::<_, rusqlite::types::Value>(1)?])?;
+            if tables || !markers.contains(&key) {
+                add.execute(params![key, Raw::from(r.get_ref(1)?)])?;
             }
         }
     }
@@ -2617,34 +2666,422 @@ fn carry_packs(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Merges the blocklist subscriptions of `live` into a rollback's copy, by
-/// URL, so a list subscribed to since the snapshot (a floor-marked one
-/// above all, whose entries are locked) isn't dropped by the rollback.
-/// Only strengthens: a list only the copy has stays, a list both have
-/// keeps the copy's data (its next refresh is due) but is floor-marked or
-/// switched on if either is, and a list only `live` has is added with its
-/// data. Pending floor removals come along under the copy's id, and so
-/// does what a floor-marked list's live version holds that the copy's
-/// doesn't: they stay blocked until a later version lists them again or
-/// they're settled in the app (§2.7), where the copy's older version
-/// alone would let them go unnoticed when the publisher drops them.
+/// Your filter rules, by table: each with every column, as V7 and V9
+/// made them. An override keeps the end date it has.
+const RULE_TABLES: [(&str, &str); 6] = [
+    (
+        "filter_rules",
+        "id, position, query, action, enabled, shadow_until, unless_query",
+    ),
+    (
+        "override_list",
+        "id, kind, value, strength, scope, created_at, expires_at, shadow_until, hits",
+    ),
+    ("filter_exceptions", "id, rule, kind, value"),
+    ("filter_allow", "id, query"),
+    ("filter_fixtures", "id, rule, must_match, tokens"),
+    (CLASS_RULES, "id, query, adult"),
+];
+const CLASS_RULES: &str = "class_rules";
+
+/// Gives a rollback's copy the filter rules of `live` (the store the
+/// rollback restores over), in the copy's transaction: your rules, the
+/// override list, exceptions, *Always allow*, the examples kept for them
+/// and the classification rules. They're what you set last, so they're
+/// what the restored store keeps. The set kept for Undo goes: it's the
+/// one from before a change the copy may not have had.
+///
+/// Rows are copied as they are, ids included, for what refers to one; but
+/// an exception to a blocklist (`L-<id>`) names the list by its id in the
+/// copy (`lists`, [`ListPlan`]'s), and one to a list that's gone stays
+/// behind. Any
+/// release reads a rule it can't read as one that holds more, and leaves
+/// out an exception, an override or an *Always allow* it can't read. A
+/// table either store lacks stays as it is.
+///
+/// The caller puts the stored torrents' re-judge due. The classification
+/// rules' own is put due here, where they differ.
+fn carry_rules(
+    tx: &Connection,
+    live: &Connection,
+    lists: &HashMap<i64, i64>,
+) -> rusqlite::Result<()> {
+    for (table, columns) in RULE_TABLES {
+        if !has_table(tx, table)? || !has_table(live, table)? {
+            continue;
+        }
+        let sql = format!("SELECT {columns} FROM {table} ORDER BY id");
+        let (mut now, then) = (raw_rows(live, &sql)?, raw_rows(tx, &sql)?);
+        if let Some(rule) = columns.split(", ").position(|c| c == "rule") {
+            now.retain_mut(|row| {
+                let list = row[rule].text().and_then(|r| r.strip_prefix("L-"));
+                let Some(list) = list.and_then(|id| id.parse::<i64>().ok()) else {
+                    return true;
+                };
+                let id = lists.get(&list);
+                if let Some(id) = id {
+                    row[rule] = Raw::Text(format!("L-{id}").into_bytes());
+                }
+                id.is_some()
+            });
+        }
+        if now != then {
+            tx.execute(&format!("DELETE FROM {table}"), [])?;
+            let slots = vec!["?"; columns.split(',').count()].join(", ");
+            let mut add =
+                tx.prepare(&format!("INSERT INTO {table} ({columns}) VALUES ({slots})"))?;
+            for row in &now {
+                add.execute(rusqlite::params_from_iter(row))?;
+            }
+            if table == CLASS_RULES {
+                requeue_all(tx)?;
+            }
+        }
+        // An id one of its rows had means no other row: a hold names the
+        // rule that made it.
+        if let Some(seq) = sequence(live, table)? {
+            let seq = seq.max(sequence(tx, table)?.unwrap_or(0));
+            set_sequence(tx, table, seq)?;
+        }
+        if table == CLASS_RULES {
+            // Nothing judged by an engine loaded from either store counts
+            // as judged by these.
+            let read = |c| purges::integer_setting(c, crate::rules::CLASS_GEN);
+            let next = read(tx)?.max(read(live)?).unwrap_or(0).saturating_add(1);
+            put_setting(tx, crate::rules::CLASS_GEN, &next)?;
+        }
+    }
+    if has_table(live, "rule_set_prev")? && has_table(tx, "rule_set_prev")? {
+        tx.execute("DELETE FROM rule_set_prev", [])?;
+    }
+    Ok(())
+}
+
+/// Has the next start classify every stored torrent again
+/// (`lodestar_api`'s keys, whose tests hold the two together). A release
+/// before v0.6.0 ignores it.
+fn requeue_all(tx: &Connection) -> rusqlite::Result<()> {
+    put_setting(tx, "classify.requeue_all", &"1")?;
+    tx.execute(
+        "DELETE FROM settings WHERE key = 'classify.requeue_pending'",
+        [],
+    )?;
+    Ok(())
+}
+
+fn put_setting(tx: &Connection, key: &str, value: &dyn rusqlite::ToSql) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
+/// `sql`'s rows as they're stored.
+fn raw_rows(conn: &Connection, sql: &str) -> rusqlite::Result<Vec<Vec<Raw>>> {
+    let mut stmt = conn.prepare(sql)?;
+    let n = stmt.column_count();
+    let rows = stmt.query_map([], |r| (0..n).map(|i| Ok(r.get_ref(i)?.into())).collect())?;
+    rows.collect()
+}
+
+/// The highest id `table` (`AUTOINCREMENT`) has issued.
+fn sequence(conn: &Connection, table: &str) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT seq FROM sqlite_sequence WHERE name = ?1",
+        [table],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+fn set_sequence(conn: &Connection, table: &str, seq: i64) -> rusqlite::Result<()> {
+    let set = params![table, seq];
+    if conn.execute("UPDATE sqlite_sequence SET seq = ?2 WHERE name = ?1", set)? == 0 {
+        conn.execute(
+            "INSERT INTO sqlite_sequence (name, seq) VALUES (?1, ?2)",
+            set,
+        )?;
+    }
+    Ok(())
+}
+
+/// The columns of a revoked key a copy takes: it gets an id of the copy's,
+/// and no saved search.
+const REVOKED: &str =
+    "kind, name, prefix, hash, scopes, created_at, last_used_at, expires_at, revoked_at";
+
+/// The revoked keys and feed tokens in `live` whose prefix no key in
+/// `copy` has.
+fn revoked_rows(copy: &Connection, live: &Connection) -> rusqlite::Result<Vec<Vec<Raw>>> {
+    let mut rows = raw_rows(
+        live,
+        &format!("SELECT {REVOKED} FROM api_keys WHERE revoked_at IS NOT NULL ORDER BY id"),
+    )?;
+    let held = raw_rows(copy, "SELECT prefix FROM api_keys")?;
+    let held: HashSet<&Raw> = held.iter().flatten().collect();
+    rows.retain(|row| !held.contains(&row[2]));
+    Ok(rows)
+}
+
+/// Adds `rows` ([`revoked_rows`]) to the copy. The ids it has issued stay
+/// what they were: a later restore reads a lower id that's gone as a key
+/// that was deleted here.
+fn add_revoked(tx: &Connection, rows: &[Vec<Raw>]) -> rusqlite::Result<()> {
+    let issued = sequence(tx, "api_keys")?.unwrap_or(0);
+    let mut add = tx.prepare(&format!(
+        "INSERT INTO api_keys ({REVOKED}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ))?;
+    for row in rows {
+        add.execute(rusqlite::params_from_iter(row))?;
+    }
+    set_sequence(tx, "api_keys", issued)
+}
+
+/// An alert's settings: its id, then what it looks for and where it goes,
+/// and when it was added.
+const ALERT: &str =
+    "id, name, query, ast, sort, alert, rss, channels, paused, updated_at, created_at";
+
+/// The alerts of `live` that `copy` holds too, where their settings differ.
+/// They're matched by id and when they were added: a restored store gives
+/// its next alert an id the replaced one had used.
+///
+/// v0.5.1 lists no alerts at all if it can't read one's query. An `old`
+/// copy keeps its own query for one whose query now is newer than that,
+/// and the alert is paused, so it looks for nothing you've changed since.
+fn changed_alerts(
+    copy: &Connection,
+    live: &Connection,
+    old: bool,
+) -> rusqlite::Result<Vec<Vec<Raw>>> {
+    let sql = format!("SELECT {ALERT} FROM saved_searches ORDER BY id");
+    let then = raw_rows(copy, &sql)?;
+    let mut changed = Vec::new();
+    for mut row in raw_rows(live, &sql)? {
+        let Some(was) = then.iter().find(|t| t[0] == row[0] && t[10] == row[10]) else {
+            continue;
+        };
+        if old && row[3] != was[3] && !v0_5_1_reads(live, &row[3])? {
+            row[2..4].clone_from_slice(&was[2..4]);
+            row[8] = Raw::Integer(1);
+        }
+        if row != *was {
+            changed.push(row);
+        }
+    }
+    Ok(changed)
+}
+
+/// Whether v0.5.1 reads the stored query `ast` (`lodestar_search::Node` as
+/// JSON): only the operators and tags it has. Every version since v0.6.0
+/// reads the same ones; a new one needs the same check here.
+fn v0_5_1_reads(conn: &Connection, ast: &Raw) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT CASE WHEN json_valid(?1) THEN NOT EXISTS (
+             SELECT 1 FROM json_tree(?1)
+             WHERE key = 'op' AND value NOT IN ('all', 'and', 'or', 'not', 'word', 'phrase',
+                     'near', 'prefix', 'fuzzy', 'range', 'date', 'ext', 'flag', 'hash', 'tag',
+                     'file', 'share', 'time_of_day')
+                 OR key = 'key' AND value NOT IN ('type', 'res', 'hdr', 'codec', 'audio', 'lang',
+                     'group', 'has', 'resolved', 'adult')
+         ) ELSE 0 END",
+        [ast],
+        |r| r.get(0),
+    )
+}
+
+/// Gives the copy's alerts the settings `rows` ([`changed_alerts`]). One
+/// that's resumed alerts on what's stored from then on, as
+/// `Store::update_saved_search` resumes one.
+fn set_alerts(tx: &Connection, rows: &[Vec<Raw>]) -> rusqlite::Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut set = tx.prepare(
+        "UPDATE saved_searches SET name = ?2, query = ?3, ast = ?4, sort = ?5, alert = ?6,
+             rss = ?7, channels = ?8, paused = ?9, updated_at = ?10,
+             watermark = CASE WHEN paused = 1 AND ?9 = 0
+                 THEN max(watermark, (SELECT coalesce(max(id), 0) FROM torrents))
+                 ELSE watermark END
+         WHERE id = ?1 AND created_at = ?11",
+    )?;
+    for row in rows {
+        set.execute(rusqlite::params_from_iter(row))?;
+    }
+    Ok(())
+}
+
+/// Which id each blocklist has in a rollback's copy. Holds, exceptions and
+/// pending floor removals name a list by its id.
+#[derive(Debug, Default)]
+struct ListPlan {
+    /// By the list's id in the live store. A list the copy has keeps the
+    /// copy's id; one it doesn't have keeps the store's, or, where another
+    /// list of the copy's has that, takes the next.
+    ids: HashMap<i64, i64>,
+    /// The copy's lists that follow the store: taken out, and added again
+    /// if the store has them.
+    follow: Vec<i64>,
+    /// Those of them the store doesn't have.
+    gone: Vec<i64>,
+    /// Those of them the store has switched off.
+    off: Vec<i64>,
+    /// The highest id either store has issued.
+    issued: i64,
+}
+
+impl ListPlan {
+    fn read(tx: &Connection, live: &Connection) -> rusqlite::Result<ListPlan> {
+        let mut plan = ListPlan::default();
+        if !has_table(live, "subscriptions")? || !has_table(tx, "subscriptions")? {
+            return Ok(plan);
+        }
+        type List = (i64, Raw, i64, bool, bool);
+        let lists = |c: &Connection| -> rusqlite::Result<Vec<List>> {
+            c.prepare("SELECT id, url, kind, floor, enabled FROM subscriptions ORDER BY id")?
+                .query_map([], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get_ref(1)?.into(),
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                    ))
+                })?
+                .collect()
+        };
+        let (now, then) = (lists(live)?, lists(tx)?);
+        for (id, url, kind, floor, _) in &then {
+            let live = now.iter().find(|l| l.1 == *url);
+            // Floor-marked in either, it only gets stricter; one that was a
+            // list of another kind then has nothing to keep.
+            let stays = *floor || live.is_some_and(|l| l.3 && l.2 == *kind);
+            if !stays {
+                plan.follow.push(*id);
+                match live {
+                    None => plan.gone.push(*id),
+                    Some(l) if !l.3 && !l.4 => plan.off.push(*id),
+                    Some(_) => {}
+                }
+            }
+            if let Some(l) = live {
+                plan.ids.insert(l.0, *id);
+            }
+        }
+        for conn in [live, tx] {
+            let issued = sequence(conn, "subscriptions")?.unwrap_or(0);
+            plan.issued = plan.issued.max(issued);
+        }
+        let mut taken: HashSet<i64> = (then.iter().map(|l| l.0))
+            .filter(|id| !plan.gone.contains(id))
+            .collect();
+        for (id, ..) in &now {
+            if plan.ids.contains_key(id) {
+                continue;
+            }
+            let mut to = *id;
+            if !taken.insert(to) {
+                plan.issued += 1;
+                to = plan.issued;
+                taken.insert(to);
+            }
+            plan.ids.insert(*id, to);
+        }
+        Ok(plan)
+    }
+
+    /// The rule of a live hold, as the copy names it.
+    fn rule(&self, rule: String) -> String {
+        let adult = rule.ends_with(ADULT_HOLD);
+        let id = rule.strip_prefix("L-").and_then(|id| {
+            let id = id.strip_suffix(ADULT_HOLD).unwrap_or(id);
+            id.parse::<i64>().ok()
+        });
+        match id.and_then(|id| self.ids.get(&id)) {
+            Some(id) => crate::held_rule(&format!("L-{id}"), adult),
+            None => rule,
+        }
+    }
+}
+
+/// Releases the copy's own holds under what the store doesn't have any
+/// more (a blocklist, a filter rule) or has switched off (a blocklist, a
+/// pack or one of its rules), as removing it or switching it off releases
+/// them (`Store::release_rules`): by the exact rule, so every other hold
+/// stays. Switching a filter rule off releases nothing. What the store
+/// holds itself is carried after this. A floor-marked list stays, and so do
+/// its holds.
+fn release_off(tx: &Connection, live: &Connection, lists: &ListPlan) -> rusqlite::Result<()> {
+    let mut gone: Vec<String> = (lists.gone.iter().chain(&lists.off))
+        .map(|id| format!("L-{id}"))
+        .collect();
+    if has_table(live, "pack_switches")? {
+        let mut stmt = live.prepare("SELECT id FROM pack_switches WHERE enabled = 0")?;
+        for id in stmt.query_map([], |r| r.get::<_, String>(0))? {
+            let id = id?;
+            match PACK_RULES.iter().find(|(pack, _)| *pack == id) {
+                Some((_, rules)) => gone.extend(rules.iter().map(|r| (*r).to_owned())),
+                None if PACK_RULES.iter().any(|(_, r)| r.contains(&&*id)) => gone.push(id),
+                None => {}
+            }
+        }
+    }
+    if has_table(tx, "filter_rules")? && has_table(live, "filter_rules")? {
+        let ids = |c: &Connection| -> rusqlite::Result<BTreeSet<i64>> {
+            c.prepare("SELECT id FROM filter_rules")?
+                .query_map([], |r| r.get(0))?
+                .collect()
+        };
+        let now = ids(live)?;
+        gone.extend(ids(tx)?.difference(&now).map(|id| format!("U-{id}")));
+    }
+    for rule in &gone {
+        for table in ["quarantine", "tombstones"] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE rule IN (?1, ?2)"),
+                params![rule, crate::held_rule(rule, true)],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Gives a rollback's copy the blocklist subscriptions of `live`, by URL,
+/// under the ids `plan` gives them.
+///
+/// A list that neither store has floor-marked is what you set last: it
+/// follows `live` whole, with its settings and its data; one `live`
+/// doesn't have goes. Its entries are judged
+/// again ([`crate::list_pending::hide_under_lists`]).
+///
+/// A list either has floor-marked, whose entries are locked, only gets
+/// stricter: one only the copy has stays, one both have keeps the copy's
+/// data (its next refresh is due) but is floor-marked or switched on if
+/// either is, and one only `live` has is added with its data. Pending
+/// floor removals come along under the copy's id, and so does what a
+/// floor-marked list's live version holds that the copy's doesn't: they
+/// stay blocked until a later version lists them again or they're settled
+/// in the app (§2.7), where the copy's older version alone would let them
+/// go unnoticed when the publisher drops them.
 ///
 /// A copy before V6 has no subscription tables: the entries of `live`'s
 /// floor-marked content lists, applied and pending removal, are added to
 /// it as imported CS-1 entries instead, so they stay blocked.
-fn carry_lists(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
+fn carry_lists(tx: &Connection, live: &Connection, plan: &ListPlan) -> rusqlite::Result<()> {
     if !has_table(live, "subscriptions")? {
         return Ok(());
     }
     let pending_key = |id: i64| format!("floor.pending:list:{id}");
     let setting = |c: &Connection, key: &str| -> rusqlite::Result<Vec<u8>> {
-        Ok(
-            c.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
-                r.get(0)
-            })
-            .optional()?
-            .unwrap_or_default(),
+        Ok(c.query_row(
+            "SELECT value FROM settings WHERE key = ?1 AND typeof(value) = 'blob'",
+            [key],
+            |r| r.get(0),
         )
+        .optional()?
+        .unwrap_or_default())
     };
     if !has_table(tx, "subscriptions")? {
         let mut add = tx.prepare(
@@ -2676,18 +3113,26 @@ fn carry_lists(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
     )?;
     let mut data =
         live.prepare("SELECT pending, entries, data FROM subscription_data WHERE sub_id = ?1")?;
+    for id in &plan.follow {
+        // Its data and counts go with it (`ON DELETE CASCADE`).
+        tx.execute("DELETE FROM subscriptions WHERE id = ?1", [id])?;
+    }
+    // An id either store has issued means no other list.
+    set_sequence(tx, "subscriptions", plan.issued)?;
+    let gates = column(live, "subscriptions", "gate")? && column(tx, "subscriptions", "gate")?;
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
         let live_id: i64 = r.get(0)?;
-        let url: String = r.get(1)?;
+        let url = Raw::from(r.get_ref(1)?);
         let (floor, enabled): (i64, i64) = (r.get(6)?, r.get(7)?);
         let held: Option<i64> = tx
             .query_row("SELECT id FROM subscriptions WHERE url = ?1", [&url], |r| {
                 r.get(0)
             })
             .optional()?;
-        let id = match held {
-            Some(id) => {
+        let id = plan.ids[&live_id];
+        match held {
+            Some(_) => {
                 tx.execute(
                     "UPDATE subscriptions SET floor = max(floor, ?2), enabled = max(enabled, ?3)
                      WHERE id = ?1",
@@ -2717,21 +3162,33 @@ fn carry_lists(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
                         .flatten()
                         .copied()
                         .collect();
-                    add_pending(tx, &pending_key(id), newer)?;
+                    add_pending(tx, &pending_key(id), &newer)?;
                 }
-                id
             }
             None => {
-                let cols: Vec<rusqlite::types::Value> =
-                    (1..16).map(|i| r.get(i)).collect::<rusqlite::Result<_>>()?;
+                let mut cols = vec![Raw::Integer(id)];
+                for i in 1..16 {
+                    cols.push(r.get_ref(i)?.into());
+                }
                 tx.execute(
-                    "INSERT INTO subscriptions (url, name, kind, format, action, floor, enabled,
-                         interval_secs, etag, last_modified, checked_at, updated_at, entries,
-                         status, error)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                    "INSERT INTO subscriptions (id, url, name, kind, format, action, floor,
+                         enabled, interval_secs, etag, last_modified, checked_at, updated_at,
+                         entries, status, error)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+                         ?16)",
                     rusqlite::params_from_iter(cols),
                 )?;
-                let id = tx.last_insert_rowid();
+                if gates {
+                    let gate: Raw = live.query_row(
+                        "SELECT gate FROM subscriptions WHERE id = ?1",
+                        [live_id],
+                        |r| Ok(r.get_ref(0)?.into()),
+                    )?;
+                    tx.execute(
+                        "UPDATE subscriptions SET gate = ?2 WHERE id = ?1",
+                        params![id, gate],
+                    )?;
+                }
                 // Both stores have V27: the counts, and the mark of a
                 // refresh that was cut off.
                 if reads {
@@ -2769,33 +3226,41 @@ fn carry_lists(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
                         params![id, pending, entries, blob],
                     )?;
                 }
-                id
             }
-        };
-        add_pending(tx, &pending_key(id), setting(live, &pending_key(live_id))?)?;
+        }
+        add_pending(tx, &pending_key(id), &setting(live, &pending_key(live_id))?)?;
     }
     Ok(())
 }
 
 /// Adds `hashes` (packed, 20 bytes each) to a list's pending floor
-/// removals in `settings`. They're read as a set: a repeat is harmless.
-fn add_pending(tx: &Connection, key: &str, hashes: Vec<u8>) -> rusqlite::Result<()> {
-    if hashes.is_empty() {
-        return Ok(());
-    }
+/// removals in `settings`, those that aren't there yet.
+fn add_pending(tx: &Connection, key: &str, hashes: &[u8]) -> rusqlite::Result<()> {
     let mut value: Vec<u8> = tx
         .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
             r.get(0)
         })
         .optional()?
         .unwrap_or_default();
-    value.extend(hashes);
-    tx.execute(
-        "INSERT INTO settings (key, value) VALUES (?1, ?2)
-         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-        params![key, value],
-    )?;
-    Ok(())
+    let mut have: HashSet<Vec<u8>> = value.chunks_exact(20).map(<[u8]>::to_vec).collect();
+    let before = value.len();
+    for h in hashes.chunks_exact(20) {
+        if have.insert(h.to_vec()) {
+            value.extend(h);
+        }
+    }
+    if value.len() == before {
+        return Ok(());
+    }
+    put_setting(tx, key, &value)
+}
+
+fn column(conn: &Connection, table: &str, name: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+        [table, name],
+        |r| r.get(0),
+    )
 }
 
 fn has_table(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
@@ -2826,7 +3291,10 @@ fn has_table(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
 /// hold. The copy ends as one file, with no WAL beside
 /// it.
 ///
-/// The settings listed in [`follow`] become what they are in `store` now.
+/// What you chose stays as it is in `store` now: every setting listed as a
+/// choice (`crate::settings_class`), the sources' states ([`follow`]) and
+/// your filter rules ([`carry_rules`]). A key revoked in `store` is
+/// revoked in the copy, by its own prefix and hash.
 ///
 /// Identify claims past their retention leave the copy, every one, and
 /// its retention marks are raised to the clock that purge used, so the
@@ -5516,6 +5984,257 @@ mod tests {
         }
     }
 
+    /// One row in each table of filter rules, told apart by `n`, and a set
+    /// kept for Undo.
+    fn filter_rules(c: &Connection, n: i64) {
+        c.execute_batch(&format!(
+            "INSERT INTO filter_rules (id, position, query, action, enabled, shadow_until,
+                 unless_query) VALUES ({n}, 1, 'rule{n}', 2, 1, {n}00, 'unless{n}');
+             INSERT INTO override_list (id, kind, value, strength, scope, created_at, expires_at,
+                 shadow_until, hits)
+                 VALUES ({n}, 1, CAST('word{n}' AS BLOB), 0, 'scope{n}', {n}, {n}00, NULL, {n});
+             INSERT INTO filter_exceptions (id, rule, kind, value)
+                 VALUES ({n}, 'U-{n}', 2, CAST('query{n}' AS BLOB));
+             INSERT INTO filter_allow (id, query) VALUES ({n}, 'allow{n}');
+             INSERT INTO filter_fixtures (id, rule, must_match, tokens)
+                 VALUES ({n}, 'U-{n}', 1, x'0{n}');
+             INSERT INTO rule_set_prev (id, data) VALUES (1, x'0{n}');"
+        ))
+        .unwrap();
+        if has_table(c, CLASS_RULES).unwrap() {
+            c.execute(
+                "INSERT INTO class_rules (id, query, adult) VALUES (?1, 'x', 1)",
+                [n],
+            )
+            .unwrap();
+        }
+    }
+
+    fn rules_in(c: &Connection) -> Vec<Vec<Vec<Raw>>> {
+        (RULE_TABLES.iter())
+            .filter(|(table, _)| has_table(c, table).unwrap())
+            .map(|(table, columns)| {
+                raw_rows(c, &format!("SELECT {columns} FROM {table} ORDER BY id")).unwrap()
+            })
+            .collect()
+    }
+
+    /// The copy's filter rules become the store's, none of them included,
+    /// each row as it is: an override keeps its end date. The set kept for
+    /// Undo goes, and both kinds of re-judge are due.
+    #[test]
+    fn a_rollbacks_copy_keeps_your_filter_rules() {
+        let setting = |c: &Connection, key: &str| -> Option<Raw> {
+            raw_rows(
+                c,
+                &format!("SELECT value FROM settings WHERE key = '{key}'"),
+            )
+            .unwrap()
+            .pop()
+            .and_then(|mut r| r.pop())
+        };
+        for (now, then) in [(Some(2), Some(1)), (Some(2), None), (None, Some(1))] {
+            let dir = tempfile::tempdir().unwrap();
+            let (store, _db) = live(dir.path());
+            let c = store.connection();
+            if let Some(n) = now {
+                filter_rules(c, n);
+            }
+            // A rule that had id 9 is gone; its id stays taken, as does the
+            // copy's own last one, below.
+            set_sequence(c, "filter_rules", 9).unwrap();
+            set_sequence(c, "filter_allow", 3).unwrap();
+            put_setting(c, crate::rules::CLASS_GEN, &4).unwrap();
+            for version in [7, 12, 26, Plan::KNOWN_THROUGH] {
+                let copy = dir.path().join("rules.tmp");
+                let _ = std::fs::remove_file(&copy);
+                let conn = fixture(&copy, version);
+                if let Some(n) = then {
+                    filter_rules(&conn, n);
+                }
+                set_sequence(&conn, "filter_allow", 11).unwrap();
+                put_setting(&conn, crate::rules::CLASS_GEN, &6).unwrap();
+                put_setting(&conn, "classify.requeue_pending", &"[]").unwrap();
+                drop(conn);
+                let case = format!("v{version} {now:?} {then:?}");
+                purge_for_restore(c, &copy, T).unwrap().unwrap();
+                let conn = Connection::open(&copy).unwrap();
+                let mut want = rules_in(c);
+                want.truncate(rules_in(&conn).len());
+                assert_eq!(rules_in(&conn), want, "{case}");
+                assert_eq!(sequence(&conn, "filter_rules").unwrap(), Some(9), "{case}");
+                assert_eq!(sequence(&conn, "filter_allow").unwrap(), Some(11), "{case}");
+                let undo = raw_rows(&conn, "SELECT * FROM rule_set_prev").unwrap();
+                assert!(undo.is_empty(), "{case}");
+                let phase = setting(&conn, crate::CORE_PHASE_KEY);
+                assert_eq!(phase, Some(Raw::Integer(1)), "{case}: the re-judge is due");
+                if version < 9 {
+                    continue;
+                }
+                let generation = setting(&conn, crate::rules::CLASS_GEN);
+                assert_eq!(generation, Some(Raw::Integer(7)), "{case}");
+                let all = setting(&conn, "classify.requeue_all");
+                assert_eq!(all, Some(Raw::Text(b"1".into())), "{case}");
+                assert_eq!(setting(&conn, "classify.requeue_pending"), None, "{case}");
+            }
+        }
+    }
+
+    /// Classification rules that don't differ have nothing classified
+    /// again; and a store from before the rules' tables says nothing of
+    /// the copy's.
+    #[test]
+    fn rules_that_dont_change_put_nothing_due() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _db) = live(dir.path());
+        filter_rules(store.connection(), 1);
+        let old = fixture(&dir.path().join("old.db"), 5);
+        for (name, live) in [("same", store.connection()), ("old", &old)] {
+            let copy = dir.path().join(format!("{name}.tmp"));
+            let conn = fixture(&copy, Plan::KNOWN_THROUGH);
+            filter_rules(&conn, 1);
+            let before = rules_in(&conn);
+            drop(conn);
+            purge_for_restore(live, &copy, T).unwrap().unwrap();
+            let conn = Connection::open(&copy).unwrap();
+            assert_eq!(rules_in(&conn), before, "{name}");
+            let requeued = rows(
+                &copy,
+                "SELECT key FROM settings WHERE key = 'classify.requeue_all'",
+            );
+            assert!(requeued.is_empty(), "{name}");
+        }
+    }
+
+    /// An exception to a blocklist names the list by the id it has in the
+    /// copy; one to a list that's gone stays behind.
+    #[test]
+    fn an_exception_follows_its_blocklist() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _db) = live(dir.path());
+        let c = store.connection();
+        let subscribe = |c: &Connection, id: i64, name: &str| {
+            c.execute(
+                "INSERT INTO subscriptions (id, url, name, kind, action, interval_secs)
+                 VALUES (?1, 'https://list.example/' || ?2, ?2, 0, 0, 60)",
+                params![id, name],
+            )
+            .unwrap();
+        };
+        subscribe(c, 1, "a");
+        subscribe(c, 3, "c");
+        for (id, rule) in [(1, "L-1"), (2, "L-2"), (3, "L-3"), (4, "U-3")] {
+            c.execute(
+                "INSERT INTO filter_exceptions (id, rule, kind, value) VALUES (?1, ?2, 0, x'01')",
+                params![id, rule],
+            )
+            .unwrap();
+        }
+        for version in [12, 26, Plan::KNOWN_THROUGH] {
+            let copy = dir.path().join(format!("lists-v{version}.tmp"));
+            let conn = fixture(&copy, version);
+            subscribe(&conn, 1, "z");
+            subscribe(&conn, 2, "a");
+            drop(conn);
+            purge_for_restore(c, &copy, T).unwrap().unwrap();
+            assert_eq!(
+                rows(&copy, "SELECT name, id FROM subscriptions ORDER BY id"),
+                ["a 2", "c 3"]
+            );
+            assert_eq!(
+                rows(&copy, "SELECT id, rule FROM filter_exceptions ORDER BY id"),
+                ["1 L-2", "3 L-3", "4 U-3"],
+                "v{version}"
+            );
+        }
+    }
+
+    fn add_key(c: &Connection, id: i64, prefix: &str, revoked: Option<i64>) {
+        c.execute(
+            "INSERT INTO api_keys (id, kind, name, prefix, hash, scopes, created_at, revoked_at)
+             VALUES (?1, 0, ?2, ?2, CAST(substr(?2 || printf('%032d', 0), 1, 32) AS BLOB), 1, 0,
+                 ?3)",
+            params![id, prefix, revoked],
+        )
+        .unwrap();
+    }
+
+    fn keys_in(path: &Path) -> Vec<String> {
+        rows(
+            path,
+            "SELECT prefix, revoked_at IS NOT NULL FROM api_keys ORDER BY prefix",
+        )
+    }
+
+    /// A revoked key the copy never held goes along with it, so it's
+    /// revoked in the next copy too.
+    #[test]
+    fn a_revoked_key_stays_revoked() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _db) = live(dir.path());
+        let c = store.connection();
+        add_key(c, 1, "first-key", None);
+        let early = dir.path().join("early.db");
+        c.execute("VACUUM INTO ?1", [early.to_string_lossy()])
+            .unwrap();
+        // Since then: a second key, and a snapshot that holds it.
+        add_key(c, 2, "second-key", None);
+        add_key(c, 3, "third-key", None);
+        let late = dir.path().join("late.db");
+        c.execute("VACUUM INTO ?1", [late.to_string_lossy()])
+            .unwrap();
+        // Both are revoked, then the store goes back to before them.
+        c.execute("UPDATE api_keys SET revoked_at = 77 WHERE id IN (1, 2)", [])
+            .unwrap();
+        purge_for_restore(c, &early, T).unwrap().unwrap();
+        assert_eq!(keys_in(&early), ["first-key 1", "second-key 1"]);
+        // The ids it issued are still its own: the third key wasn't
+        // deleted here.
+        let back = Connection::open(&early).unwrap();
+        crate::pair_key::ensure_registered(&back).unwrap();
+        assert_eq!(sequence(&back, "api_keys").unwrap(), Some(1));
+        let r = purge_for_restore(&back, &late, T).unwrap();
+        assert_eq!(r, Some(0));
+        assert_eq!(
+            keys_in(&late),
+            ["first-key 1", "second-key 1", "third-key 0"]
+        );
+        // Again changes nothing.
+        purge_for_restore(&back, &late, T).unwrap().unwrap();
+        assert_eq!(
+            keys_in(&late),
+            ["first-key 1", "second-key 1", "third-key 0"]
+        );
+    }
+
+    /// Only the key that was revoked is.
+    #[test]
+    fn a_key_is_revoked_by_its_own_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _db) = live(dir.path());
+        add_key(store.connection(), 1, "revoked-key", Some(77));
+        for version in [12, 26, Plan::KNOWN_THROUGH] {
+            let copy = dir.path().join(format!("keys-v{version}.tmp"));
+            add_key(&fixture(&copy, version), 1, "other-key", None);
+            purge_for_restore(store.connection(), &copy, T)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                keys_in(&copy),
+                ["other-key 0", "revoked-key 1"],
+                "v{version}"
+            );
+            // A key made later there gets an id of its own.
+            let conn = Connection::open(&copy).unwrap();
+            conn.execute(
+                "INSERT INTO api_keys (kind, name, prefix, hash, scopes, created_at)
+                 VALUES (0, 'n', 'later-key', zeroblob(32), 1, 0)",
+                [],
+            )
+            .unwrap();
+        }
+    }
+
     /// A rollback's copy keeps the lists subscribed to since the
     /// snapshot, a floor-marked one's pending removals under the copy's
     /// id, and a floor mark set since; a copy before V6 gets the floor
@@ -5580,6 +6299,8 @@ mod tests {
                 .unwrap();
             }
             drop(conn);
+            // Twice: again adds nothing.
+            purge_for_restore(store.connection(), &copy, T + DAY).unwrap();
             purge_for_restore(store.connection(), &copy, T + DAY).unwrap();
             if version < 6 {
                 assert_eq!(
@@ -5596,8 +6317,7 @@ mod tests {
                 ),
                 [
                     "1 https://both.example/list 1",
-                    "2 https://old.example/list 0",
-                    "3 https://new.example/list 1",
+                    "2 https://new.example/list 1",
                 ],
                 "v{version}"
             );
@@ -5606,15 +6326,15 @@ mod tests {
                     &copy,
                     "SELECT sub_id, pending, data FROM subscription_data ORDER BY sub_id"
                 ),
-                ["1 0 h22", "3 0 h20"],
+                ["1 0 h22", "2 0 h20"],
                 "v{version}"
             );
             if version >= 27 {
                 let sql = "SELECT sub_id, pending, lines, invalid, truncated
                            FROM subscription_reads";
-                assert_eq!(rows(&copy, sql), ["3 0 5 3 1"], "v{version}");
+                assert_eq!(rows(&copy, sql), ["2 0 5 3 1"], "v{version}");
                 let sql = "SELECT id FROM subscriptions WHERE unfinished = 1";
-                assert_eq!(rows(&copy, sql), ["3"], "v{version}");
+                assert_eq!(rows(&copy, sql), ["2"], "v{version}");
             }
             // What the store's version of the shared floor list holds and
             // the copy's doesn't waits as a pending removal: blocked.
@@ -5624,12 +6344,704 @@ mod tests {
                     "SELECT key, value FROM settings WHERE key LIKE 'floor.%' ORDER BY key"
                 ),
                 [
-                    "floor.lists.gen 1",
+                    "floor.lists.gen 2",
                     "floor.pending:list:1 h23",
-                    "floor.pending:list:3 h21"
+                    "floor.pending:list:2 h21"
                 ],
                 "v{version}"
             );
+        }
+    }
+
+    /// A list no store has floor-marked is what it is now: on or off, gone,
+    /// its settings and its entries. A floor-marked one only gets stricter.
+    #[test]
+    fn a_rollbacks_copy_keeps_your_blocklists() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _db) = live(dir.path());
+        let c = store.connection();
+        let list = |c: &Connection, (id, name, floor, on, action): (i64, &str, i64, i64, i64)| {
+            c.execute(
+                "INSERT INTO subscriptions (id, url, name, kind, action, floor, enabled,
+                     interval_secs) VALUES (?1, 'https://list.example/' || ?2, ?2, 0, ?3, ?4, ?5,
+                     60)",
+                params![id, name, action, floor, on],
+            )
+            .unwrap();
+        };
+        let entry = |c: &Connection, id: i64, hash: u8| {
+            c.execute(
+                "INSERT INTO subscription_data (sub_id, pending, entries, data)
+                 VALUES (?1, 0, 1, ?2)",
+                params![id, &[hash; 20][..]],
+            )
+            .unwrap();
+        };
+        for l in [
+            (1, "off", 0, 0, 4),
+            (2, "changed", 0, 1, 2),
+            (3, "marked", 1, 0, 4),
+            (4, "unmarked", 0, 0, 4),
+        ] {
+            list(c, l);
+            entry(c, l.0, l.0 as u8);
+        }
+        for version in [6, 12, 26, Plan::KNOWN_THROUGH] {
+            let copy = dir.path().join(format!("own-v{version}.tmp"));
+            let conn = fixture(&copy, version);
+            for l in [
+                (1, "changed", 0, 0, 4),
+                (2, "removed", 0, 1, 4),
+                (3, "off", 0, 1, 4),
+                (4, "marked", 0, 1, 4),
+                (5, "unmarked", 1, 1, 4),
+                (6, "floor", 1, 1, 4),
+            ] {
+                list(&conn, l);
+                entry(&conn, l.0, 50 + l.0 as u8);
+            }
+            drop(conn);
+            purge_for_restore(c, &copy, T).unwrap().unwrap();
+            assert_eq!(
+                rows(
+                    &copy,
+                    "SELECT s.id, s.name, s.floor, s.enabled, s.action, d.data
+                     FROM subscriptions s JOIN subscription_data d ON d.sub_id = s.id
+                     ORDER BY s.id"
+                ),
+                [
+                    "1 changed 0 1 2 h2",
+                    "3 off 0 0 4 h1",
+                    "4 marked 1 1 4 h54",
+                    "5 unmarked 1 1 4 h55",
+                    "6 floor 1 1 4 h56",
+                ],
+                "v{version}"
+            );
+        }
+    }
+
+    fn blocklist(c: &Connection, id: i64, name: &str, floor: bool) {
+        c.execute(
+            "INSERT INTO subscriptions (id, url, name, kind, action, floor, interval_secs)
+             VALUES (?1, 'https://list.example/' || ?2, ?2, 0, 4, ?3, 60)",
+            params![id, name, floor],
+        )
+        .unwrap();
+    }
+
+    fn holds_in(path: &Path) -> Vec<String> {
+        let mut all = rows(path, "SELECT hash, rule, 'q' FROM quarantine");
+        all.extend(rows(path, "SELECT hash, rule, 't' FROM tombstones"));
+        all.sort();
+        all
+    }
+
+    fn tombstone(c: &Connection, hash: u8, rule: &str) {
+        c.execute(
+            "INSERT INTO tombstones (hash, rule, at) VALUES (?1, ?2, ?3)",
+            params![&[hash; 20][..], rule, T],
+        )
+        .unwrap();
+    }
+
+    /// The copy's holds under a blocklist or a rule that's gone since go
+    /// with it, as removing it releases them; every other hold stays.
+    #[test]
+    fn a_removed_lists_and_rules_holds_go_with_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _db) = live(dir.path());
+        let c = store.connection();
+        blocklist(c, 2, "kept", false);
+        c.execute(
+            "INSERT INTO filter_rules (id, position, query, action) VALUES (4, 1, 'x', 2)",
+            [],
+        )
+        .unwrap();
+        // Its lists 3 to 6 are gone; their ids stay taken.
+        set_sequence(c, "subscriptions", 6).unwrap();
+        // The store holds this one too, under the list it has no more.
+        tombstone(c, 20, "L-1");
+        for version in [12, 26, Plan::KNOWN_THROUGH] {
+            let copy = dir.path().join(format!("gone-v{version}.tmp"));
+            let conn = fixture(&copy, version);
+            blocklist(&conn, 1, "removed", false);
+            blocklist(&conn, 2, "kept", false);
+            blocklist(&conn, 3, "marked", true);
+            conn.execute_batch(
+                "INSERT INTO filter_rules (id, position, query, action)
+                     VALUES (3, 1, 'removed', 2), (4, 2, 'x', 2);",
+            )
+            .unwrap();
+            for (hash, rule) in [
+                (10u8, "L-1"),
+                (11, "L-1+adult"),
+                (12, "U-3"),
+                (13, "U-3+adult"),
+                (20, "L-1"),
+                (21, "L-2"),
+                (22, "L-3"),
+                (23, "U-4"),
+                (24, "CS-0a"),
+                (25, "CS-0a+adult"),
+                (26, "CS-1"),
+                (27, "CS-4a"),
+                (28, "worker-floor:1"),
+                (29, "L-11"),
+                (30, "U-33"),
+            ] {
+                if hash % 2 == 0 {
+                    tombstone(&conn, hash, rule);
+                } else {
+                    quarantine(&conn, [hash; 20], rule, b"n", T + 20 * DAY);
+                }
+            }
+            // Held by a removed list, and by a rule that's still there.
+            quarantine(&conn, [31; 20], "L-1", b"n", T + 20 * DAY);
+            tombstone(&conn, 31, "U-4");
+            drop(conn);
+            purge_for_restore(c, &copy, T).unwrap().unwrap();
+            assert_eq!(
+                holds_in(&copy),
+                [
+                    "h20 L-1 t",
+                    "h21 L-2 q",
+                    "h22 L-3 t",
+                    "h23 U-4 q",
+                    "h24 CS-0a t",
+                    "h25 CS-0a+adult q",
+                    "h26 CS-1 t",
+                    "h27 CS-4a q",
+                    "h28 worker-floor:1 t",
+                    "h29 L-11 q",
+                    "h30 U-33 t",
+                    "h31 U-4 t",
+                ],
+                "v{version}"
+            );
+            let conn = Connection::open(&copy).unwrap();
+            let issued = sequence(&conn, "subscriptions").unwrap();
+            assert_eq!(issued, Some(6), "v{version}");
+        }
+    }
+
+    /// The copy's holds under a blocklist switched off since go, as
+    /// switching it off releases them. A filter rule's stay when it's
+    /// switched off, and a floor-marked list's.
+    #[test]
+    fn a_switched_off_lists_holds_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _db) = live(dir.path());
+        for version in [12, 26, Plan::KNOWN_THROUGH] {
+            let copy = dir.path().join(format!("off-v{version}.tmp"));
+            let conn = fixture(&copy, version);
+            for c in [store.connection(), &conn] {
+                let _ = c.execute("DELETE FROM subscriptions", []);
+                let _ = c.execute("DELETE FROM filter_rules", []);
+                blocklist(c, 1, "off", false);
+                blocklist(c, 2, "on", false);
+                blocklist(c, 3, "marked", true);
+                blocklist(c, 4, "marked since", false);
+                c.execute(
+                    "INSERT INTO filter_rules (id, position, query, action)
+                     VALUES (1, 1, 'x', 2)",
+                    [],
+                )
+                .unwrap();
+            }
+            store
+                .connection()
+                .execute_batch(
+                    "UPDATE subscriptions SET enabled = 0 WHERE id != 2;
+                     UPDATE subscriptions SET floor = 1 WHERE id = 4;
+                     UPDATE filter_rules SET enabled = 0;
+                     INSERT OR IGNORE INTO tombstones (hash, rule, at)
+                         VALUES (x'0000000000000000000000000000000000000001', 'L-1', 1);",
+                )
+                .unwrap();
+            tombstone(&conn, 10, "L-1");
+            quarantine(&conn, [11; 20], "L-1+adult", b"n", T + 20 * DAY);
+            for (hash, rule) in [
+                (12, "L-2"),
+                (13, "L-3"),
+                (14, "L-4"),
+                (15, "U-1"),
+                (16, "CS-4a"),
+                (17, "worker-floor:1"),
+            ] {
+                tombstone(&conn, hash, rule);
+            }
+            // Held by a rule too.
+            quarantine(&conn, [18; 20], "L-1", b"n", T + 20 * DAY);
+            tombstone(&conn, 18, "U-1");
+            drop(conn);
+            purge_for_restore(store.connection(), &copy, T)
+                .unwrap()
+                .unwrap();
+            let held: Vec<String> = rows(
+                &copy,
+                "SELECT hex(substr(hash, 20)), rule FROM tombstones
+                 UNION ALL SELECT hex(substr(hash, 20)), rule FROM quarantine ORDER BY 1",
+            );
+            assert_eq!(
+                held,
+                [
+                    "01 L-1",
+                    "0C L-2",
+                    "0D L-3",
+                    "0E L-4",
+                    "0F U-1",
+                    "10 CS-4a",
+                    "11 worker-floor:1",
+                    "12 U-1",
+                ],
+                "v{version}"
+            );
+        }
+    }
+
+    /// The copy's holds under a pack, or a pack's rule, switched off since
+    /// go, as switching it off releases them.
+    #[test]
+    fn a_switched_off_packs_holds_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _db) = live(dir.path());
+        let c = store.connection();
+        c.execute_batch(
+            "INSERT OR REPLACE INTO pack_switches (id, enabled)
+                 VALUES ('malware', 0), ('fakes', 1), ('FK-4', 0), ('CS-4a', 0);",
+        )
+        .unwrap();
+        tombstone(c, 30, "MW-4");
+        for version in [12, 26, Plan::KNOWN_THROUGH] {
+            let copy = dir.path().join(format!("packs-v{version}.tmp"));
+            let conn = fixture(&copy, version);
+            for (hash, rule) in [
+                (10, "MW-4"),
+                (11, "MW-2+adult"),
+                (12, "FK-4"),
+                (13, "FK-1"),
+                (14, "LU-1"),
+                (15, "CS-4a"),
+                (16, "CS-0a"),
+                (17, "worker-floor:1"),
+            ] {
+                tombstone(&conn, hash, rule);
+            }
+            quarantine(&conn, [18; 20], "MW-4", b"n", T + 20 * DAY);
+            tombstone(&conn, 18, "FK-1");
+            drop(conn);
+            purge_for_restore(c, &copy, T).unwrap().unwrap();
+            assert_eq!(
+                holds_in(&copy),
+                [
+                    "h13 FK-1 t",
+                    "h14 LU-1 t",
+                    "h15 CS-4a t",
+                    "h16 CS-0a t",
+                    "h17 worker-floor:1 t",
+                    "h18 FK-1 t",
+                    "h30 MW-4 t",
+                ],
+                "v{version}"
+            );
+        }
+    }
+
+    /// What a removed list held and another list still names is refused by
+    /// that list's entries.
+    #[test]
+    fn what_another_list_names_stays_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _db) = live(dir.path());
+        let entries = |c: &Connection, id: i64| {
+            c.execute(
+                "INSERT INTO subscription_data (sub_id, pending, entries, data)
+                 VALUES (?1, 0, 1, ?2)",
+                params![id, &[10u8; 20][..]],
+            )
+            .unwrap();
+        };
+        blocklist(store.connection(), 2, "kept", false);
+        entries(store.connection(), 2);
+        let copy = dir.path().join("listed.tmp");
+        let conn = fixture(&copy, Plan::KNOWN_THROUGH);
+        blocklist(&conn, 1, "removed", false);
+        entries(&conn, 1);
+        blocklist(&conn, 2, "kept", false);
+        entries(&conn, 2);
+        tombstone(&conn, 10, "L-1");
+        drop(conn);
+        purge_for_restore(store.connection(), &copy, T)
+            .unwrap()
+            .unwrap();
+        assert!(holds_in(&copy).is_empty());
+        assert_eq!(
+            rows(&copy, "SELECT sub_id, data FROM subscription_data"),
+            ["2 h10"]
+        );
+    }
+
+    /// A list added since keeps its id where the copy's lists leave it
+    /// free, and takes one no store has issued where they don't; its holds
+    /// name it by that.
+    #[test]
+    fn a_blocklists_holds_follow_its_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _db) = live(dir.path());
+        let c = store.connection();
+        for (id, name) in [(1, "a"), (2, "new"), (5, "free")] {
+            blocklist(c, id, name, false);
+        }
+        set_sequence(c, "subscriptions", 7).unwrap();
+        for (hash, rule) in [(11, "L-1"), (12, "L-2"), (15, "L-5"), (16, "L-6")] {
+            tombstone(c, hash, rule);
+            let adult = format!("{rule}+adult");
+            quarantine(c, [hash + 10; 20], &adult, b"n", T + 20 * DAY);
+        }
+        for (version, own) in [(12, 3), (26, 9), (Plan::KNOWN_THROUGH, 9)] {
+            let copy = dir.path().join(format!("ids-v{version}.tmp"));
+            let conn = fixture(&copy, version);
+            blocklist(&conn, 2, "a", false);
+            set_sequence(&conn, "subscriptions", own).unwrap();
+            tombstone(&conn, 40, "L-2");
+            drop(conn);
+            purge_for_restore(c, &copy, T).unwrap().unwrap();
+            let new = own.max(7) + 1;
+            assert_eq!(
+                rows(&copy, "SELECT name, id FROM subscriptions ORDER BY id"),
+                ["a 2".to_owned(), "free 5".into(), format!("new {new}")],
+                "v{version}"
+            );
+            let mut want = vec!["h40 L-2 t".to_owned()];
+            for (hash, id) in [(11, 2), (12, new), (15, 5), (16, 6)] {
+                want.push(format!("h{hash} L-{id} t"));
+                want.push(format!("h{} L-{id}+adult q", hash + 10));
+            }
+            want.sort();
+            assert_eq!(holds_in(&copy), want, "v{version}");
+            // The next list takes none of theirs.
+            let conn = Connection::open(&copy).unwrap();
+            let issued = sequence(&conn, "subscriptions").unwrap();
+            assert_eq!(issued, Some(new), "v{version}");
+        }
+    }
+
+    /// A list that's floor-marked now and was one of IP ranges in the copy
+    /// is the one it is now, its entries included. A gate's window follows
+    /// where both stores keep one.
+    #[test]
+    fn a_floor_marked_list_is_of_the_kind_it_is_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _db) = live(dir.path());
+        let c = store.connection();
+        blocklist(c, 1, "a", true);
+        c.execute_batch(
+            "INSERT INTO subscription_data (sub_id, pending, entries, data)
+                 VALUES (1, 0, 1, x'0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A');
+             UPDATE subscriptions SET format = 'text', gate = x'07';",
+        )
+        .unwrap();
+        for version in [12, 26, Plan::KNOWN_THROUGH] {
+            let copy = dir.path().join(format!("kind-v{version}.tmp"));
+            let conn = fixture(&copy, version);
+            blocklist(&conn, 1, "a", false);
+            conn.execute_batch(
+                "UPDATE subscriptions SET kind = 1, action = 0, format = 'p2p';
+                 INSERT INTO subscription_data (sub_id, pending, entries, data)
+                     VALUES (1, 0, 1, x'01');",
+            )
+            .unwrap();
+            drop(conn);
+            purge_for_restore(c, &copy, T).unwrap().unwrap();
+            let gate = if version >= 22 { "gate" } else { "x'07'" };
+            assert_eq!(
+                rows(
+                    &copy,
+                    &format!(
+                        "SELECT s.id, kind, action, floor, format, hex({gate}), d.data
+                         FROM subscriptions s JOIN subscription_data d ON d.sub_id = s.id"
+                    )
+                ),
+                ["1 0 4 1 text 07 h10"],
+                "v{version}"
+            );
+        }
+    }
+
+    /// A store that has judged what it stores.
+    fn judged(c: &Connection) {
+        c.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, 1)",
+            [crate::CORE_JUDGED_KEY],
+        )
+        .unwrap();
+    }
+
+    /// Adds list `id`, called `name`, with `listed`.
+    fn listing(c: &Connection, id: i64, name: &str, floor: bool, listed: &[u8]) {
+        blocklist(c, id, name, floor);
+        let data: Vec<u8> = listed.iter().flat_map(|h| [*h; 20]).collect();
+        c.execute(
+            "INSERT INTO subscription_data (sub_id, pending, entries, data)
+             VALUES (?1, 0, 1, ?2)",
+            params![id, data],
+        )
+        .unwrap();
+    }
+
+    /// An older copy keeps a torrent an exception lets past every list that
+    /// has it, and one the store has judged and keeps; not one another list
+    /// still holds, or that waits to be judged.
+    #[test]
+    fn an_excepted_torrent_stays_in_an_older_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _db) = live(dir.path());
+        let c = store.connection();
+        judged(c);
+        listing(c, 1, "a", false, &[1, 2, 3, 4, 5]);
+        listing(c, 2, "b", false, &[2]);
+        c.execute(
+            "INSERT INTO filter_exceptions (rule, kind, value) VALUES ('L-1', 0, ?1)",
+            [[[1u8; 20], [2; 20]].concat()],
+        )
+        .unwrap();
+        insert_torrent(c, 4, [4; 20], "judged");
+        insert_torrent(c, 5, [5; 20], "waiting");
+        c.execute(
+            "UPDATE torrents SET flags = ?1 WHERE id = 5",
+            [crate::flags::LIST_PENDING],
+        )
+        .unwrap();
+        let copy = dir.path().join("excepted.tmp");
+        let conn = fixture(&copy, 12);
+        for n in 1..=6u8 {
+            insert_torrent(&conn, n.into(), [n; 20], "x");
+        }
+        drop(conn);
+        purge_for_restore(c, &copy, T).unwrap().unwrap();
+        assert_eq!(
+            rows(&copy, "SELECT id FROM torrents ORDER BY id"),
+            ["1", "4", "6"]
+        );
+        assert_eq!(holds_in(&copy), ["h2 L-2 t", "h3 L-1 t", "h5 L-1 t"]);
+    }
+
+    /// An older copy keeps a listed torrent for the store's sake only once
+    /// the store has judged what it stores.
+    #[test]
+    fn an_older_copy_goes_by_a_store_that_has_judged() {
+        let dir = tempfile::tempdir().unwrap();
+        let none: &[&str] = &[];
+        for (n, version, settings, stays) in [
+            (1, Plan::KNOWN_THROUGH, &[crate::CORE_JUDGED_KEY][..], true),
+            (2, Plan::KNOWN_THROUGH, none, false),
+            (
+                3,
+                Plan::KNOWN_THROUGH,
+                &[crate::CORE_JUDGED_KEY, crate::CORE_PASS_KEY],
+                false,
+            ),
+            (
+                4,
+                Plan::KNOWN_THROUGH,
+                &[crate::CORE_JUDGED_KEY, crate::CORE_GATE_KEY],
+                false,
+            ),
+            // These versions put nothing aside.
+            (5, 12, &[crate::CORE_JUDGED_KEY], false),
+            (6, 17, &[crate::CORE_JUDGED_KEY], false),
+        ] {
+            let c = fixture(&dir.path().join(format!("live-{n}.db")), version);
+            for key in settings {
+                c.execute("INSERT INTO settings (key, value) VALUES (?1, 1)", [key])
+                    .unwrap();
+            }
+            listing(&c, 1, "a", false, &[4]);
+            insert_torrent(&c, 4, [4; 20], "x");
+            let copy = dir.path().join(format!("copy-{n}.tmp"));
+            let conn = fixture(&copy, 12);
+            insert_torrent(&conn, 4, [4; 20], "x");
+            drop(conn);
+            purge_for_restore(&c, &copy, T).unwrap().unwrap();
+            let want: &[&str] = if stays { &[] } else { &["h4 L-1 t"] };
+            assert_eq!(holds_in(&copy), want, "{n}");
+            let left = rows(&copy, "SELECT id FROM torrents");
+            assert_eq!(left.is_empty(), !stays, "{n}");
+        }
+    }
+
+    /// What a floor-marked list holds in an older copy goes: under no other
+    /// list, with an exception, kept by the store, or waiting to leave the
+    /// list.
+    #[test]
+    fn an_older_copy_keeps_nothing_a_floor_marked_list_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _db) = live(dir.path());
+        let c = store.connection();
+        judged(c);
+        listing(c, 1, "marked", true, &[]);
+        listing(c, 2, "b", false, &[2, 3, 6]);
+        // Switched off in both stores, a marked list holds nothing.
+        let off = |c: &Connection| {
+            listing(c, 3, "off", true, &[5]);
+            c.execute("UPDATE subscriptions SET enabled = 0 WHERE id = 3", [])
+                .unwrap();
+        };
+        off(c);
+        c.execute(
+            "INSERT INTO filter_exceptions (rule, kind, value)
+             VALUES ('L-1', 0, ?1), ('L-2', 0, ?1)",
+            [[[2u8; 20], [6; 20]].concat()],
+        )
+        .unwrap();
+        for n in 1..=5u8 {
+            insert_torrent(c, n.into(), [n; 20], "x");
+        }
+        let copy = dir.path().join("marked.tmp");
+        let conn = fixture(&copy, 12);
+        listing(&conn, 1, "marked", true, &[1, 2, 3]);
+        off(&conn);
+        crate::floor::note_list_version(&conn, 1, Some(&[4; 20]), &[]).unwrap();
+        for n in 1..=6u8 {
+            insert_torrent(&conn, n.into(), [n; 20], "x");
+        }
+        drop(conn);
+        purge_for_restore(c, &copy, T).unwrap().unwrap();
+        assert_eq!(
+            rows(&copy, "SELECT id FROM torrents ORDER BY id"),
+            ["5", "6"]
+        );
+        assert_eq!(
+            holds_in(&copy),
+            ["h1 L-1 t", "h2 L-1 t", "h3 L-1 t", "h4 L-1 t"]
+        );
+    }
+
+    /// An alert added since under an id the copy gives another one leaves
+    /// that one as it is.
+    #[test]
+    fn an_alert_with_anothers_id_is_left_alone() {
+        let alert = |c: &Connection, name: &str, added: i64| {
+            c.execute(
+                "INSERT INTO saved_searches (id, name, query, ast, alert, rss, channels, paused,
+                     watermark, created_at, updated_at)
+                 VALUES (1, ?1, ?1, json_quote(?1), 1, 1, 1, 0, 5, ?2, ?2)",
+                params![name, added],
+            )
+            .unwrap();
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _db) = live(dir.path());
+        alert(store.connection(), "second", 20);
+        for version in [12, Plan::KNOWN_THROUGH] {
+            let copy = dir.path().join(format!("reused-v{version}.tmp"));
+            let conn = fixture(&copy, version);
+            alert(&conn, "first", 10);
+            drop(conn);
+            purge_for_restore(store.connection(), &copy, T)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                rows(&copy, "SELECT name, query, created_at FROM saved_searches"),
+                ["first first 10"],
+                "v{version}"
+            );
+        }
+    }
+
+    /// An alert both stores hold has the settings it has now: paused, its
+    /// feed and channels, and what it looks for. One added since goes, and
+    /// one deleted since stays deleted.
+    #[test]
+    fn an_alert_keeps_the_settings_it_has_now() {
+        let alert = |c: &Connection, id: i64, name: &str, (rss, channels, paused)| {
+            c.execute(
+                "INSERT INTO saved_searches (id, name, query, ast, alert, rss, channels, paused,
+                     watermark, created_at, updated_at)
+                 VALUES (?1, ?2, ?2, json_quote(?2), 1, ?3, ?4, ?5, 5, 1, ?1)",
+                params![id, name, rss, channels, paused],
+            )
+            .unwrap();
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _db) = live(dir.path());
+        let c = store.connection();
+        alert(c, 1, "now", (0, 2, 1));
+        alert(c, 2, "resumed", (1, 3, 0));
+        alert(c, 4, "new", (1, 1, 0));
+        for version in [10, 12, 26, Plan::KNOWN_THROUGH] {
+            let copy = dir.path().join(format!("alerts-v{version}.tmp"));
+            let conn = fixture(&copy, version);
+            alert(&conn, 1, "then", (1, 7, 0));
+            alert(&conn, 2, "resumed", (1, 3, 1));
+            alert(&conn, 3, "deleted", (1, 1, 0));
+            insert_torrent(&conn, 8, [8; 20], "x");
+            drop(conn);
+            for _ in 0..2 {
+                purge_for_restore(c, &copy, T).unwrap().unwrap();
+                assert_eq!(
+                    rows(
+                        &copy,
+                        "SELECT id, name, query, ast, rss, channels, paused, watermark
+                         FROM saved_searches ORDER BY id"
+                    ),
+                    [
+                        "1 now now \"now\" 0 2 1 5",
+                        "2 resumed resumed \"resumed\" 1 3 0 8",
+                    ],
+                    "v{version}"
+                );
+            }
+        }
+    }
+
+    /// A copy from before v0.6.0 takes a query that version reads; for a
+    /// newer one the alert keeps the copy's, and is paused.
+    #[test]
+    fn an_alerts_query_is_one_the_copys_version_reads() {
+        const THEN: &str = r#"{"op":"all"}"#;
+        let alert = |c: &Connection, id: usize, ast: &str| {
+            c.execute(
+                "INSERT INTO saved_searches (id, name, query, ast, alert, rss, watermark,
+                     created_at, updated_at) VALUES (?1, 'n', ?2, ?2, 1, 1, 0, 1, 1)",
+                params![id as i64, ast],
+            )
+            .unwrap();
+        };
+        let known = [
+            r#"{"op":"and","of":[{"op":"word","field":"any","word":"sig"},{"op":"tag","key":"res","any":["imdb"]}]}"#,
+            r#"{"op":"not","of":{"op":"file","of":{"op":"ext","any":["key"]}}}"#,
+        ];
+        let newer = [
+            r#"{"op":"verified","any":["yes"]}"#,
+            r#"{"op":"not","of":{"op":"tag","key":"imdb","any":["1"]}}"#,
+            r#"{"op":"or","of":[{"op":"all"},{"op":"regex","pattern":"x"}]}"#,
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _db) = live(dir.path());
+        for (i, ast) in known.iter().chain(&newer).enumerate() {
+            alert(store.connection(), i, ast);
+        }
+        for version in [12, 26, Plan::KNOWN_THROUGH] {
+            let copy = dir.path().join(format!("queries-v{version}.tmp"));
+            let conn = fixture(&copy, version);
+            for i in 0..known.len() + newer.len() {
+                alert(&conn, i, THEN);
+            }
+            drop(conn);
+            purge_for_restore(store.connection(), &copy, T)
+                .unwrap()
+                .unwrap();
+            let kept = |a: &&str| format!("{a} {a} 0");
+            let mut want: Vec<String> = known.iter().map(kept).collect();
+            if version < 26 {
+                want.extend(newer.iter().map(|_| format!("{THEN} {THEN} 1")));
+            } else {
+                want.extend(newer.iter().map(kept));
+            }
+            let sql = "SELECT query, ast, paused FROM saved_searches ORDER BY id";
+            assert_eq!(rows(&copy, sql), want, "v{version}");
         }
     }
 

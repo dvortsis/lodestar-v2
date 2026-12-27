@@ -23,7 +23,7 @@ test('print media: the chrome is gone and the footer shows the URL and time', as
 	mock.on('getInsightsOverview', overviewFixture());
 	mock.on('getCrawler', crawlerFixture());
 	await go('/insights');
-	await expect(page.getByTestId('insights-kpis')).toBeVisible();
+	await expect(page.getByTestId('insights-tiles')).toBeVisible();
 	await expect(page.getByTestId('insights-print-footer')).toBeAttached();
 	await page.emulateMedia({ media: 'print' });
 	await expect(page.getByTestId('insights-print-footer')).toBeVisible();
@@ -32,15 +32,18 @@ test('print media: the chrome is gone and the footer shows the URL and time', as
 	await expect(page.getByTestId('insights-print-head')).toBeVisible();
 	await expect(page.locator('header').first()).toBeHidden();
 	await expect(page.getByTestId('insights-bar')).toBeHidden();
-	await expect(page.getByTestId('insights-strip')).toBeHidden();
 	await expect(page.locator('#insights-detail')).toBeHidden();
-	await expect(page.getByTestId('insights-kpis')).toBeVisible();
+	await expect(page.getByTestId('insights-tiles')).toBeVisible();
 	await expect(page.locator('#insights-exceptions')).toBeVisible();
 	await expect(page.locator('#insights-funnel')).toBeVisible();
 	await expect(page.locator('#insights-movement')).toBeVisible();
-	for (const id of ['status', 'exceptions', 'movement']) {
+	for (const id of ['exceptions', 'movement']) {
 		await expect(page.locator(`#insights-${id} .ins-sub`)).toBeVisible();
 	}
+	await expect(page.locator('#insights-status .ins-summary')).toBeVisible();
+	// Beside Pause on screen, and Pause isn't printed.
+	await expect(page.getByTestId('insights-print-health')).toHaveText('Health: Running');
+	await expect(page.getByTestId('insights-kpi-crawled')).toBeVisible();
 	await expect(page.getByTestId('insights-funnel-harvested')).toBeVisible();
 	await expect(page.getByTestId('insights-funnel-harvested')).toContainText('Harvested');
 	await expect(page.getByTestId('insights-funnel-harvested').locator('a')).toHaveCSS(

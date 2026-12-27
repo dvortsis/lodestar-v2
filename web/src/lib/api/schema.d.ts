@@ -726,6 +726,36 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/crawler/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The question before the first crawl: whether it waits for an answer,
+         *     and what the page that asks it shows. A new instance contacts no DHT
+         *     node, peer or tracker until it's answered.
+         */
+        get: operations["getCrawlStart"];
+        put?: never;
+        /**
+         * Answers the question and starts the first crawl. One call is enough for
+         *     a setup without a browser: `{"vpn": false}` after `POST /setup`. With
+         *     `interface` the crawl is limited to it, which takes a restart:
+         *     `restart_required` is then true, and nothing crawls before. Answered
+         *     already, or never asked: it changes nothing, and `409
+         *     already_answered` says so for an `interface` the crawl isn't limited to.
+         *     Stopping the crawl later is `POST /crawler/pause`.
+         */
+        post: operations["answerCrawlStart"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/digest/preview": {
         parameters: {
             query?: never;
@@ -2374,11 +2404,16 @@ export interface paths {
          *     acceptance of that version is already stored, and the admin
          *     `"password"` every time: otherwise `409 consent_required` or `428
          *     confirm_required`, and nothing is saved. A new consent text or address
-         *     list changes the version, and the source asks again. Enabling an
-         *     `external` or `account` source is refused with `400 invalid_setting` on
-         *     `enabled`, before its consent, acknowledgement or credentials are looked
-         *     at, whatever the request sends: this version can't turn it on yet. A
-         *     `"password"` sent with the enable is checked first (`401` when it's
+         *     list changes the version, and the source asks again. An `account`
+         *     source is turned on only with its credentials stored (`409
+         *     credentials_required`), an address in its `endpoints` (`400
+         *     invalid_setting` on `enabled` without one) and the admin `"password"`
+         *     every time, and the `"endpoints"` you showed (`400 invalid_setting` on
+         *     `endpoints` without them): if they've changed since, nothing is saved
+         *     (`409 addresses_changed`). Enabling an `external`
+         *     source is refused with `400 invalid_setting` on `enabled`, before its
+         *     consent or acknowledgement is looked at, whatever the request sends:
+         *     this version can't turn it on yet. A `"password"` sent with the enable is checked first (`401` when it's
          *     wrong). `needs` and `credential_spec` say what the source needs, and
          *     credentials can be stored and removed meanwhile (`PATCH
          *     /sources/{id}/credentials`). Disabling works for every class.
@@ -2434,9 +2469,10 @@ export interface paths {
          * @description `"enabled": true` then turns the source on, as `PATCH /sources/{id}`
          *     with `"enabled": true` and the password would, so one password check
          *     covers both: it always needs the password, checked before anything is
-         *     written. A refusal to turn it on (the consent gate's `400
-         *     invalid_setting` in this version) leaves the values stored and says
-         *     so with `"reason": "credentials_saved"` when a value was stored; any
+         *     written. An `account` source needs the `"endpoints"` you showed with
+         *     it: without them (`400 invalid_setting`), or if they've changed since
+         *     (`409 addresses_changed`), nothing is stored. A refusal to turn it
+         *     on leaves the values stored and says so with `"reason": "credentials_saved"` when a value was stored; any
          *     other refusal changed nothing. It sends no consent: a `restricted` or
          *     `overlay` source's acknowledgement is given with `PATCH
          *     /sources/{id}` (its `consent`, `consent_version` and the password),
@@ -5143,6 +5179,59 @@ export interface components {
             type: string;
         };
         /**
+         * @description `POST /crawler/start`: the answer. It starts the first crawl.
+         * @example {
+         *       "vpn": false
+         *     }
+         */
+        CrawlAnswer: {
+            /**
+             * @description With `vpn`: the interface to limit the crawl to, saved as
+             *     `crawler.interface`. Without it the crawl uses the usual route, as
+             *     in a container that goes through a VPN container.
+             */
+            interface?: string | null;
+            vpn: boolean;
+        };
+        /**
+         * @description `GET /crawler/start`: the question before the first crawl, "Do you use
+         *     a VPN?", and what helps to answer it.
+         * @example {
+         *       "container": false,
+         *       "interfaces": [],
+         *       "restart_required": false,
+         *       "waiting": false
+         *     }
+         */
+        CrawlStart: {
+            /** @description Lodestar runs in a container. */
+            container: boolean;
+            /**
+             * @description The network interfaces that are up and have an address, likely
+             *     VPNs first. Empty unless `waiting`.
+             */
+            interfaces: {
+                address: string | null;
+                name: string;
+                /**
+                 * @description It looks like a VPN's: a tunnel, not a network card. A guess, to
+                 *     sort by.
+                 */
+                vpn: boolean;
+            }[];
+            /**
+             * @description Answered, and the crawl starts when Lodestar restarts: the answer
+             *     chose an interface, which only a start applies.
+             */
+            restart_required: boolean;
+            /**
+             * @description The question is open: nothing crawls until `POST /crawler/start`
+             *     answers it. False once answered, and on an instance that was never
+             *     asked.
+             */
+            waiting: boolean;
+        };
+        /**
          * @description `event: crawler`: the same counters as the status page and
          *     `/metrics`, sent every 5 s while anyone subscribes.
          * @example {
@@ -5221,6 +5310,11 @@ export interface components {
              *     pill's "VPN down". Never the interface's name.
              */
             vpn_down?: null | ("missing" | "down" | "no_address" | "bind_failed" | "unsupported" | "weak_host_send" | "forwarding" | "host_model_unreadable");
+            /**
+             * @description What the first crawl waits for (`GET /crawler/start`), so nothing
+             *     crawls (`paused` is then true too); absent otherwise.
+             */
+            waiting?: null | ("answer" | "restart");
         };
         /**
          * @description X-vpn-bind: the network interface the crawl is limited to
@@ -5302,7 +5396,12 @@ export interface components {
              */
             since: number;
             /** @enum {string} */
-            state: "running" | "paused" | "vpn_down";
+            state: "running" | "paused" | "vpn_down" | "waiting";
+            /**
+             * @description With `waiting`: whether it's for the answer or for the restart that
+             *     applies it; absent otherwise.
+             */
+            waiting?: null | ("answer" | "restart");
         };
         /** @description `POST /keys`. `Debug` redacts the password. */
         CreateKeyRequest: {
@@ -5404,6 +5503,12 @@ export interface components {
              *     off with `PATCH /sources/{id}`).
              */
             enabled?: boolean;
+            /**
+             * @description The source's `endpoints` as you showed them, needed with `enabled`
+             *     for an `account` source. If they've changed since, nothing is
+             *     stored (`409 addresses_changed`).
+             */
+            endpoints?: string[];
             /**
              * @description The admin password, when the change stores a value or turns the
              *     source on.
@@ -7614,8 +7719,8 @@ export interface components {
          * @description `GET /legal/notice`: the Legal Notice this build shows.
          * @example {
          *       "summary": "- **An example point.** What the notice says, in short.",
-         *       "text": "# Lodestar Legal Notice and Network Risks\n\n**Version 6 · 2026-11-27**\n\nLodestar shows this notice before first use.\n\n## 1. Who publishes Lodestar\n- The **AGPL** lets you run, study, change and share it.\n- Open an issue at https://github.com/dvortsis/lodestar-v2.",
-         *       "version": 6
+         *       "text": "# Lodestar Legal Notice and Network Risks\n\n**Version 7 · 2026-12-26**\n\nLodestar shows this notice before first use.\n\n## 1. Who publishes Lodestar\n- The **AGPL** lets you run, study, change and share it.\n- Open an issue at https://github.com/dvortsis/lodestar-v2.",
+         *       "version": 7
          *     }
          */
         LegalNotice: {
@@ -10930,7 +11035,9 @@ export interface components {
              *     template, path and query included, such as
              *     `https://cache.example/~me/{hash}.torrent`. These are the
              *     addresses it runs with now: settings saved since apply at the next
-             *     start (`restart_required`).
+             *     start (`restart_required`). An indexer manager's (Prowlarr or
+             *     Jackett) is the one saved now, which the next start uses; empty, it
+             *     can't be turned on.
              */
             endpoints: string[];
             /**
@@ -11251,12 +11358,10 @@ export interface components {
             /**
              * @description The consent class you acknowledge.
              *
-             *     This build refuses to enable any source whose class isn't `none`
-             *     (`400 invalid_setting` on `enabled`), with or without this field: it
-             *     can't show its consent text yet, so nothing is acknowledged or
-             *     stored. Once a later version shows the class's consent text, this
-             *     is needed to enable a source whose `needs` is `endpoints_ack` or
-             *     `consent`, and must be its class.
+             *     Needed to enable a source whose `needs` is `endpoints_ack` or
+             *     `consent`, and must be its class. An `external` source is refused
+             *     with or without it (`400 invalid_setting` on `enabled`): this build
+             *     can't show its consent text yet.
              */
             consent?: "none" | "external" | "account" | "restricted" | "overlay";
             /** @description The `consent_version` you were shown, with `consent`. */
@@ -11288,6 +11393,12 @@ export interface components {
                 route: "direct" | "socks5" | "interface" | "bind_address";
             };
             enabled?: boolean;
+            /**
+             * @description The source's `endpoints` as you showed them, needed to enable an
+             *     `account` source. If they've changed since, nothing is saved (`409
+             *     addresses_changed`).
+             */
+            endpoints?: string[];
             /**
              * @description A source's share of the fetch pool (§18.4: weights 1 / 3 / 6 / 10).
              * @enum {string}
@@ -15155,6 +15266,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CrawlerStatus"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getCrawlStart: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CrawlStart"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    answerCrawlStart: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CrawlAnswer"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CrawlStart"];
                 };
             };
             default: components["responses"]["Error"];

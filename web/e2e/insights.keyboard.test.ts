@@ -1,9 +1,9 @@
-// Insights overview with no pointer: the bar, range arrows, Compare, a strip link, a table and a
+// Insights overview with no pointer: the bar, range arrows, Compare, a tile, a table and a
 // drill-through, all from the keyboard.
 import { crawlerFixture, overviewFixture } from '../src/lib/features/insights/overview/fixtures';
 import { expect, test } from './support/test';
 
-test('keyboard-only: bar, range, compare, strip, table and drill-through', async ({
+test('keyboard-only: bar, range, compare, tile, table and drill-through', async ({
 	page,
 	mock,
 	go,
@@ -12,7 +12,7 @@ test('keyboard-only: bar, range, compare, strip, table and drill-through', async
 	mock.on('getInsightsOverview', overviewFixture());
 	mock.on('getCrawler', crawlerFixture());
 	await go('/insights');
-	await expect(page.getByTestId('insights-kpis')).toBeVisible();
+	await expect(page.getByTestId('insights-tiles')).toBeVisible();
 
 	// Range: one tab stop on the checked radio; arrows move and select.
 	await kbd.tabTo(page.getByRole('radio', { name: '7 d' }));
@@ -25,11 +25,11 @@ test('keyboard-only: bar, range, compare, strip, table and drill-through', async
 	await kbd.press('Space');
 	await expect(page).toHaveURL(/compare=1/);
 
-	// A strip link moves focus to its level's heading. The numbers are asked for again after each
-	// change, and until they are in, there is no strip: Tab would run past its place.
-	const strip = page.getByTestId('insights-stage-fetch');
-	await expect(strip).toBeVisible();
-	await kbd.tabTo(strip);
+	// A tile moves focus to its level's heading. The numbers are asked for again after each
+	// change, and until they are in, there are no tiles: Tab would run past its place.
+	const tile = page.getByTestId('insights-stage-fetch');
+	await expect(tile).toBeVisible();
+	await kbd.tabTo(tile);
 	await kbd.press('Enter');
 	await expect(page.locator('#insights-funnel-heading')).toBeFocused();
 
@@ -59,7 +59,7 @@ test('keyboard-only: an arrow on intensity keeps focus in the group', async ({
 	mock.on('getCrawler', crawlerFixture());
 	mock.on('patchCrawler', crawlerFixture({ intensity: 'aggressive' }));
 	await go('/insights');
-	await expect(page.getByTestId('insights-kpis')).toBeVisible();
+	await expect(page.getByTestId('insights-tiles')).toBeVisible();
 	await kbd.tabTo(page.getByRole('radio', { name: 'Balanced' }));
 	mock.on('getCrawler', crawlerFixture({ intensity: 'aggressive' }));
 	await kbd.press('ArrowRight');

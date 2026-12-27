@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { ApiError } from '$lib/api/client';
+import { setLocale } from '$lib/paraglide/runtime.js';
+import { enableRefusal } from './consent';
 import { dht, nyaa, nyaaAcked, prowlarr, source } from './fixtures';
 import { failureText } from './health-note';
 import {
@@ -180,5 +182,25 @@ describe('Account and the password (X-consent-gate-lift r2)', () => {
 			'password'
 		);
 		expect(setupNeed({ ...stored, consent: 'overlay', password_required: true })).toBe('password');
+	});
+});
+
+describe('a refusal after details were saved', () => {
+	afterEach(() => setLocale('en', { reload: false }));
+	it.each([
+		['en', 'Nothing was changed'],
+		['zh', '未做任何更改']
+	] as const)('never says that nothing was changed (%s)', (locale, claim) => {
+		setLocale(locale, { reload: false });
+		for (const e of [
+			new TypeError('Failed to fetch'),
+			new ApiError(409, 'purge_running', 'x'),
+			new ApiError(400, 'invalid_setting', 'Refused.'),
+			new ApiError(400, 'invalid_setting', '')
+		]) {
+			expect(enableRefusal(e).text).toContain(claim);
+			expect(enableRefusal(e, false).text).not.toContain(claim);
+			expect(enableRefusal(e, false).text).not.toBe('');
+		}
 	});
 });
