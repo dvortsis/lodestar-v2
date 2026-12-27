@@ -58,6 +58,12 @@ describe('StatusPill', () => {
 		expect(screen.getByTestId('status-pill-announce').textContent).toContain('do you use a VPN?');
 	});
 
+	it('leads to how to restart while the first crawl waits for that', () => {
+		pill({ kind: 'waiting', waits: 'restart', ...none });
+		expect(screen.getByTestId('status-pill').getAttribute('href')).toBe('/welcome?next=/');
+		expect(screen.getByTestId('status-pill-announce').textContent).toContain('Lodestar restarts');
+	});
+
 	it('counts searchable torrents, the figure Search and Insights show', () => {
 		pill({ kind: 'idle', ...none, searchable: 1 });
 		expect(screen.getByTestId('status-pill-count').textContent).toBe('· 1 searchable');

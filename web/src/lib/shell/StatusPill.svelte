@@ -68,7 +68,10 @@
 	const help: Partial<Record<PillKind, () => string>> = {
 		restart: () => m.shell_status_restart_help(),
 		vpn_down: () => m.shell_status_vpn_down_help(),
-		waiting: () => m.shell_status_waiting_help(),
+		waiting: () =>
+			state.waits === 'restart'
+				? m.shell_status_waiting_restart_help()
+				: m.shell_status_waiting_help(),
 		starting: () => m.shell_status_starting_help(),
 		warming: () => m.shell_status_warming_help(),
 		stalled: () =>

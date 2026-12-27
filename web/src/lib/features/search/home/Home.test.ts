@@ -67,6 +67,7 @@ describe('Search home', () => {
 		const line = screen.getByTestId('home-health');
 		await waitFor(() => expect(line.textContent).toContain("Crawling hasn't started"));
 		expect(line.querySelector('a')!.getAttribute('href')).toBe('/welcome?next=/search');
+		expect(line.textContent).toContain('do you use a VPN?');
 	});
 
 	it('keeps a line for the health sentence in every state, and fills it by status', async () => {

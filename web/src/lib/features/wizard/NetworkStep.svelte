@@ -1,7 +1,7 @@
 <script lang="ts">
 	// The Network check step: is the DHT port reachable from outside (§10.10.10, §18.7)? Live from
 	// `GET /network/check`, read until the server has an answer; Retest restarts the measurement.
-	import { getContext, onDestroy, onMount, type Snippet } from 'svelte';
+	import { getContext, onDestroy, untrack, type Snippet } from 'svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import { formatCount } from '$lib/format';
 	import Button from '$lib/ui/controls/Button.svelte';
@@ -12,8 +12,11 @@
 	const net = createNetworkCheck();
 	// Nothing to check while the crawl waits (WizardPage's hold): no DHT node has been contacted.
 	const held = getContext<(() => boolean) | undefined>('wizard-held') ?? (() => false);
-	onMount(() => {
-		if (!held()) net.start();
+	let going = false;
+	$effect(() => {
+		if (held() || going) return;
+		going = true;
+		untrack(() => net.start());
 	});
 	// The help for an unreachable port goes below the Back/Continue row (WizardPage's slot): it is
 	// advice, not a prerequisite of Continue, so its arrival moves nothing above it.

@@ -67,6 +67,36 @@ describe('VpnQuestion', () => {
 		expect(t.later).not.toHaveBeenCalled();
 	});
 
+	it('gives the reason when the server refuses the choice', async () => {
+		show(START, {
+			'POST /crawler/start': {
+				status: 400,
+				body: { error: { code: 'invalid_setting', message: "wg0 can't be used here." } }
+			}
+		});
+		await fireEvent.click(button('No, start now'));
+		expect((await screen.findByRole('alert')).textContent).toContain("wg0 can't be used here.");
+	});
+
+	it('never passes for a success when it was answered elsewhere meanwhile', async () => {
+		const t = show(START, {
+			'POST /crawler/start': {
+				status: 409,
+				body: { error: { code: 'already_answered', message: 'no' } }
+			}
+		});
+		await fireEvent.click(button('Yes'));
+		await fireEvent.click(screen.getByLabelText('wg0 (10.8.0.2)'));
+		await fireEvent.click(button('Start crawling'));
+		await screen.findByText(/your choice wasn't saved/);
+		expect(t.started).not.toHaveBeenCalled();
+		expect(screen.getByRole('link', { name: /Settings/ }).getAttribute('href')).toBe(
+			'/settings/crawler'
+		);
+		await fireEvent.click(button('Continue'));
+		expect(t.started).toHaveBeenCalledOnce();
+	});
+
 	it('offers the VPN connections first, and picks none for the person', async () => {
 		show(START, {});
 		await fireEvent.click(button('Yes'));
@@ -133,6 +163,7 @@ describe('VpnQuestion', () => {
 		await fireEvent.click(screen.getByLabelText('wg0 (10.8.0.2)'));
 		await fireEvent.click(button('Look for connections again'));
 		await screen.findByText('No VPN connection found. Connect your VPN, then look again.');
+		expect(screen.getByText('Looked again. The list is up to date.')).toBeTruthy();
 		expect((button('Start crawling') as HTMLButtonElement).disabled).toBe(true);
 	});
 

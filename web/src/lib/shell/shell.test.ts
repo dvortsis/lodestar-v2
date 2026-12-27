@@ -101,12 +101,12 @@ describe('pillState', () => {
 				crawler: crawler({ paused: true, waiting, stored: 0, dht_nodes: 0 }),
 				rebuild: null,
 				...over
-			}).kind;
+			});
 		for (const kind of ['starting', 'warming', 'settled'] as const)
 			for (const restartNeeded of [false, true]) {
 				const over = { progress: { kind }, restartNeeded };
-				expect(at('answer', over)).toBe('waiting');
-				expect(at('restart', over)).toBe('restart');
+				expect(at('answer', over)).toMatchObject({ kind: 'waiting', waits: 'answer' });
+				expect(at('restart', over)).toMatchObject({ kind: 'waiting', waits: 'restart' });
 			}
 	});
 

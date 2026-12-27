@@ -5,7 +5,8 @@
 	// An interface chosen here applies at the next start, so Lodestar restarts once; where it can't
 	// restart itself, the page says how, and nothing crawls meanwhile.
 	import { onMount, tick, type Component } from 'svelte';
-	import { api } from '$lib/api/client';
+	import { resolve } from '$app/paths';
+	import { api, ApiError } from '$lib/api/client';
 	import type { components } from '$lib/api/schema';
 	import { m } from '$lib/paraglide/messages.js';
 	import Button from '$lib/ui/controls/Button.svelte';
@@ -31,6 +32,11 @@
 	let picked = $state<string>();
 	let busy = $state<'answer' | 'again' | 'restart'>();
 	let failed = $state(false);
+	/** The server's own reason for refusing it, such as a name it can't use. */
+	let why = $state('');
+	let looked = $state(false);
+	// Answered elsewhere meanwhile: the connection picked here isn't in use.
+	let late = $state(false);
 	const tunnels = $derived(start.interfaces.filter((i) => i.vpn));
 	const others = $derived(start.interfaces.filter((i) => !i.vpn));
 
@@ -44,11 +50,13 @@
 	async function run(what: 'answer' | 'again' | 'restart', go: () => Promise<void>) {
 		if (busy) return;
 		busy = what;
-		failed = false;
+		failed = looked = false;
 		try {
 			await go();
-		} catch {
-			failed = true;
+		} catch (e) {
+			late = e instanceof ApiError && e.code === 'already_answered';
+			failed = !late;
+			why = e instanceof ApiError && e.status >= 400 && e.status < 500 ? e.message : '';
 		} finally {
 			busy = undefined;
 		}
@@ -69,6 +77,7 @@
 			if (!next.waiting && !next.restart_required) return started();
 			start = next;
 			if (picked && !next.interfaces.some((i) => i.name === picked)) picked = undefined;
+			looked = true;
 		});
 	async function restart() {
 		reason = '';
@@ -172,20 +181,21 @@
 						label={m.wizard_vpn_any()}
 						aria-describedby="vpn-any-help"
 					/>
-					<p id="vpn-any-help" class="ps-8 text-small text-muted-text">
+					<p id="vpn-any-help" class="help text-small text-muted-text">
 						{m.wizard_vpn_any_help()}
 					</p>
 					{#if others.length}
 						<details>
 							<summary class="cursor-pointer text-small">{m.wizard_vpn_others()}</summary>
-							<div class="flex flex-col gap-3 pt-3">
+							<div class="flex flex-col gap-3 mt-2">
 								{#each others as c (c.name)}{@render option(c)}{/each}
 							</div>
 						</details>
 					{/if}
 				</div>
-				<div>
+				<div class="flex flex-wrap items-center gap-3">
 					<Button dense loading={busy === 'again'} onclick={again}>{m.wizard_vpn_again()}</Button>
+					<span role="status" class="text-small">{looked ? m.wizard_vpn_looked() : ''}</span>
 				</div>
 			{/if}
 			<!-- eslint-disable svelte/no-navigation-without-resolve -- an external https link to the user guide -->
@@ -197,10 +207,22 @@
 			<!-- eslint-enable svelte/no-navigation-without-resolve -->
 		</section>
 	{/if}
-	{#if failed}<Banner kind="error">{m.wizard_vpn_failed()}</Banner>{/if}
+	{#if late}
+		<Banner kind="warning">
+			{m.wizard_vpn_late()}
+			<a class="link ls-focus" href={resolve('/settings/[section]', { section: 'crawler' })}
+				>{m.wizard_vpn_late_settings()}</a
+			>
+		</Banner>
+	{/if}
+	{#if failed}<Banner kind="error"
+			>{why ? m.wizard_vpn_failed_why({ reason: why }) : m.wizard_vpn_failed()}</Banner
+		>{/if}
 
 	<div class="flex flex-wrap items-center gap-3">
-		{#if start.restart_required}
+		{#if late}
+			<Button onclick={started} data-testid="vpn-on">{m.wizard_continue()}</Button>
+		{:else if start.restart_required}
 			{#if !byHand}
 				<Button
 					variant="primary"
@@ -224,10 +246,19 @@
 				>{m.wizard_vpn_no()}</Button
 			>
 		{/if}
-		<Button variant="quiet" onclick={notNow} disabled={!!busy} data-testid="vpn-later"
-			>{start.restart_required ? m.wizard_vpn_go_on() : m.wizard_vpn_later()}</Button
-		>
+		{#if !late}
+			<Button variant="quiet" onclick={notNow} disabled={!!busy} data-testid="vpn-later"
+				>{start.restart_required ? m.wizard_vpn_go_on() : m.wizard_vpn_later()}</Button
+			>
+		{/if}
 	</div>
 </div>
 
 {#if Restarting && restarting}<Restarting {...restarting} />{/if}
+
+<style>
+	/* Under its option's words: past the radio button and the gap after it. */
+	.help {
+		padding-inline-start: calc(var(--spacing) * 8);
+	}
+</style>

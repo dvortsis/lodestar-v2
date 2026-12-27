@@ -381,5 +381,6 @@
 	"insights_overview_waiting_answer": "Answer",
 	"insights_overview_waiting_restart": "Crawling hasn't started. It starts when Lodestar restarts.",
 	"insights_overview_health_waiting": "Not started",
-	"insights_health_waiting": "Nothing is counted until crawling starts."
+	"insights_health_waiting": "Nothing is counted until crawling starts.",
+	"insights_overview_waiting_how": "How to restart"
 }

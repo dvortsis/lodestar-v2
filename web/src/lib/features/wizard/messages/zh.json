@@ -198,5 +198,9 @@
 	"wizard_hold_how": "如何重启",
 	"wizard_net_waits": "开始爬取后才会进行此检查。",
 	"wizard_hold_waiting": "爬取尚未开始。Lodestar 在等你回答：你使用 VPN 吗？",
-	"wizard_hold_answer": "回答"
+	"wizard_hold_answer": "回答",
+	"wizard_vpn_late": "这个问题已在别处回答，因此你的选择未保存。请在设置中选择 VPN 的连接，然后重启 Lodestar。",
+	"wizard_vpn_late_settings": "打开“设置 → 爬虫”",
+	"wizard_vpn_looked": "已重新查找，列表是最新的。",
+	"wizard_vpn_failed_why": "你的回答未能保存，因此尚未开始爬取。Lodestar 的说明：{reason}"
 }

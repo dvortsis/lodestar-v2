@@ -272,11 +272,11 @@ export type InsightsState = ReturnType<typeof createInsights>;
  * `GET /crawler`'s is the person's own: so compare the hold first, and the pause only outside it.
  */
 export function crawlerChanged(
-	status: Pick<CrawlerStatus, 'paused' | 'state'>,
+	status: Pick<CrawlerStatus, 'paused' | 'state' | 'waiting'>,
 	frame: Pick<CrawlerEvent, 'paused' | 'vpn_down' | 'waiting'>
 ): boolean {
-	const held = frame.waiting ? 'waiting' : frame.vpn_down ? 'vpn_down' : undefined;
-	const was = status.state === 'waiting' || status.state === 'vpn_down' ? status.state : undefined;
+	const held = frame.waiting ?? (frame.vpn_down ? 'vpn_down' : undefined);
+	const was = status.waiting ?? (status.state === 'vpn_down' ? 'vpn_down' : undefined);
 	if (was !== held) return true;
 	return !held && status.paused !== frame.paused;
 }

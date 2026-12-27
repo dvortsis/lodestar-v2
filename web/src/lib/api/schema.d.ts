@@ -745,8 +745,9 @@ export interface paths {
          *     a setup without a browser: `{"vpn": false}` after `POST /setup`. With
          *     `interface` the crawl is limited to it, which takes a restart:
          *     `restart_required` is then true, and nothing crawls before. Answered
-         *     already, or never asked: it changes nothing. Stopping the crawl later
-         *     is `POST /crawler/pause`.
+         *     already, or never asked: it changes nothing, and `409
+         *     already_answered` says so for an `interface` the crawl isn't limited to.
+         *     Stopping the crawl later is `POST /crawler/pause`.
          */
         post: operations["answerCrawlStart"];
         delete?: never;
@@ -5289,6 +5290,11 @@ export interface components {
             since: number;
             /** @enum {string} */
             state: "running" | "paused" | "vpn_down" | "waiting";
+            /**
+             * @description With `waiting`: whether it's for the answer or for the restart that
+             *     applies it; absent otherwise.
+             */
+            waiting?: null | ("answer" | "restart");
         };
         /** @description `POST /keys`. `Debug` redacts the password. */
         CreateKeyRequest: {

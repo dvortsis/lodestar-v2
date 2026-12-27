@@ -27,8 +27,6 @@
 		tz: string;
 		updatedAt: number | undefined;
 		crawler: CrawlerStatus | undefined;
-		/** The first crawl waits for a restart, not for the answer (`crawler.state` `waiting`). */
-		restarts?: boolean;
 		busy: CrawlerAction | undefined;
 		crawlerError: { action: CrawlerAction; message: string } | undefined;
 		/** A server `400` for the custom range, shown on its field. */
@@ -51,7 +49,6 @@
 		tz,
 		updatedAt,
 		crawler,
-		restarts = false,
 		busy,
 		crawlerError,
 		fieldError,
@@ -281,7 +278,7 @@
 		{#if wide}
 			{@render compare()}
 		{:else if crawler}
-			{@render pause(crawler.paused)}
+			{#if crawler.state !== 'waiting'}{@render pause(crawler.paused)}{/if}
 			{@render failed()}
 		{/if}
 	</div>
@@ -297,7 +294,7 @@
 
 	<div class="ins-row ins-crawler">
 		{#if crawler}
-			{#if wide}{@render pause(crawler.paused)}{/if}
+			{#if wide && crawler.state !== 'waiting'}{@render pause(crawler.paused)}{/if}
 			{#if crawler.intensity_env}
 				<span data-testid="insights-intensity-locked">
 					{m.insights_overview_intensity_locked({
@@ -324,12 +321,14 @@
 			>
 			{#if crawler.state === 'waiting'}
 				<span class="ins-note ins-sentence" data-testid="insights-waiting">
-					<IconPause class="ins-icon-s" aria-hidden="true" />{restarts
+					<IconPause class="ins-icon-s" aria-hidden="true" />{crawler.waiting === 'restart'
 						? m.insights_overview_waiting_restart()
 						: m.insights_overview_waiting()}
-					{#if !restarts}<a class="link ls-focus" href="{resolve('/welcome')}?next=/insights"
-							>{m.insights_overview_waiting_answer()}</a
-						>{/if}
+					<a class="link ls-focus" href="{resolve('/welcome')}?next=/insights"
+						>{crawler.waiting === 'restart'
+							? m.insights_overview_waiting_how()
+							: m.insights_overview_waiting_answer()}</a
+					>
 				</span>
 			{:else if vpnDown}
 				<span class="ins-note ins-sentence" data-testid="insights-vpn-down">

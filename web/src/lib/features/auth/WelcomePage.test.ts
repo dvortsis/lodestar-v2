@@ -172,6 +172,18 @@ describe('the question before the first crawl', () => {
 		}
 	});
 
+	it('is not sent round to itself', async () => {
+		for (const next of ['/welcome', '/./welcome']) {
+			nav.toNext.mockClear();
+			history.replaceState(null, '', `/welcome?next=${encodeURIComponent(next)}`);
+			serve();
+			const { unmount } = render(WelcomePage);
+			await screen.findByRole('heading', { level: 1, name: 'Finish setting up' });
+			expect(nav.toNext).not.toHaveBeenCalled();
+			unmount();
+		}
+	});
+
 	it('never leaves for another site', async () => {
 		history.replaceState(null, '', '/welcome?next=%2F%2Fevil.example');
 		serve();

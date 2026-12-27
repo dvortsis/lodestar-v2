@@ -218,14 +218,17 @@ There is no wait after that: sampling begins once the DHT has found its first no
 **Setting up without a browser** takes one more call (newer than v0.6.1). After `POST /api/v1/setup`, send its session cookie, and its `page_value` in the `X-Lodestar-Page` header, with:
 
 ```sh
-curl -X POST http://127.0.0.1:8090/api/v1/crawler/start -H 'Content-Type: application/json' \
-  -H "Cookie: $COOKIE" -H "X-Lodestar-Page: $PAGE_VALUE" -d '{"vpn": false}'
+printf 'header = "Cookie: %s"\nheader = "X-Lodestar-Page: %s"\n' "$COOKIE" "$PAGE_VALUE" |
+  curl -K - -H 'Content-Type: application/json' -d '{"vpn": false}' http://127.0.0.1:8090/api/v1/crawler/start
 ```
+
+The session goes in on standard input, so other users of the computer can't read it in the list of running programs.
 
 - `{"vpn": false}` starts crawling over the usual route.
 - `{"vpn": true}` does too: use it when the whole container or computer goes through a VPN.
 - `{"vpn": true, "interface": "wg0"}` limits the crawl to that interface. The answer has `"restart_required": true`: restart Lodestar, and crawling starts then.
 - `GET /api/v1/crawler/start` says whether Lodestar still waits, and lists the interfaces it found.
+- Once it's answered, the call changes nothing. For an interface that the crawl isn't limited to, it answers `409` (`already_answered`): change **VPN interface** in **Settings → Crawler** instead.
 - A version up to v0.6.1 answers `404`, and crawls without the call.
 
 ## 4. Networking

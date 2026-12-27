@@ -1,6 +1,7 @@
 <script lang="ts">
 	// Step 9: what happens next (UI review U6, U7), where to go, and a link to Settings for
 	// everything that was skipped. The live counts the panel points to sit below it (WizardPage).
+	import { getContext } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { m } from '$lib/paraglide/messages.js';
 	import { IMPORT_GUIDE } from './guide';
@@ -20,6 +21,8 @@
 		done: () => m.wizard_step_done()
 	};
 	const skipped = $derived(STEPS.filter((s) => progress.skipped.includes(s.id)));
+	// "Now" is about the running crawl: not while something holds it (WizardPage says what).
+	const held = getContext<(() => boolean) | undefined>('wizard-held') ?? (() => false);
 	const next: [() => string, () => string][] = [
 		[m.wizard_next_now, m.wizard_next_now_text],
 		[m.wizard_next_hour, m.wizard_next_hour_text],
@@ -31,7 +34,7 @@
 <section class="flex flex-col gap-2" aria-labelledby="wizard-next-title" data-testid="wizard-next">
 	<h3 id="wizard-next-title" class="text-body-lg font-semibold">{m.wizard_next_title()}</h3>
 	<ul class="flex list-disc flex-col gap-1 ps-4 text-body">
-		{#each next as [when, what], i (i)}
+		{#each held() ? next.slice(1) : next as [when, what], i (i)}
 			<li><strong class="font-semibold">{when()}</strong> {what()}</li>
 		{/each}
 	</ul>

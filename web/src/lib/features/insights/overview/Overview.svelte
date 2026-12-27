@@ -218,7 +218,6 @@
 				tz={displayTimeZone()}
 				updatedAt={overview?.updated_at}
 				crawler={insights.crawler}
-				restarts={statusRef.current?.pill.kind === 'restart'}
 				busy={insights.busy}
 				crawlerError={insights.crawlerError}
 				{fieldError}

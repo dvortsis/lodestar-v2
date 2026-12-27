@@ -405,6 +405,7 @@ async fn status(s: &ApiState) -> ApiResult<CrawlerStatus> {
     let vpn_down = interface
         .as_ref()
         .is_some_and(|i| i.state == InterfaceState::Down);
+    let waiting = s.auth.crawl_wait();
     Ok(CrawlerStatus {
         dht: rt.dht,
         fetch: rt.fetch,
@@ -413,7 +414,8 @@ async fn status(s: &ApiState) -> ApiResult<CrawlerStatus> {
         intensity_env,
         paused,
         since: rt.since,
-        state: if s.auth.crawl_question_open() || s.auth.crawl_waits_for_restart() {
+        waiting,
+        state: if waiting.is_some() {
             CrawlerState::Waiting
         } else if vpn_down {
             CrawlerState::VpnDown
@@ -539,8 +541,9 @@ async fn start_view(s: &ApiState) -> ApiResult<CrawlStart> {
 /// a setup without a browser: `{"vpn": false}` after `POST /setup`. With
 /// `interface` the crawl is limited to it, which takes a restart:
 /// `restart_required` is then true, and nothing crawls before. Answered
-/// already, or never asked: it changes nothing. Stopping the crawl later
-/// is `POST /crawler/pause`.
+/// already, or never asked: it changes nothing, and `409
+/// already_answered` says so for an `interface` the crawl isn't limited to.
+/// Stopping the crawl later is `POST /crawler/pause`.
 #[utoipa::path(
     operation_id = "answerCrawlStart",
     post,
@@ -565,6 +568,10 @@ pub(crate) async fn answer_crawl_start(
             "An interface goes with \"vpn\": true. Leave it out to crawl over any connection.",
         ));
     }
+    // One answer at a time: another's interface mustn't be saved between
+    // this one's look at it and its release of the crawl.
+    let _turn = s.auth.answering.lock().await;
+    let running = ops.crawler_interface().map(|i| i.interface);
     if s.auth.crawl_question_open() {
         // The interface first: an answer without it could crawl over the
         // usual route.
@@ -573,7 +580,6 @@ pub(crate) async fn answer_crawl_start(
         }
         // One saved now, or in Settings before the answer, applies at the
         // next start: until then this process would crawl without it.
-        let running = ops.crawler_interface().map(|i| i.interface);
         let now = saved_interface(&s).await? == running;
         let auth = s.auth.clone();
         tokio::task::spawn_blocking(move || auth.answer_first_crawl(body.vpn, now))
@@ -581,6 +587,22 @@ pub(crate) async fn answer_crawl_start(
             .map_err(internal)?
             .map_err(|e| auth::auth_error(e, "vpn"))?;
         ops.sync_crawler().await;
+    } else if chosen.is_some() {
+        // Answered before. Never a success for an interface the crawl isn't
+        // limited to, now or from the restart it waits for.
+        let limited = if s.auth.crawl_waits_for_restart() {
+            saved_interface(&s).await?
+        } else {
+            running
+        };
+        if limited != chosen {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "already_answered",
+                "This was answered before, so the interface wasn't changed. Choose it in \
+                 Settings, under Crawler, then restart Lodestar.",
+            ));
+        }
     }
     start_view(&s).await.map(Json)
 }

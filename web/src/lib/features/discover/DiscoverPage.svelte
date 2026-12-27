@@ -400,17 +400,23 @@
 							</div>
 						{:else if empty}
 							{#if tab === null}
-								{@const waiting = statusRef.current?.pill.kind === 'waiting'}
+								{@const pill = statusRef.current?.pill}
+								{@const waiting = pill?.kind === 'waiting'}
+								{@const restarts = pill?.waits === 'restart'}
 								<EmptyState
 									headingLevel={3}
 									title={waiting ? m.discover_waiting_title() : m.discover_empty_title()}
-									text={waiting ? m.discover_waiting_text() : m.discover_empty_text()}
+									text={waiting
+										? restarts
+											? m.discover_waiting_restart()
+											: m.discover_waiting_text()
+										: m.discover_empty_text()}
 								>
 									{#snippet illustration()}<StateScene id="empty_state_explore" />{/snippet}
 									{#snippet action()}
 										{#if waiting}
 											<a href="{resolve('/welcome')}?next=/discover" class={linkButton}
-												>{m.discover_waiting_action()}</a
+												>{restarts ? m.discover_waiting_how() : m.discover_waiting_action()}</a
 											>
 										{:else}
 											<a href={resolve('/insights')} class={linkButton}

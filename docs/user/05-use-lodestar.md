@@ -2,7 +2,7 @@
 
 After setup, Lodestar opens to **Search**. The [DHT](glossary.md#dht) crawler collects [metadata](glossary.md#metadata) in the background.
 
-Newer than v0.6.1, crawling starts only once you answer **Do you use a VPN?** Until then, the status pill at the top says **Waiting for you**: select it to answer.
+Newer than v0.6.1, crawling starts only once you answer **Do you use a VPN?** Until then, the status pill says **Waiting for you**. Select it to answer.
 
 > [!NOTE]
 > **What you will learn**

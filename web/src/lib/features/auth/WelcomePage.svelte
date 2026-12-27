@@ -81,8 +81,8 @@
 	// Where the person was going when they were asked (a sign-in, or a notice's Answer); the first
 	// setup has none, and goes on to the wizard.
 	const asked = new URLSearchParams(location.search).get('next');
-	const next =
-		asked && !asked.startsWith('/welcome') ? safeNext(asked, location.origin) : undefined;
+	const path = asked ? safeNext(asked, location.origin) : undefined;
+	const next = path?.startsWith('/welcome') ? undefined : path; // never round to this page
 	const leave = () => (live ? toNext(next!) : undefined);
 
 	/** The answer took: crawling starts. */

@@ -122,7 +122,10 @@ case "$1" in
           *"/healthz") [ -n "$API_DOWN" ] && echo 000 || echo 200 ;;
           *"/api/v1/legal/notice") echo "{\"version\":${NOTICE:-1},\"text\":\"...\"}" ;;
           *"-H Content-Type: application/json --data-binary @- http://127.0.0.1:8090/api/v1/setup")
-            cat > "$STUB/setup.json"; echo "${SETUP_CODE:-200}" ;;
+            cat > "$STUB/setup.json"
+            printf 'HTTP/1.1 %s X\\r\\nset-cookie: lodestar_session=c00kie; HttpOnly\\r\\n\\r\\n{"page_value":"pv"}' "${SETUP_CODE:-200}" ;;
+          *"-K - -H Content-Type: application/json -d {\"vpn\":false} http://127.0.0.1:8090/api/v1/crawler/start")
+            cat > "$STUB/crawl-start"; echo "${CRAWL_CODE:-200}" ;;
           *) bad "$*" ;;
         esac ;;
       "run -d --name lodestar-collector-"*)
@@ -726,6 +729,7 @@ class StartBlock(Base):
         cases = {"a changed Legal Notice": ({"NOTICE": 2}, "notice_version"),
                  "no setup token": ({"TOKEN": "none", "TOKEN_WAIT": 0}, "setup_token"),
                  "setup refused": ({"SETUP_CODE": 401}, "setup_done"),
+                 "crawl not started": ({"CRAWL_CODE": 401}, "crawl_started"),
                  "the image won't pull": ({"PULL_FAIL": 1}, "lodestar_image"),
                  "Lodestar outside gluetun's namespace": ({"PARENT": "other"}, "network_parent"),
                  "the API never answers": ({"API_DOWN": 1, "API_WAIT": 0}, "api_up"),

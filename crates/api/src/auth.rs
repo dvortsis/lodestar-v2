@@ -317,6 +317,8 @@ pub struct Auth {
     /// The notice version this build shows: [`crate::legal::NOTICE_VERSION`],
     /// or a test's ([`Auth::with_notice_version`]).
     notice_current: u32,
+    /// Held while the first crawl's question is being answered.
+    pub(crate) answering: tokio::sync::Mutex<()>,
     /// This data folder has crawled ([`Auth::crawled_before`]): setting a
     /// password again asks nothing.
     crawled_before: bool,
@@ -401,6 +403,7 @@ impl Auth {
             secure_cookies,
             port: 0,
             notice_current: crate::legal::NOTICE_VERSION,
+            answering: tokio::sync::Mutex::new(()),
             crawled_before: false,
             may_crawl,
             old_page_logged: AtomicU64::new(0),

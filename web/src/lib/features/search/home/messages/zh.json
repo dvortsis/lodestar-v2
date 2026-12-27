@@ -13,5 +13,7 @@
 	"search_home_health_attention": "有事项需要注意。打开洞察查看详情。",
 	"search_home_help": "初次使用？帮助会介绍每个页面。",
 	"search_home_health_waiting": "爬取尚未开始。Lodestar 在等你回答：你使用 VPN 吗？",
-	"search_home_health_answer": "回答"
+	"search_home_health_answer": "回答",
+	"search_home_health_waiting_restart": "爬取尚未开始。Lodestar 重启后才会开始。",
+	"search_home_health_how": "如何重启"
 }

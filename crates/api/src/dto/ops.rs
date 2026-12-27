@@ -4,6 +4,7 @@
 //! `docs/metrics.md` §7.6; a value that can't be measured is `null`,
 //! never 0.
 
+use super::events::CrawlWait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
@@ -158,6 +159,11 @@ pub struct CrawlerStatus {
     pub since: i64,
     #[schema(inline)]
     pub state: CrawlerState,
+    /// With `waiting`: whether it's for the answer or for the restart that
+    /// applies it; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(inline)]
+    pub waiting: Option<CrawlWait>,
 }
 
 /// `PATCH /crawler`: the global bar's intensity control. The same

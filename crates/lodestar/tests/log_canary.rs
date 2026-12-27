@@ -259,6 +259,9 @@ impl Server {
         );
         assert!(setup.starts_with("HTTP/1.0 200"), "{setup}");
         s.cookie = cookie(&setup);
+        // The DHT binds only once the first crawl's question is answered.
+        let started = s.post("/api/v1/crawler/start", r#"{"vpn":false}"#);
+        assert!(started.starts_with("HTTP/1.0 200"), "{started}");
         s
     }
 

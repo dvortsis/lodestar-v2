@@ -52,5 +52,7 @@
 	"discover_keys_unavailable": "Keyboard shortcuts for moving through the list are unavailable right now. Reload the page to try again.",
 	"discover_waiting_title": "Crawling hasn't started",
 	"discover_waiting_text": "Lodestar waits for your answer: do you use a VPN?",
-	"discover_waiting_action": "Answer"
+	"discover_waiting_action": "Answer",
+	"discover_waiting_restart": "It starts when Lodestar restarts.",
+	"discover_waiting_how": "How to restart"
 }

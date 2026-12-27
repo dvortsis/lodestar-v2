@@ -391,7 +391,7 @@ test.describe('setup', () => {
 		await capture(page, 'setup-screen', page.getByLabel(/setup token/i).first());
 	});
 
-	// Section 2.7, "Do you use a VPN?" (X-setup-vpn-first): the question, then where Yes leads outside
+	// Section 2.5, "Do you use a VPN?" (X-setup-vpn-first): the question, then where Yes leads outside
 	// a container. The addresses are examples.
 	const question = {
 		container: false,

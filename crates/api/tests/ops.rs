@@ -722,8 +722,13 @@ async fn the_first_crawl_waits_for_its_answer() {
     let (_, crawler) = send(&f, req("GET", "/api/v1/crawler", c, None)).await;
     assert_eq!(state(&crawler), json!("running"));
     // A script may always send it: asked no more, it changes nothing.
-    let (status, _) = send(&f, start(r#"{"vpn":true,"interface":"wg0"}"#)).await;
-    assert_eq!(status, 200);
+    for body in [r#"{"vpn":false}"#, r#"{"vpn":true}"#] {
+        assert_eq!(send(&f, start(body)).await.0, 200, "{body}");
+    }
+    // But never a success for an interface the crawl isn't limited to.
+    let (status, text) = send(&f, start(r#"{"vpn":true,"interface":"wg0"}"#)).await;
+    assert_eq!(status, 409, "{text}");
+    assert!(text.contains("already_answered"), "{text}");
     assert!(!f.ops.values.lock().unwrap().contains_key("interface"));
 }
 
@@ -751,6 +756,17 @@ async fn a_chosen_interface_holds_the_crawl_until_a_restart() {
         assert!(!*f.auth.watch_may_crawl().borrow(), "held in this process");
         let (_, text) = send(&f, req("GET", "/api/v1/crawler", c, None)).await;
         assert!(text.contains(r#""state":"waiting""#), "{text}");
+        assert!(text.contains(r#""waiting":"restart""#), "{text}");
+        // The same choice again is fine; another isn't, and releases nothing.
+        for (body, wanted) in [
+            (r#"{"vpn":true,"interface":"wg0"}"#, 200),
+            (r#"{"vpn":true,"interface":"wg1"}"#, 409),
+            (r#"{"vpn":false}"#, 200),
+        ] {
+            let again = req("POST", "/api/v1/crawler/start", c, Some(body));
+            assert_eq!(send(&f, again).await.0, wanted, "{body}");
+        }
+        assert!(!*f.auth.watch_may_crawl().borrow(), "still held");
     }
     // The interface this process already crawls through needs no restart.
     let f = fixture();

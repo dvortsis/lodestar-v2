@@ -503,6 +503,8 @@ You don't have to repeat this check. Lodestar looks at both settings every 2 sec
 
 #### Set the VPN interface
 
+**On a new install (newer than v0.6.1),** connect your VPN and choose its connection when Lodestar asks **Do you use a VPN?** That sets **VPN interface** and restarts Lodestar, so you can skip these steps. On an existing install:
+
 1. Connect your VPN.
 2. Find the VPN interface's name:
    - **Linux:** run `ip -brief link`. A WireGuard tunnel is usually `wg0`; an OpenVPN one is usually `tun0`.

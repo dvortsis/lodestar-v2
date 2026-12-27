@@ -51,6 +51,8 @@ export interface PillState {
 	total: number | null;
 	/** Set when `kind` is `stalled`. */
 	reason?: StallReason;
+	/** What `waiting` waits for: the person's answer, or the restart that applies it. */
+	waits?: 'answer' | 'restart';
 	/** Keys found and torrents stored since the start (`warming` only); null = unknown. */
 	found?: number | null;
 	stored?: number | null;
@@ -77,10 +79,9 @@ export function pillState(input: {
 		return { kind: 'rebuilding', searchable: null, done: rebuild.done, total: rebuild.total };
 	if (rebuild?.phase === 'failed') return { kind: 'failed', ...none };
 	if (!crawler) return { kind: 'unknown', ...none };
-	// The first crawl waits for the person's answer (`/welcome`), or for the restart that applies it:
-	// before anything else it could say.
-	if (crawler.waiting)
-		return { kind: crawler.waiting === 'answer' ? 'waiting' : 'restart', ...none };
+	// The first crawl waits for the person (`/welcome`): their answer, or the restart that applies it.
+	// Before anything else it could say.
+	if (crawler.waiting) return { kind: 'waiting', waits: crawler.waiting, ...none };
 	// The VPN guard's hold (X-vpn-bind-ui) reads paused too: say why, above the user's own pause.
 	if (crawler.vpn_down && !restartNeeded)
 		return { kind: 'vpn_down', searchable: crawler.searchable ?? null, done: null, total: null };

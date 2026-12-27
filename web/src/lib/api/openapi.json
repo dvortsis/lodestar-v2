@@ -3012,7 +3012,7 @@
         "tags": [
           "crawler"
         ],
-        "summary": "Answers the question and starts the first crawl. One call is enough for\na setup without a browser: `{\"vpn\": false}` after `POST /setup`. With\n`interface` the crawl is limited to it, which takes a restart:\n`restart_required` is then true, and nothing crawls before. Answered\nalready, or never asked: it changes nothing. Stopping the crawl later\nis `POST /crawler/pause`.",
+        "summary": "Answers the question and starts the first crawl. One call is enough for\na setup without a browser: `{\"vpn\": false}` after `POST /setup`. With\n`interface` the crawl is limited to it, which takes a restart:\n`restart_required` is then true, and nothing crawls before. Answered\nalready, or never asked: it changes nothing, and `409\nalready_answered` says so for an `interface` the crawl isn't limited to.\nStopping the crawl later is `POST /crawler/pause`.",
         "operationId": "answerCrawlStart",
         "requestBody": {
           "content": {
@@ -16307,6 +16307,22 @@
               "vpn_down",
               "waiting"
             ]
+          },
+          "waiting": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "description": "What a first crawl that hasn't started waits for.",
+                "enum": [
+                  "answer",
+                  "restart"
+                ]
+              }
+            ],
+            "description": "With `waiting`: whether it's for the answer or for the restart that\napplies it; absent otherwise."
           }
         },
         "example": {

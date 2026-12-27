@@ -52,5 +52,7 @@
 	"discover_keys_unavailable": "用于在列表中移动的键盘快捷键暂时不可用。请重新加载页面后再试。",
 	"discover_waiting_title": "爬取尚未开始",
 	"discover_waiting_text": "Lodestar 在等你回答：你使用 VPN 吗？",
-	"discover_waiting_action": "回答"
+	"discover_waiting_action": "回答",
+	"discover_waiting_restart": "Lodestar 重启后才会开始。",
+	"discover_waiting_how": "如何重启"
 }
