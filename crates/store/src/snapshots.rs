@@ -410,7 +410,7 @@ pub(crate) struct Plan {
 impl Plan {
     /// The newest schema version this table knows. A new migration must
     /// say here what its schema means for the purge.
-    pub(crate) const KNOWN_THROUGH: i64 = 29;
+    pub(crate) const KNOWN_THROUGH: i64 = 30;
 
     /// Per schema version (see the PR's table and `docs/decisions`):
     ///
@@ -540,6 +540,8 @@ impl Plan {
             // V29 (X-filter17-fix) adds why CS-8a dropped a hash, hashes
             // and signatures only, kept as the tombstones are, and the
             // sizes beside a hold's signature, which go with it.
+            // V30 (X-claim-origin-shown) adds a mark to each hold, no hashes
+            // or names: nothing more to purge.
             15..=Self::KNOWN_THROUGH => Some(Plan {
                 torrents: true,
                 filter: true,
@@ -2127,12 +2129,17 @@ fn purge_one(
             // tombstone, replacing any but a local floor row that isn't a
             // drop by sizes with its cause recorded (a worker's floor
             // report gives way: it lasts only its hold time).
+            let (column, take) = if crate::filter::has_listed(&tx)? {
+                (", listed", ", listed = excluded.listed")
+            } else {
+                ("", "")
+            };
             tx.execute(
                 &format!(
-                    "INSERT INTO tombstones (hash, rule, at)
-                     SELECT hash, rule, at FROM quarantine
+                    "INSERT INTO tombstones (hash, rule, at{column})
+                     SELECT hash, rule, at{column} FROM quarantine
                      WHERE expires_at <= ?1 AND substr(rule, -length(?2)) = ?2 AND NOT {}
-                     ON CONFLICT (hash) DO UPDATE SET rule = excluded.rule, at = excluded.at
+                     ON CONFLICT (hash) DO UPDATE SET rule = excluded.rule, at = excluded.at{take}
                      WHERE NOT {} OR {}",
                     crate::filter::kept_hold_sql("rule"),
                     crate::filter::local_floor_sql("tombstones.rule"),
@@ -2567,6 +2574,8 @@ fn carry_holds(tx: &Connection, live: &Connection, lists: &ListPlan) -> rusqlite
     }
     // The sizes, and workers' reports under a drop by sizes (V29).
     crate::size_drops::carry(tx, live)?;
+    // Which of its holds read a source's listing (V30).
+    crate::filter::carry_listed(tx, live)?;
     // Core switches: a rule is on unless it's listed off, so one the copy
     // has off goes back on when the store has it on (listed or not).
     // Switching one off takes the warning and the password (§20.11); a
@@ -4214,7 +4223,7 @@ mod tests {
                     filtered: &[crate::Filtered {
                         hashes: &[h],
                         rule,
-                        action: 3,
+                        action: 3 | crate::LISTED,
                         held: Some(held),
                         sealed: None,
                         evidence,
@@ -4230,6 +4239,14 @@ mod tests {
                 store.confirm_cs(&h, 0, T).unwrap();
             }
         }
+        store
+            .connection()
+            .execute(
+                "INSERT INTO quarantine (hash, rule, at, expires_at, listed)
+                 VALUES (?1, 'CS-3a', ?2, ?3, 1)",
+                params![&[43u8; 20][..], T, T + 30 * DAY],
+            )
+            .unwrap();
 
         let copy = dir.path().join("causes.tmp");
         // The copy's own drop, by a signature only its floor has.
@@ -4252,6 +4269,15 @@ mod tests {
         assert_eq!(
             rows(&copy, "SELECT sig, files, bytes FROM cs_sigs ORDER BY sig"),
             ["5 Null Null", "400 3 9000"]
+        );
+        assert_eq!(
+            rows(&copy, "SELECT hash, listed FROM tombstones ORDER BY hash"),
+            ["h0 Null", "h41 1", "h42 Null"],
+            "a mark comes with the hold it's of"
+        );
+        assert_eq!(
+            rows(&copy, "SELECT hash, rule, listed FROM quarantine"),
+            ["h43 CS-3a 1"]
         );
         let mut back = Store::open(&copy, StoreConfig::default()).unwrap();
         assert_eq!(back.release_unfounded(|_| {}).unwrap(), 0);

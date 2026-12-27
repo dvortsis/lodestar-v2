@@ -2456,6 +2456,7 @@ impl Writer {
                         adult_hold,
                         core: matches!(d.rule, lodestar_filter::RuleRef::Core(_)),
                         sig: None,
+                        listed: false,
                     });
                     continue;
                 }
@@ -4765,6 +4766,7 @@ fn commit_holds(committing: &[Committing], written: &[usize]) -> Vec<unverified:
                 adult_hold: c.adult_hold(d),
                 core: matches!(d.rule, lodestar_filter::RuleRef::Core(_)),
                 sig: quarantine_sig(held, &c.results),
+                listed: false,
             })
         })
         .collect()
@@ -8397,6 +8399,8 @@ mod tests {
         sweep(&mut w).await;
         assert!(w.held.contains(&[1; 20]));
         assert!(!w.held.contains(&[2; 20]));
+        let row = w.store.as_ref().unwrap().quarantine_row(&[1; 20]);
+        assert_eq!(row.unwrap().unwrap().listed, Some(true), "an import's");
         let open = |w: &Writer| {
             let store = w.store.as_ref().unwrap();
             let job = store.import_job(job.id).unwrap().unwrap();
@@ -10970,6 +10974,7 @@ mod tests {
         let holds = commit_holds(&[c], &[]);
         assert_eq!(holds.len(), 1);
         assert_eq!(holds[0].sig.map(|p| p.sig), Some(want.sig));
+        assert!(!holds[0].listed, "the torrent's own metadata");
         // As the retry writes each hold.
         let h = &holds[0];
         store
@@ -11076,6 +11081,7 @@ mod tests {
             adult_hold: false,
             core: true,
             sig: None,
+            listed: false,
         };
         store
             .write(&WriteBatch {
@@ -12568,6 +12574,7 @@ mod tests {
                 adult_hold: false,
                 core,
                 sig: None,
+                listed: false,
             };
             w.hold_retry.queue([hold(&[1, 2], first)]);
             for _ in 0..3 {
@@ -12629,6 +12636,7 @@ mod tests {
                 adult_hold: false,
                 core: true,
                 sig: None,
+                listed: false,
             };
             let mut q = HoldRetry::default();
             q.queue([hold(Held::Tombstone, "CS-8a")]);
@@ -12662,6 +12670,7 @@ mod tests {
                 adult_hold: false,
                 core: false,
                 sig: None,
+                listed: false,
             };
             let mut q = HoldRetry::default();
             for _ in 0..3 {
@@ -12702,6 +12711,7 @@ mod tests {
                 adult_hold: false,
                 core: false,
                 sig: None,
+                listed: false,
             };
             w.hold_retry.holds = vec![hold(stuck.key), hold(freed.key)];
             // The first hold's write always fails (a trigger takes no
@@ -12884,6 +12894,7 @@ mod tests {
                 adult_hold: false,
                 core: false,
                 sig: None,
+                listed: false,
             }]);
             w.flush_counts(&retry).await;
             assert_eq!(idle(&w), 0, "a hold waits");

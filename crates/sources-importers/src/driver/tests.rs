@@ -1643,10 +1643,17 @@ fn the_cores_hold_on_an_import_stands_with_your_correction() {
                 let (store, kept) = imported_twice(name, own, before, entry);
                 let what = format!("{entry:?} {own:?} {before}");
                 assert!(!kept, "{what}");
+                let quarantined = store.quarantined(10).unwrap();
+                assert!(
+                    quarantined.iter().all(|q| q.listed == Some(true)),
+                    "{what}: an import's record"
+                );
                 let adult = store.adult_hold(&hash(1)).unwrap();
                 let beneath = [Entry::DropAdult, Entry::ListAdult].contains(&entry);
                 let named = entry == Entry::Adult || (beneath && own.is_some());
                 assert_eq!(adult, named, "{what}");
+                // A drop with nothing of yours beneath it holds no name.
+                assert_eq!(quarantined.is_empty(), beneath && own.is_none(), "{what}");
             }
         }
     }

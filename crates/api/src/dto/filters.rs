@@ -880,6 +880,9 @@ pub struct TombstonesQuery {
     /// Tombstones per page: 1–1000, 1000 by default.
     #[param(minimum = 1, maximum = 1000)]
     pub limit: Option<usize>,
+    /// Only the child-safety core's drops that were judged on a source's
+    /// listing, with `total`. Not with `adult`.
+    pub listed: bool,
 }
 
 /// `GET /filters/confirmed`: the torrents you confirmed or reported as
@@ -944,6 +947,14 @@ pub struct Tombstones {
     #[schema(required = true)]
     pub next_cursor: Option<String>,
     pub tombstones: Vec<TombstoneEntry>,
+    /// With `listed`: how many there are on every page together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub total: Option<u64>,
+    /// How many of `total` are adult holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub total_adult: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -952,6 +963,11 @@ pub struct TombstoneEntry {
     pub adult_hold: bool,
     pub at: i64,
     pub hash: String,
+    /// Whether the text it was judged on came
+    /// from a source's listing and not from the torrent itself. Null when
+    /// it isn't known.
+    #[schema(required = true)]
+    pub listed: Option<bool>,
     /// An acceptance of a newer version of its pack rule left it for
     /// review: the version that applies now may not hold it (RP-3).
     pub pack_review: bool,
@@ -989,6 +1005,11 @@ pub struct QuarantineEntry {
     /// When its sealed name is deleted and its quarantine ends.
     pub expires_at: i64,
     pub hash: String,
+    /// Whether the text it was judged on, its sealed name included, came
+    /// from a source's listing and not from the torrent itself. Null when
+    /// it isn't known.
+    #[schema(required = true)]
+    pub listed: Option<bool>,
     /// An acceptance of a newer version of its pack rule left it for
     /// review: the version that applies now may not hold it (RP-3).
     pub pack_review: bool,

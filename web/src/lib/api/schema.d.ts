@@ -9179,6 +9179,12 @@ export interface components {
             expires_at: number;
             hash: string;
             /**
+             * @description Whether the text it was judged on, its sealed name included, came
+             *     from a source's listing and not from the torrent itself. Null when
+             *     it isn't known.
+             */
+            listed: boolean | null;
+            /**
              * @description An acceptance of a newer version of its pack rule left it for
              *     review: the version that applies now may not hold it (RP-3).
              */
@@ -12072,6 +12078,12 @@ export interface components {
             at: number;
             hash: string;
             /**
+             * @description Whether the text it was judged on came
+             *     from a source's listing and not from the torrent itself. Null when
+             *     it isn't known.
+             */
+            listed: boolean | null;
+            /**
              * @description An acceptance of a newer version of its pack rule left it for
              *     review: the version that applies now may not hold it (RP-3).
              */
@@ -12086,6 +12098,16 @@ export interface components {
             /** @description The next page, if there is one: pass as `cursor`. */
             next_cursor: string | null;
             tombstones: components["schemas"]["TombstoneEntry"][];
+            /**
+             * Format: int64
+             * @description With `listed`: how many there are on every page together.
+             */
+            total?: number;
+            /**
+             * Format: int64
+             * @description How many of `total` are adult holds.
+             */
+            total_adult?: number;
         };
         /**
          * @description What a client subscribes to with `?topics=`.
@@ -16209,6 +16231,11 @@ export interface operations {
                 cursor?: string;
                 /** @description Tombstones per page: 1–1000, 1000 by default. */
                 limit?: number;
+                /**
+                 * @description Only the child-safety core's drops that were judged on a source's
+                 *     listing, with `total`. Not with `adult`.
+                 */
+                listed?: boolean;
             };
             header?: never;
             path?: never;
@@ -16224,7 +16251,7 @@ export interface operations {
                     "application/json": components["schemas"]["Tombstones"];
                 };
             };
-            /** @description `repeated_parameter` (a parameter sent more than once), `bad_parameter` (`adult` isn't a boolean, or `limit` isn't a whole number), `bad_limit` (`limit` outside 1–1000) or `bad_cursor` (not a review-queue cursor). Each names the parameter at fault in `field` where there is one. */
+            /** @description `repeated_parameter` (a parameter sent more than once), `bad_parameter` (`adult` or `listed` isn't a boolean, both are set, or `limit` isn't a whole number), `bad_limit` (`limit` outside 1–1000) or `bad_cursor` (not a review-queue cursor). Each names the parameter at fault in `field` where there is one. */
             400: {
                 headers: {
                     [name: string]: unknown;

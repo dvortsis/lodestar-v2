@@ -91,7 +91,8 @@ beforeAll(async () => {
 		import('./Packs.svelte'),
 		import('./packs/PacksScreen.svelte'),
 		import('./Marked.svelte'),
-		import('./SameSizes.svelte')
+		import('./SameSizes.svelte'),
+		import('./ListedDrops.svelte')
 	]);
 }, 15_000);
 beforeEach(() => vi.useRealTimers());
@@ -699,5 +700,82 @@ describe('the torrents you marked as abuse', () => {
 		setup(false, { cs1_entries: 0 });
 		await screen.findByTestId('filters-cs1-count');
 		expect(screen.queryByTestId('filters-mine-show')).toBeNull();
+	});
+});
+
+describe("what was judged on a source's listing", () => {
+	const drop = (hash: string, adult_hold = false) => ({
+		hash,
+		rule: 'CS-3a',
+		at: 1_766_700_000,
+		adult_hold,
+		listed: true,
+		pack_review: false
+	});
+	const queueOf = (listed: boolean | null) =>
+		net.on('GET /filters/queue', {
+			body: { ...queue, quarantine: [{ ...queue.quarantine[0], listed }] }
+		});
+	it('the review says so, and only where it is so', async () => {
+		for (const listed of [true, false, null]) {
+			const view = setup();
+			queueOf(listed);
+			await screen.findByTestId(`queue-${H}`);
+			expect(screen.queryByTestId(`queue-listed-${H}`) !== null).toBe(listed === true);
+			view.unmount();
+		}
+	});
+	it('Reveal name says it before the password and with the name', async () => {
+		setup();
+		queueOf(true);
+		job(weakening());
+		await fireEvent.click(await screen.findByTestId(`queue-reveal-${H}`));
+		const password = await screen.findByTestId('change-password');
+		expect(screen.getByTestId('reveal-listed').textContent).toContain("from a source's listing");
+		net.on('POST /filters/apply', { body: applied(weakening(), { name: 'Synthetic name' }) });
+		await fireEvent.input(password, { target: { value: 'pw' } });
+		await fireEvent.click(screen.getByTestId('change-apply'));
+		await screen.findByTestId('reveal-name');
+		expect(screen.getByTestId('reveal-listed')).toBeTruthy();
+	});
+	it("Reveal name doesn't say it of the torrent's own name", async () => {
+		setup();
+		queueOf(false);
+		job(weakening());
+		await fireEvent.click(await screen.findByTestId(`queue-reveal-${H}`));
+		await screen.findByTestId('change-password');
+		expect(screen.queryByTestId('reveal-listed')).toBeNull();
+	});
+	for (const adult of [false, true])
+		it(`lists the drops by hash with their count, adult ones ${adult ? 'too' : 'left out'}`, async () => {
+			setup(adult);
+			net.on('GET /filters/tombstones', {
+				body: {
+					tombstones: [drop(H), drop(HA, true)],
+					next_cursor: null,
+					total: 9,
+					total_adult: 2
+				}
+			});
+			await fireEvent.click(await screen.findByTestId('listed-show'));
+			await screen.findByTestId(`listed-${H}`);
+			expect(screen.queryByTestId(`listed-${HA}`) !== null).toBe(adult);
+			expect(screen.getByTestId('listed-count').textContent?.trim()).toBe(
+				adult ? '9 blocked' : '7 blocked'
+			);
+			// Nothing there releases one.
+			expect(screen.getByTestId('listed-drops').querySelector('button')).toBeNull();
+			expect(net.to('/filters/tombstones')[0]?.url).toContain('listed=true');
+		});
+	it('says when there is none, and reads on past a page of what is left out', async () => {
+		setup();
+		net.on(
+			'GET /filters/tombstones',
+			{ body: { tombstones: [drop(HA, true)], next_cursor: 'c1', total: 1, total_adult: 1 } },
+			{ body: { tombstones: [], next_cursor: null, total: 1, total_adult: 1 } }
+		);
+		await fireEvent.click(await screen.findByTestId('listed-show'));
+		await waitFor(() => expect(net.to('/filters/tombstones')).toHaveLength(2));
+		expect(screen.getByTestId('listed-count').textContent).toContain('Nothing has been blocked');
 	});
 });

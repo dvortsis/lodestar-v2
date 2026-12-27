@@ -675,7 +675,9 @@ const filtersLater = [
 	// The torrents you marked as abuse, loaded on the press.
 	/features\/filters\/screens\/Marked\.svelte$/,
 	// What marking one also refuses, inside the change dialog.
-	/features\/filters\/screens\/SameSizes\.svelte$/
+	/features\/filters\/screens\/SameSizes\.svelte$/,
+	// What the core dropped on a source's listing, loaded on the press.
+	/features\/filters\/screens\/ListedDrops\.svelte$/
 ];
 const filtersBody = /features\/filters\/screens\/FiltersScreen\.svelte$/;
 // Sources' consent and purge dialogs (SRC-15b) load on first use. They share modules with the
@@ -1111,6 +1113,11 @@ const filtersDoorLazy = filtersLazy({
 const filtersQueueLazy = filtersLazy({
 	name: 'Filters review queue (on demand)',
 	keys: [filtersLater[0]],
+	stop: [...filtersDialogs, filtersLater[9]]
+});
+const filtersListedLazy = filtersLazy({
+	name: 'Filters drops on a listing (on demand)',
+	keys: [filtersLater[9]],
 	stop: filtersDialogs
 });
 const filtersRuleTextLazy = filtersLazy({
@@ -2173,8 +2180,10 @@ export default [
 	// X-va-dialogs (runner grant, 2026-12-23): 36.04 KB → 36,272 B, measured 36,272 B: the same modal
 	// changes as Settings companions parts.
 	// X-filter17-fix (runner grant, 2026-12-27: measured + 100 B): 36,272 → 37,110 B: what confirming also refuses.
-	entry('Filters dialogs (on demand)', filtersDialogsLazy, '37110 B'),
-	entry('Filters review queue (on demand)', filtersQueueLazy, '3.1 KB'),
+	// X-claim-origin-shown (runner §2.26): 37,110 → 37,280 B: Reveal name says when a name is a listing's.
+	entry('Filters dialogs (on demand)', filtersDialogsLazy, '37280 B'),
+	// X-claim-origin-shown (runner §2.26): 3.1 KB → 3,590 B: what was judged on a source's listing.
+	entry('Filters review queue (on demand)', filtersQueueLazy, '3590 B'),
 	// X-safety-toggles (runner §2.26): the rules' and packs' names, measured 4,013 B; it replaces
 	// "Filters pack descriptions" (1.6 KB). The packs list (1,557 B) and the pack panels (7,907 B)
 	// lost their pack ids and descriptions to it, so their limits fall to the measured sizes.
@@ -2187,6 +2196,8 @@ export default [
 	entry('Filters packs list (on demand)', filtersPacksLazy, '2050 B'),
 	entry('Filters pack panels (on demand)', filtersPackPanelsLazy, '8360 B'),
 	entry('Filters pack impact (on demand)', filtersPackImpactLazy, '2.4 KB'),
+	// X-claim-origin-shown: the core's drops that were judged on a source's listing.
+	entry('Filters drops on a listing (on demand)', filtersListedLazy, '2250 B'),
 	// X-filter17-fix (runner grant, 2026-12-27: measured + 100 B): the torrents you marked as abuse, and what marking one also refuses.
 	entry('Filters marked torrents (on demand)', filtersMarkedLazy, '4633 B'),
 	// X-sources-restructure: 41.3 KB; this walk includes the screen's own chunk, so it grows with the

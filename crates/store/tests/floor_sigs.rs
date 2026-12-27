@@ -211,6 +211,33 @@ fn a_stored_torrent_held_keeps_its_signature() {
     .unwrap();
     assert!(s.torrent(id).unwrap().is_none());
     assert_eq!(held_sig(&s, b), sig_of(&sizes).map(|v| v as i64));
+    let row = s.quarantine_row(&b).unwrap().unwrap();
+    assert_eq!(row.listed, Some(false), "its own name");
+    // An import's name is a listing's, also one a remote worker completed.
+    for (n, flags) in [
+        lodestar_store::flags::IMPORTED,
+        lodestar_store::flags::IMPORTED | lodestar_store::flags::REMOTE_UNVERIFIED,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (id, h) = stored(&mut s, &format!("synthetic.i{n}"), &sizes);
+        s.connection()
+            .execute(
+                "UPDATE torrents SET flags = flags | ?2, info_size = ?3 WHERE id = ?1",
+                rusqlite::params![id, flags, n as i64],
+            )
+            .unwrap();
+        let hashes = [h];
+        let refiled = Refiled {
+            id,
+            filtered: hold(&hashes, "CS-4a", 1_000, false),
+            flags: 0,
+        };
+        s.set_enrichments_at(generation, &[], &[refiled]).unwrap();
+        let row = s.quarantine_row(&h).unwrap().unwrap();
+        assert_eq!(row.listed, Some(true), "{flags}");
+    }
 }
 
 #[test]

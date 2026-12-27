@@ -173,10 +173,23 @@ fn a_store_judged_by_an_older_core_is_judged_again() {
             [unreadable],
         )
         .unwrap();
+    // One that an import stored, and nothing has verified.
+    store
+        .connection()
+        .execute(
+            "INSERT INTO import_quality (torrent_id, completeness, verification, privacy, repair,
+                 source_at, imported_at) VALUES (?1, 2, 0, 0, 0, NULL, 0)",
+            [pair],
+        )
+        .unwrap();
     assert_eq!(pass(&mut store), Some(CorePass::starting(0)));
     let (first, marked) = batch(&mut store, &filter, &sealer, 10);
     let first = first.unwrap();
     assert_eq!((first.judged, first.left), (3, 1));
+    for (hash, listed) in [(&pair_hash, true), (&unreadable_hash, false)] {
+        let row = store.quarantine_row(hash).unwrap().unwrap();
+        assert_eq!(row.listed, Some(listed), "whose name it is");
+    }
     assert_eq!(marked, first.held, "marked for intake before the write");
     assert!(first.held.contains(&pair_hash) && first.held.contains(&unreadable_hash));
     assert!(stored(&store, plain) && stored(&store, short));

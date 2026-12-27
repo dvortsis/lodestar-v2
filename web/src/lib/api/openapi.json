@@ -4550,6 +4550,15 @@
               "maximum": 1000,
               "minimum": 1
             }
+          },
+          {
+            "name": "listed",
+            "in": "query",
+            "description": "Only the child-safety core's drops that were judged on a source's\nlisting, with `total`. Not with `adult`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -4564,7 +4573,7 @@
             }
           },
           "400": {
-            "description": "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (`adult` isn't a boolean, or `limit` isn't a whole number), `bad_limit` (`limit` outside 1–1000) or `bad_cursor` (not a review-queue cursor). Each names the parameter at fault in `field` where there is one.",
+            "description": "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (`adult` or `listed` isn't a boolean, both are set, or `limit` isn't a whole number), `bad_limit` (`limit` outside 1–1000) or `bad_cursor` (not a review-queue cursor). Each names the parameter at fault in `field` where there is one.",
             "content": {
               "application/json": {
                 "schema": {
@@ -23982,6 +23991,7 @@
           "at",
           "expires_at",
           "hash",
+          "listed",
           "pack_review",
           "rule",
           "sealed"
@@ -24002,6 +24012,13 @@
           },
           "hash": {
             "type": "string"
+          },
+          "listed": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the text it was judged on, its sealed name included, came\nfrom a source's listing and not from the torrent itself. Null when\nit isn't known."
           },
           "pack_review": {
             "type": "boolean",
@@ -29010,6 +29027,7 @@
           "adult_hold",
           "at",
           "hash",
+          "listed",
           "pack_review",
           "rule"
         ],
@@ -29024,6 +29042,13 @@
           },
           "hash": {
             "type": "string"
+          },
+          "listed": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the text it was judged on came\nfrom a source's listing and not from the torrent itself. Null when\nit isn't known."
           },
           "pack_review": {
             "type": "boolean",
@@ -29054,6 +29079,18 @@
             "items": {
               "$ref": "#/components/schemas/TombstoneEntry"
             }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "With `listed`: how many there are on every page together.",
+            "minimum": 0
+          },
+          "total_adult": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many of `total` are adult holds.",
+            "minimum": 0
           }
         }
       },

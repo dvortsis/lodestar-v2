@@ -100,6 +100,33 @@ fn only_a_dict_verified_here_records_a_pair() {
     assert_eq!(pair_count(&s), 0);
 }
 
+/// A hold copied to a torrent's other hash keeps where its text came from.
+#[test]
+fn a_copied_hold_keeps_its_listing_mark() {
+    let s = store();
+    for (n, table) in [(1u8, "tombstones"), (2, "quarantine")] {
+        for (m, listed) in [(0u8, None), (1, Some(false)), (2, Some(true))] {
+            let (held, other) = ([n << 4 | m; 20], [0x80 | n << 4 | m; 20]);
+            hold_row(&s, table, held);
+            s.conn
+                .execute(
+                    &format!("UPDATE {table} SET listed = ?2 WHERE hash = ?1"),
+                    params![&held[..], listed],
+                )
+                .unwrap();
+            assert_eq!(
+                crate::floor::hold_pair(&s.conn, &[held, other]).unwrap(),
+                [other]
+            );
+            let got = match table {
+                "tombstones" => s.tombstone_row(&other).unwrap().unwrap().listed,
+                _ => s.quarantine_row(&other).unwrap().unwrap().listed,
+            };
+            assert_eq!(got, listed, "{table}");
+        }
+    }
+}
+
 /// Every hold kind, under either hash of a pair, removes what's stored
 /// under the other (as its v1 hash or its truncated v2 hash) and the
 /// unverified items and candidates keyed by it, each logged for the

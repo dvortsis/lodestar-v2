@@ -3409,10 +3409,21 @@ impl FiltersApi {
             return Err(bad("bad_limit", "limit must be 1–1000.").field("limit"));
         }
         let before = page.cursor.as_deref().map(queue_cursor).transpose()?;
+        if page.listed && page.adult {
+            return Err(
+                bad("bad_parameter", "Ask for listed or for adult, not both.").field("listed"),
+            );
+        }
         let store = self.store();
-        let mut t = store
-            .tombstones_before(before, page.adult, limit + 1)
-            .map_err(internal)?;
+        let (t, counts) = if page.listed {
+            (
+                store.listed_drops(before, limit + 1),
+                Some(store.listed_drop_count().map_err(internal)?),
+            )
+        } else {
+            (store.tombstones_before(before, page.adult, limit + 1), None)
+        };
+        let mut t = t.map_err(internal)?;
         let review = packs::review_set(&store)?;
         let more = t.len() > limit;
         t.truncate(limit);
@@ -3427,10 +3438,13 @@ impl FiltersApi {
                     adult_hold: t.adult_hold,
                     at: t.at,
                     hash: hex(&t.hash),
+                    listed: t.listed,
                     pack_review: review.contains(&(t.rule.clone(), t.hash)),
                     rule: t.rule.clone(),
                 })
                 .collect(),
+            total: counts.map(|c| c.0),
+            total_adult: counts.map(|c| c.1),
         })
     }
 
@@ -3561,6 +3575,7 @@ impl FiltersApi {
                     at: q.at,
                     expires_at: q.expires_at,
                     hash: hex(&q.hash),
+                    listed: q.listed,
                     pack_review: review.contains(&(q.rule.clone(), q.hash)),
                     rule: q.rule.clone(),
                     sealed: q.sealed.is_some(),
@@ -5564,7 +5579,7 @@ pub(crate) async fn queue(
     params(TombstonesQuery),
     responses(
         (status = 200, body = Tombstones),
-        (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (`adult` isn't a boolean, or `limit` isn't a whole number), `bad_limit` (`limit` outside 1–1000) or `bad_cursor` (not a review-queue cursor). Each names the parameter at fault in `field` where there is one."),
+        (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (`adult` or `listed` isn't a boolean, both are set, or `limit` isn't a whole number), `bad_limit` (`limit` outside 1–1000) or `bad_cursor` (not a review-queue cursor). Each names the parameter at fault in `field` where there is one."),
     )
 )]
 pub(crate) async fn tombstones(
