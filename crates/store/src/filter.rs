@@ -420,10 +420,10 @@ pub(crate) fn gate_differs(copy: &Connection, live: &Connection) -> rusqlite::Re
         )
         .optional()?
         .is_some();
-    let rows = |c: &Connection, sql: &str| -> rusqlite::Result<Vec<Vec<rusqlite::types::Value>>> {
+    let rows = |c: &Connection, sql: &str| -> rusqlite::Result<Vec<Vec<crate::snapshots::Raw>>> {
         let mut stmt = c.prepare(sql)?;
         let n = stmt.column_count();
-        let rows = stmt.query_map([], |r| (0..n).map(|i| r.get(i)).collect())?;
+        let rows = stmt.query_map([], |r| (0..n).map(|i| Ok(r.get_ref(i)?.into())).collect())?;
         rows.collect()
     };
     let has = |c: &Connection, table: &str| -> rusqlite::Result<bool> {

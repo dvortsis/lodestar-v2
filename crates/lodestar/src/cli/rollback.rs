@@ -402,6 +402,7 @@ pub fn restore(
             .and_then(|n| n.to_str())
             .unwrap_or("index")
     ));
+    use crate::update::restore_scrub::{KILL_SWITCH, NEWER_SETTINGS};
     let summary = format!(
         "Restore {} (schema v{snap_schema}, {} torrents, {})\n\
          over the current store (schema v{cur_schema}, {} torrents).\n\
@@ -414,14 +415,13 @@ pub fn restore(
             .map_or_else(|| "unknown time".into(), format_time),
         count(cur_torrents),
         crate::update::restore_scrub::SETTINGS,
-        if snap_schema <= NO_INTERFACE_SCHEMA && interface_set(config, lock.conn())? {
-            format!(
+        match snap_schema <= NO_INTERFACE_SCHEMA {
+            true if interface_set(config, lock.conn())? => format!(
                 " The version that uses this snapshot can't limit crawling to a VPN interface: \
-                 it uses any route. {}",
-                crate::update::restore_scrub::KILL_SWITCH
-            )
-        } else {
-            String::new()
+                 it uses any route. {KILL_SWITCH} It also {NEWER_SETTINGS}"
+            ),
+            true => format!(" The version that uses this snapshot {NEWER_SETTINGS}"),
+            false => String::new(),
         },
         kept.display(),
     );
@@ -500,12 +500,6 @@ fn mark_hot_stale(staged: &Path) -> Outcome {
 /// Applies the store's deletions and holds to the staged copy (see
 /// [`snapshots::purge_for_restore`]) and syncs it.
 fn purge_staged(live: &lodestar_store::rusqlite::Connection, staged: &Path, now: i64) -> Outcome {
-    let lost = open_read_only(staged).and_then(|copy| {
-        snapshots::losing_credentials(&copy, live).map_err(failed(format!(
-            "reading the settings of {}",
-            staged.display()
-        )))
-    })?;
     let purged = snapshots::purge_for_restore(live, staged, now).map_err(|e| {
         Failure::Failed(format!(
             "removing deleted torrents from the copy {}: {e}",
@@ -518,7 +512,7 @@ fn purge_staged(live: &lodestar_store::rusqlite::Connection, staged: &Path, now:
             staged.display()
         )));
     }
-    crate::update::restore_scrub::log_lost_credentials(&lost);
+    crate::update::restore_scrub::log_unreadable_choices(live);
     sync_file(staged).map_err(failed(format!("syncing {}", staged.display())))
 }
 
@@ -695,6 +689,7 @@ mod tests {
         set(&config, Some("\"wg0\""));
         let text = summary(&config, &snap);
         assert!(text.contains(STAY) && !text.contains(WARNS), "{text}");
+        assert!(!text.contains("newer settings"), "{text}");
 
         // A snapshot of v0.5.1's schema.
         let old = dir.path().join("lodestar.pre-v13.1.db");
@@ -729,6 +724,7 @@ mod tests {
             assert!(text.contains(STAY), "{text}");
             assert_eq!(text.contains(WARNS), warns, "{saved:?} {file:?}: {text}");
             assert_eq!(text.contains("kill switch"), warns, "{text}");
+            assert!(text.contains("doesn't know some newer settings"), "{text}");
         }
     }
 
@@ -1068,11 +1064,10 @@ mod tests {
         assert_eq!(hashes(&config.db_path(), "torrents"), [vec![2; 20]]);
     }
 
-    /// An interrupted rollback leaves a source its route and its key; the
-    /// next one that finishes restores neither the earlier route nor the
-    /// key saved beside it.
+    /// An interrupted rollback leaves a source its route and its key, and
+    /// so does the next one, which finishes.
     #[test]
-    fn a_rollback_restores_no_key_for_a_source_whose_route_changed() {
+    fn a_rollback_keeps_a_sources_route_and_key() {
         use lodestar_store::{Store, StoreConfig};
         const ROUTE: &str = "sources.egress.prowlarr";
         const KEY: &str = "sources.secret.prowlarr/api_key";
@@ -1096,7 +1091,24 @@ mod tests {
         assert_eq!(saved(), [route.clone(), Some("now".into())]);
         let done = restore(&config, &snap, unix_now(), |_| Ok(true)).unwrap();
         assert!(done.is_some() && !stage.exists());
-        assert_eq!(saved(), [route, None]);
+        assert_eq!(saved(), [route, Some("now".into())]);
+    }
+
+    /// A source that signs in with an account is on, with its key, or off,
+    /// without one, as it is now.
+    #[test]
+    fn a_rollback_keeps_an_account_source_on_or_off() {
+        use crate::update::restore_scrub::fixture::{assert_account_source, save_account_source};
+        for on in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (config, snap) = deleted_after_snapshot(dir.path());
+            let db = config.db_path();
+            save_account_source(&snap.path, !on);
+            save_account_source(&db, on);
+            let done = restore(&config, &snap, unix_now(), |_| Ok(true)).unwrap();
+            assert!(done.is_some());
+            assert_account_source(&db, on);
+        }
     }
 
     /// The snapshot purge runs only on an open store, and a rollback

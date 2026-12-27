@@ -505,7 +505,10 @@ fn a_restored_copy_issues_no_purged_workers_id() {
     worker_counts(&store);
     exec(
         store.connection(),
-        "INSERT INTO settings (key, value) VALUES ('cluster.next_worker', '3')",
+        "INSERT INTO settings (key, value) VALUES
+             ('cluster.ca.current', 'v1 aa bb'),
+             ('cluster.server', 'v1 aa bb 9 cc'),
+             ('cluster.next_worker', '3')",
         [],
     );
     let snap = snapshot(&store, &db, real_now() - 2 * DAY);

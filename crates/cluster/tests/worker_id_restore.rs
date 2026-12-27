@@ -1,11 +1,12 @@
 //! Worker ids stay unique across a restore: a store rolled back to a
 //! snapshot (`snapshots::purge_for_restore`, which every restore path runs)
 //! never issues a worker id the store it replaced had issued, whether or
-//! not the snapshot's cluster was set up.
+//! not the snapshot's cluster was set up; and its cluster is the one the
+//! store had: who may connect, and who may not.
 
 use std::path::{Path, PathBuf};
 
-use lodestar_cluster::{ClusterError, Coordinator, JoinToken, KeyPair, WorkerId};
+use lodestar_cluster::{ClusterError, Coordinator, JoinError, JoinToken, KeyPair, WorkerId};
 use lodestar_integrations::SecretStore;
 use lodestar_store::rusqlite::Connection;
 use lodestar_store::snapshots::purge_for_restore;
@@ -179,4 +180,98 @@ fn a_copys_floor_stored_as_text_is_read_when_the_store_gives_none() {
         )
         .unwrap();
     assert_eq!(restore_and_join(&store, &snap), WorkerId(9));
+}
+
+/// Each certificate the cluster of the store at `path` knows: its worker,
+/// and whether it's revoked.
+fn certificates(path: &Path) -> Vec<(u32, bool)> {
+    let mut store = Store::open(path, StoreConfig::default()).unwrap();
+    let coord = Coordinator::open(&mut store, &secrets(), T0).unwrap();
+    (coord.certificates().iter())
+        .map(|c| (c.worker.0, c.revoked))
+        .collect()
+}
+
+#[test]
+fn a_restored_cluster_has_the_certificates_the_store_had() {
+    let dir = tempfile::tempdir().unwrap();
+    for before_cluster in [false, true] {
+        let dir = dir.path().join(before_cluster.to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let (mut store, snap) = issued_three(&dir, before_cluster);
+        let later = snapshot(&store, &dir.join("later.db"));
+        let mut coord = Coordinator::open(&mut store, &secrets(), T0).unwrap();
+        for worker in [1, 2] {
+            assert_eq!(coord.revoke(&mut store, WorkerId(worker)).unwrap(), 1);
+        }
+        let revoked = coord.revoked_serials();
+        let want = [(1, true), (2, true), (3, false)];
+        purge_for_restore(store.connection(), &snap, T0).unwrap();
+        assert_eq!(certificates(&snap), want, "{before_cluster}");
+        // And a restore of the restored store, over a copy from between.
+        let mut restored = Store::open(&snap, StoreConfig::default()).unwrap();
+        purge_for_restore(restored.connection(), &later, T0).unwrap();
+        assert_eq!(certificates(&later), want, "{before_cluster}");
+        let again = Coordinator::open(&mut restored, &secrets(), T0).unwrap();
+        assert_eq!(again.revoked_serials(), revoked);
+        assert_eq!(again.ca_fingerprint(), coord.ca_fingerprint());
+    }
+}
+
+#[test]
+fn a_join_token_used_since_is_used_in_the_restored_cluster() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("lodestar.db"), StoreConfig::default()).unwrap();
+    let mut coord = Coordinator::open(&mut store, &secrets(), T0).unwrap();
+    let token = coord.create_join_token(&mut store, "nas", T0).unwrap();
+    let token = JoinToken::parse(&token.expose()).unwrap();
+    let snap = snapshot(&store, &dir.path().join("snap.db"));
+    let key = KeyPair::generate().unwrap().public_key();
+    coord.redeem(&mut store, &token, &key, T0).unwrap();
+    purge_for_restore(store.connection(), &snap, T0).unwrap();
+    let mut restored = Store::open(&snap, StoreConfig::default()).unwrap();
+    let mut coord = Coordinator::open(&mut restored, &secrets(), T0).unwrap();
+    let other = KeyPair::generate().unwrap().public_key();
+    let again = coord.redeem(&mut restored, &token, &other, T0);
+    assert!(matches!(again, Err(JoinError::AlreadyUsed)), "{again:?}");
+}
+
+/// A certificate revoked, or a token used, in the copy only stays so.
+#[test]
+fn what_the_copys_cluster_revoked_stays_revoked() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("lodestar.db"), StoreConfig::default()).unwrap();
+    let mut coord = Coordinator::open(&mut store, &secrets(), T0).unwrap();
+    join(&mut store, &mut coord, "one");
+    let token = coord.create_join_token(&mut store, "nas", T0).unwrap();
+    let token = JoinToken::parse(&token.expose()).unwrap();
+    let copy = snapshot(&store, &dir.path().join("copy.db"));
+    let mut later = Store::open(&copy, StoreConfig::default()).unwrap();
+    let mut coord = Coordinator::open(&mut later, &secrets(), T0).unwrap();
+    assert_eq!(coord.revoke(&mut later, WorkerId(1)).unwrap(), 1);
+    let key = KeyPair::generate().unwrap().public_key();
+    coord.redeem(&mut later, &token, &key, T0).unwrap();
+    drop(later);
+    purge_for_restore(store.connection(), &copy, T0).unwrap();
+    assert_eq!(certificates(&copy), [(1, true)]);
+    let mut restored = Store::open(&copy, StoreConfig::default()).unwrap();
+    let mut coord = Coordinator::open(&mut restored, &secrets(), T0).unwrap();
+    let again = coord.redeem(&mut restored, &token, &key, T0);
+    assert!(matches!(again, Err(JoinError::AlreadyUsed)), "{again:?}");
+}
+
+/// A cluster that can't be read isn't put in the copy: a new one opens
+/// there, no earlier worker is in it, and its ids go on.
+#[test]
+fn a_cluster_that_cant_be_read_is_new_after_a_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, snap) = issued_three(dir.path(), false);
+    let damaged = store.connection().execute(
+        "UPDATE settings SET value = x'00' WHERE key = 'cluster.next_worker'",
+        [],
+    );
+    assert_eq!(damaged.unwrap(), 1);
+    purge_for_restore(store.connection(), &snap, T0).unwrap();
+    assert_eq!(certificates(&snap), []);
+    assert_eq!(restore_and_join(&store, &snap), WorkerId(4));
 }
