@@ -3,7 +3,7 @@
 	"look_nav_home": "Home",
 	"look_nav_activity": "Activity",
 	"look_nav_sources": "Sources",
-	"look_nav_filters": "Filters",
+	"look_nav_filters": "Rules",
 	"look_search_placeholder": "Search torrents",
 	"look_menu": "Menu",
 	"look_menu_admin": "Signed in as the administrator",
@@ -67,5 +67,8 @@
 	"look_scale": "Text size",
 	"look_scale_value": "{value}%",
 	"look_device": "Skin and text size are kept in this browser for now.",
-	"look_back": "Back to Settings"
+	"look_back": "Back to Settings",
+	"look_col_trackers": "Trackers",
+	"look_skin_own": "Use its own colors",
+	"look_skin_own_of": "{name}: use its own colors"
 }

@@ -55,7 +55,7 @@ const shoot = async (page: Page, name: string) => {
 	await page.evaluate(() => document.fonts.ready);
 	const png = await page.screenshot({ animations: 'disabled', caret: 'hide' });
 	await sharp(png)
-		.png({ palette: true, quality: 95, effort: 8 })
+		.png({ compressionLevel: 9 })
 		.toFile(join(OUT, `${name}.png`));
 };
 
@@ -100,6 +100,28 @@ for (const look of looks) {
 	});
 }
 
+// The skins that carry the most of their own colours, in those.
+for (const skin of ['retro-90s', 'futuristic'])
+	test.describe(`${skin} own`, () => {
+		test.use({
+			viewport: { width: 1440, height: 900 },
+			themeId: `skin-${skin}-dark`,
+			colorMode: 'dark'
+		});
+		test(`search-${skin}-own-colors-dark-1440`, async ({ page, go, mock }) => {
+			serveSearch(mock);
+			await dress(page, skin);
+			await go('/search?q=lantern+res%3A1080p');
+			await expect(page.getByTestId(FIRST)).toBeVisible({ timeout: 15_000 });
+			await wake(page);
+			await page.getByTestId(FIRST).click();
+			await expect(page.getByTestId('detail-files')).toBeVisible();
+			await page.mouse.move(0, 0);
+			await page.clock.runFor(2_000);
+			await shoot(page, `search-${skin}-own-colors-dark-1440`);
+		});
+	});
+
 test.describe('others', () => {
 	test.use({
 		viewport: { width: 1440, height: 900 },
@@ -116,6 +138,18 @@ test.describe('others', () => {
 		for (const n of [1, 2, 4]) await page.getByTestId(`table-select-${n}`).click();
 		await expect(page.getByTestId('bulk-bar')).toBeVisible();
 		await shoot(page, 'search-table-selection');
+	});
+	test('table fits', async ({ page, go, mock }) => {
+		serveSearch(mock);
+		await dress(page, 'modern');
+		await go('/search?q=lantern+res%3A1080p&view=table');
+		await expect(page.getByTestId('table-row-1')).toBeVisible({ timeout: 15_000 });
+		await wake(page);
+		for (const width of [2250, 1700, 1440, 1280, 1024, 768, 600, 390, 320]) {
+			await page.setViewportSize({ width, height: 900 });
+			const over = () => page.locator('.rt-scroll').evaluate((e) => e.scrollWidth - e.clientWidth);
+			await expect.poll(over, { message: `at ${width}` }).toBeLessThanOrEqual(0);
+		}
 	});
 	test('search-filters', async ({ page, go, mock }) => {
 		serveSearch(mock);

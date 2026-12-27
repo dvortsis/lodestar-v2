@@ -80,3 +80,16 @@
 	cursor: pointer;
 	font-weight: 600;
 }
+/* A skin's card, and under it the offer of its own colours. */
+.look-skin {
+	display: grid;
+	justify-items: center;
+	gap: var(--space-1);
+}
+.look-skin > .skin-card {
+	width: 100%;
+}
+.look-skin > .link-button[aria-pressed='true'] {
+	background: transparent;
+	color: var(--text);
+}

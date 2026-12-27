@@ -63,7 +63,7 @@
 		files: m.search_table_col_files,
 		seeders: m.seeders,
 		leechers: m.leechers,
-		trackers: m.trackers_reporting,
+		trackers: m.look_col_trackers,
 		discovered: m.discovered,
 		versions: m.search_collapse_versions
 	};
@@ -200,7 +200,9 @@
 						{@const field = SORT_FIELD[id]}
 						<th
 							scope="col"
+							class="rt-c-{id}"
 							class:rt-num={NUMERIC.has(id)}
+							title={id === 'trackers' ? m.trackers_reporting() : undefined}
 							aria-sort={field ? ariaSort(search.sort, field) : undefined}
 							data-testid="table-th-{id}"
 						>
@@ -258,7 +260,11 @@
 									>
 								</th>
 							{:else}
-								<td class:rt-num={NUMERIC.has(id)} data-testid="table-{id}-{i + 1}">
+								<td
+									class="rt-c-{id}"
+									class:rt-num={NUMERIC.has(id)}
+									data-testid="table-{id}-{i + 1}"
+								>
 									{#if id === 'raw'}
 										{#if rawName(hit)}<span class="rt-raw" title={hit.name}
 												>{showBidi(hit.name)}</span

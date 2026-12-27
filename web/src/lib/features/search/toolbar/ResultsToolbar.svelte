@@ -172,6 +172,18 @@
 		data-testid="select-mode"
 		onclick={toggle}><Icon name="check" size={16} /><span>{m.search_bulk_mode()}</span></button
 	>
+	<!-- On a phone the four views are one menu (kit/search/search.css shows one or the other). -->
+	<label class="pill pill-select look-view-menu">
+		<Icon name={VIEW_ICON[view]} size={16} /><span class="pill-value">{viewLabels[view]()}</span
+		><Icon name="chevronDown" size={16} />
+		<select
+			aria-label={m.look_view_label()}
+			value={view}
+			onchange={(e) => setView(e.currentTarget.value as View)}
+		>
+			{#each VIEWS as v (v)}<option value={v}>{viewLabels[v]()}</option>{/each}
+		</select>
+	</label>
 	<div class="view-toggles" role="group" aria-label={m.look_view_label()} data-testid="view-select">
 		{#each VIEWS as v (v)}
 			<button

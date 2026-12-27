@@ -292,9 +292,13 @@
 			<p class="muted">{m.look_skin_lead()}</p>
 			<Skins
 				{dark}
-				onskin={(to, from) => {
+				theme={prefs.theme}
+				locked={locked('theme')}
+				onskin={(to, from, own) => {
 					// Who chose the skin's own colours keeps doing so.
-					if (prefs.theme === `skin-${from}`) void change({ theme: `skin-${to}` });
+					if (own) void change({ theme: `skin-${to}`, theme_dark: '' });
+					else if (to !== from && prefs.theme === `skin-${from}`)
+						void change({ theme: `skin-${to}` });
 				}}
 			/>
 		</section>

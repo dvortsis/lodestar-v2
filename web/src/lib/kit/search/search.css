@@ -97,6 +97,19 @@
 	border-color: var(--border-soft);
 }
 
+.view-controls > .look-view-menu {
+	display: none;
+}
+@media (width < 480px) {
+	.view-controls > .view-toggles {
+		display: none;
+	}
+	.view-controls > .look-view-menu {
+		display: inline-flex;
+		margin-inline-start: auto;
+	}
+}
+
 /* ---- Filters: every facet at once, in columns, instead of a third column beside the rows ---- */
 .look-filters {
 	width: min(64rem, calc(100vw - 2rem));

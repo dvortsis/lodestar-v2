@@ -88,6 +88,7 @@
 			>
 		</form>
 	{/if}
+	<span class="bar-art" aria-hidden="true"></span>
 	<div class="status-widgets">
 		{#if statusRef.Pill && statusRef.current}
 			<statusRef.Pill status={statusRef.current} />

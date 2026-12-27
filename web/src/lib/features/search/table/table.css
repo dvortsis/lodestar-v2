@@ -29,7 +29,6 @@
 }
 .rt-table {
 	width: 100%;
-	min-width: max-content;
 	border-collapse: separate;
 	border-spacing: 0;
 	font-size: var(--text-body);
@@ -59,7 +58,10 @@
 	text-align: end !important;
 }
 .rt-name {
-	max-width: calc(var(--spacing) * 96);
+	/* It takes what the other columns leave. */
+	width: 100%;
+	min-width: 11rem;
+	max-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	font-weight: var(--font-weight-medium);
@@ -128,4 +130,44 @@
 	white-space: nowrap;
 	font-family: var(--font-mono);
 	font-size: var(--text-caption);
+}
+
+/* Where there's no room, columns leave, the least important first; the details have them all. */
+.rt-scroll {
+	container: rt / inline-size;
+}
+@container rt (width < 78rem) {
+	.rt-c-trackers {
+		display: none;
+	}
+}
+@container rt (width < 72rem) {
+	.rt-c-versions {
+		display: none;
+	}
+}
+@container rt (width < 66rem) {
+	.rt-c-raw {
+		display: none;
+	}
+}
+@container rt (width < 46rem) {
+	.rt-c-res,
+	.rt-c-leechers {
+		display: none;
+	}
+}
+@container rt (width < 38rem) {
+	.rt-c-files,
+	.rt-c-type {
+		display: none;
+	}
+}
+@container rt (width < 28rem) {
+	.rt-c-discovered {
+		display: none;
+	}
+	.rt-name {
+		min-width: 7rem;
+	}
 }

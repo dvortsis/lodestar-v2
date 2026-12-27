@@ -109,7 +109,13 @@ function convert(selector, used) {
 		).first.nodes;
 		sel.nodes.splice(end, 0, ...scope);
 	}
-	return { text: String(sel).trim(), skins };
+	// The skins' picture in the top bar gets a place of its own (TopBar.svelte, frame.css).
+	return {
+		text: String(sel)
+			.trim()
+			.replace(/\.top-bar::before/g, '.bar-art::before'),
+		skins
+	};
 }
 
 const rename = (v) => v.replace(/--border(?![\w-])/g, '--k-border');

@@ -74,9 +74,9 @@
 		color: var(--footer-muted);
 	}
 	/* Modern's dark frame is a fixed navy in the kit, beside whatever palette is on. Here it is the
-	   palette's own page colour, darker. */
+	   palette's own page colour, a little darker. */
 	[data-skin='modern'][data-scheme='dark'] {
-		--chrome-bg: color-mix(in oklab, var(--bg) 62%, black);
+		--chrome-bg: color-mix(in oklab, var(--bg) 84%, black);
 		--chrome-text: var(--text);
 		--chrome-muted: var(--muted);
 		--chrome-hover: var(--surface);
@@ -111,6 +111,29 @@
 }
 .global-search .kbd-chip {
 	order: 1;
+}
+/* A skin's picture in the top bar has the free room between the search and the widgets, so that it
+   never lies under a control (scripts/kit.mjs moves the skins' rule here). */
+.top-bar > .global-search {
+	flex-grow: 100;
+}
+.top-bar > .bar-art {
+	position: relative;
+	flex: 1 1 0;
+	align-self: stretch;
+	min-width: 0;
+	overflow: hidden;
+}
+.bar-art::before {
+	max-width: 100%;
+}
+[data-skin='retro-90s'] .bar-art::before {
+	width: 100%;
+}
+@media (width < 768px), (forced-colors: active) {
+	.top-bar > .bar-art {
+		display: none;
+	}
 }
 .kit > .top-bar {
 	position: sticky;

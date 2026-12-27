@@ -3,7 +3,7 @@
 	"look_nav_home": "主页",
 	"look_nav_activity": "活动",
 	"look_nav_sources": "来源",
-	"look_nav_filters": "过滤器",
+	"look_nav_filters": "规则",
 	"look_search_placeholder": "搜索种子",
 	"look_menu": "菜单",
 	"look_menu_admin": "已以管理员身份登录",
@@ -67,5 +67,8 @@
 	"look_scale": "文字大小",
 	"look_scale_value": "{value}%",
 	"look_device": "皮肤和文字大小目前保存在此浏览器中。",
-	"look_back": "返回设置"
+	"look_back": "返回设置",
+	"look_col_trackers": "Tracker",
+	"look_skin_own": "使用自带的颜色",
+	"look_skin_own_of": "{name}：使用自带的颜色"
 }
