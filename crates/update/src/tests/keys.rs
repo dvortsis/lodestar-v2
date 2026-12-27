@@ -49,6 +49,36 @@ fn a_lists_signer_is_named_current_or_not() {
     assert!(crate::listed(&envelope(&forged, None), &emb, &none).is_err());
 }
 
+/// Statements are taken in order, up to the first that the recovery key
+/// didn't sign or that doesn't follow; those already known count as none.
+#[test]
+fn statements_count_as_far_as_the_recovery_key_signed_them() {
+    let t = trust();
+    let emb = t.embedded(vec![]);
+    let key = |n| TestKey::new(n).public();
+    let by = |signer: &TestKey, seq, n| statement(signer, seq, Role::Release, &key(n), T);
+    let (one, two) = (by(&t.recovery, 1, 5), by(&t.recovery, 2, 6));
+    let forged = by(&TestKey::new(7), 2, 8);
+    let gap = by(&t.recovery, 3, 9);
+    for (list, seq) in [
+        (vec![], 0),
+        (vec![one.clone()], 1),
+        (vec![one.clone(), two.clone()], 2),
+        (vec![one.clone(), forged.clone(), two.clone()], 1),
+        (vec![one.clone(), gap.clone()], 1),
+        (vec![two.clone(), one.clone()], 0),
+        (vec![forged], 0),
+    ] {
+        let mut chain = Chain::embedded(&emb).unwrap();
+        assert_eq!(chain.extend_signed(&list) as u64, seq);
+        assert_eq!(chain.seq(), seq);
+        assert_eq!(chain.extend_signed(&list), 0);
+        // The rest can still follow.
+        chain.extend_signed(&[one.clone(), two.clone()]);
+        assert_eq!(chain.seq(), 2);
+    }
+}
+
 #[test]
 fn a_recovery_signed_rotation_shuts_the_old_key_out() {
     let t = trust();
