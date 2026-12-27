@@ -249,7 +249,7 @@ impl Fixture {
         let cookie = cookie.split(';').next().unwrap().to_string();
         // The first crawl waits for this answer.
         if uri == "/api/v1/setup" {
-            let answer = req(
+            let answer = self::req(
                 "POST",
                 "/api/v1/crawler/start",
                 &cookie,
