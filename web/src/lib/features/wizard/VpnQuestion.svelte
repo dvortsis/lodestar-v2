@@ -80,7 +80,7 @@
 				// is in use.
 				if (!vpn || !picked) return now;
 				return post().catch((e2: unknown) => {
-					unknown = !refused(e2);
+					unknown = true; // the first one may have been saved
 					throw e2;
 				});
 			});

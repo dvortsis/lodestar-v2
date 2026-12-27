@@ -543,7 +543,7 @@ Lodestar checks every new version after it installs, and this check is called [p
 - **Service:** the new service must reach Running within 5 minutes, then stay running for 60 seconds. If not, the helper restores your library from the snapshot taken before the update, if the update took one. It then reinstalls the previous version and starts the service.
 - **Portable:** the new copy must start, open your library, answer a search, listen on its web port and report healthy within 5 minutes. If not, or if it keeps crashing at start, Lodestar puts `previous.exe` back and starts the old version. It restores the snapshot too, if the update took one.
 
-If the update took a snapshot, the rollback restores it: your library goes back, and your choices stay ([what a rollback brings back](#what-a-rollback-brings-back)). The search index is built again, so a search can miss results for a while. A version that failed is skipped, so Lodestar doesn't offer it again. Wait for the next release.
+If the update took a snapshot, the rollback restores it, and your library goes back to before the update. Newer than v0.6.1, your settings and other choices stay as they are now. With v0.6.1, most settings go back too ([what a rollback brings back](#what-a-rollback-brings-back)). The search index is built again, so a search can miss results for a while. A version that failed is skipped, so Lodestar doesn't offer it again. Wait for the next release.
 
 What you see:
 
@@ -554,12 +554,12 @@ What you see:
 **Roll back by hand.** On the MSI service, an update that passed its health check can be undone. **Settings → Updates** then offers **Roll back to** the version you ran before, in the **Danger zone**.
 
 1. Take a [backup](03-keep-lodestar-safe.md#37-back-up-and-restore) first.
-2. Select **Roll back to** *version* and confirm with your password. The dialog says whether your library goes back to its state from before the update, and how many torrents that removes.
+2. Select **Roll back to** *version* and confirm with your password. The dialog says whether your library goes back to its state from before the update, and how many torrents that removes. With v0.6.1, most settings go back too.
    **Result:** the page stops answering while the update helper stops the service. It restores your library from the update's snapshot, if there is one, and reinstalls the previous version. Then it starts the service again. This takes a few minutes.
 
 The update history then says that you rolled the update back. An older version without **Roll back** leaves that out. The version you left isn't offered again; the next release is.
 
-**Do you use a [VPN](glossary.md#vpn)?** A version older than 0.6 can't hold crawling to a [VPN interface](glossary.md#vpn-interface). Turn on your VPN's **kill switch** before you go back to one. Such a version doesn't know some newer settings either. They apply again when you update.
+**Do you use a [VPN](glossary.md#vpn)?** A version older than 0.6 can't hold crawling to a [VPN interface](glossary.md#vpn-interface). Turn on your VPN's **kill switch** before you go back to one. Such a version doesn't know some newer settings either. They apply again when you update. Check your **Alerts** as well: one whose search the older version can't read gets its search from before the update back, and is paused. It stays paused after you update again.
 
 Roll back is offered only for the last update the update helper installed, while the previous version's installer is kept. If that update changed your library's format, its snapshot (kept for 90 days) must still be there too. Otherwise the **Danger zone** isn't shown, and the command below says why.
 
@@ -578,16 +578,16 @@ This applies when a rollback restores a snapshot. An update that didn't change y
 
 | | After the rollback |
 |---|---|
-| **Torrents, collections and marks on torrents** | As before the update. What was added since is lost. A torrent you deleted since stays deleted. |
-| **Alerts** | One added since is lost, and one you deleted stays deleted. One you still have keeps the settings it has now. |
-| **API keys** | One created since is lost, so create it again. One you revoked stays revoked. |
+| **Torrents, collections and marks on torrents** | As before the update. What was added since is lost. A torrent or collection you deleted since stays deleted. |
+| **Alerts** | One added since is lost, and one you deleted stays deleted. One you still have stays as it is now, also if you paused it or changed its channels since. |
+| **API keys** | One created since is lost: create it again, and enter it in the app that used it. One you revoked stays revoked. |
 | **Settings, sources, connected apps, companions and workers** | As they are now, with their passwords and keys. |
-| **Filter rules, blocklists, exceptions and *Always allow*** | As they are now. |
-| **Child-safety rules** | A rule you switched off since comes back on. |
+| **Filter rules, other blocklists, exceptions and *Always allow*** | As they are now. |
+| **Child-safety rules, and blocklists that are part of the locked floor** | These only get stricter. One you switched off or removed since comes back. |
 
-**With v0.6.1,** most settings go back too. Your VPN interface and each source's network setting stay as they are now. Check the rest after the rollback, your filter rules and sources above all.
+**With v0.6.1,** most settings go back to what they were before the update. Your VPN interface, each source's and companion's own network setting and your webhook tokens stay as they are now. Check your settings after the rollback.
 
-The version that does the rollback decides which of the two applies. On Windows, the dialog of **Roll back to** says which.
+**Which of the two applies?** On Windows, the version you're leaving does the rollback. Going back from v0.6.1 follows the v0.6.1 rule. Going back to v0.6.1 from a newer version follows the table. The dialog of **Roll back to** says which.
 
 An administrator can ask for the same rollback from a command prompt opened with **Run as administrator**: `"C:\Program Files\Lodestar\lodestar.exe" rollback --update`. It says what it would do and asks before it goes ahead.
 

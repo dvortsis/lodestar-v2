@@ -381,17 +381,27 @@ the `hot/` folder is a subfolder of it, not a separate place.
       filter rules, blocklists, exceptions and *Always allow*; and the settings
       of an alert that both stores have.
     - **Goes back:** torrents, collections, marks on torrents, and alerts and
-      API keys added since. What you deleted or revoked since stays deleted or
-      revoked.
-    - **Only gets stricter:** the child-safety core. A core rule switched off
-      since comes back on.
-    - **A choice that can't be read** gets a safe value instead, or is refused
-      when it's used. The log says which kind of setting it was
-      (`update.rollback_choice_unreadable`): check your settings then.
+      API keys added since. Torrents, alerts, collections and API keys you
+      deleted since stay deleted, and keys you revoked stay revoked.
+    - **Only gets stricter:** the child-safety core, with the blocklists that
+      are part of the locked floor. One switched off or removed since comes
+      back.
+    - **A setting that can't be read** isn't kept. A safe value is used
+      instead, and the log says which kind it was
+      (`update.rollback_choice_unreadable`): check your settings then. If the
+      cluster's records can't be read, its workers join again. A saved
+      credential that can't be read is refused when it's used. With a VPN
+      interface that can't be read, Lodestar doesn't start.
     - **Going back to a version before v0.6.0:** it doesn't know some newer
-      settings, and skips them. They apply again after the next update.
-    - **v0.6.1** keeps only some of this: most settings go back with the
-      snapshot. The VPN interface and each source's network setting stay.
+      settings, and skips them. They apply again after the next update. An
+      alert whose search it can't read gets its search from before the update
+      back, and is paused. It stays paused after the next update.
+    - **The version that runs the restore decides.** For an update that
+      Lodestar installed itself on Linux, that's the version of the base
+      install or image, not the update's.
+    - **With v0.6.1,** most settings go back with the snapshot. The VPN
+      interface, each source's and companion's own network setting and the
+      webhook tokens stay.
   - **Snapshots get the same clean-up as the database.** Every hour while
     it runs, Lodestar also removes from the snapshots (and the copies
     rollbacks keep) the expired quarantine entries (with their hidden
