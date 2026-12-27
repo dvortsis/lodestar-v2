@@ -1322,3 +1322,10 @@ Answering the runner's four questions from the audit, each with its recommendati
 - 2026-12-27T09:34Z: #1834 M8-PERF-2b merged. After G-cr-qual-2's end: Bench 10M on main with smoke_only (bench loop unpaused first).
 - 2026-12-27T10:45Z: X-filter17-fix pushed at 4df4d3d2; first fresh review done, one round of fixes under way. Main green at 6f121c59.
 - 2026-12-27T11:28Z: X-sec-PURGE-H4 written and tested locally; size limit "Settings logging event names, pipeline" 3,960 to 4,100 B granted.
+- 2026-12-27T13:00Z: #1836 X-macos-local-login-tests open. X-source-says-listener given to slot 7 (a source that can't reach a program on this computer says why); needs a slices.yaml entry, R-v1-cut's deps in r66/r67 if step 0 confirms it.
+- 2026-12-27T13:03Z: X-source-says-listener step 0 approved, all four parts (about 700 lines): the row and the log name the refusal; the approval of a program on this computer works for the Prowlarr/Jackett source too (password, one listener, one port); a client used as a source says it as well; guide 8.7/8.8. Tell the owner with 1.0: an approval can now be kept for that source's port. Belongs in R-v1-cut's deps (r66).
+- 2026-12-27T13:05Z: X-store02-pipe02-fix read once by a fresh reviewer at 1a5f5965; one round of fixes and tests. X-sec-SD-25 with a fresh reviewer.
+- 2026-12-27T13:33Z: #1836 X-macos-local-login-tests merged; the macOS tests passed in full on its branch
+- 2026-12-27T14:57Z: #1837 X-sec-SD-25 merged
+- 2026-12-27T15:11Z: X-sec-PURGE-H4 read once by a fresh reviewer; one round of fixes and tests.
+- 2026-12-27T15:37Z: the first complete Gates v1 run is green: crash simulation, relevance and all eight fuzz parts, on main 0b31917b. Main green at 4bfd7e16. #1838 X-source-says-listener open, with a reviewer.
