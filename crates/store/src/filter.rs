@@ -2322,7 +2322,7 @@ impl Store {
     /// Whether nothing is left in the WAL.
     fn try_scrub_wal(&self) -> bool {
         #[cfg(test)]
-        crate::tests::panic_after_commit("scrub");
+        crate::tests::panic_where("scrub");
         let _ = self
             .conn
             .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));

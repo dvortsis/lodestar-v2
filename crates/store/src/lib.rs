@@ -3409,12 +3409,12 @@ mod tests {
     use super::*;
 
     thread_local! {
-        static PANICS_AFTER_COMMIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static PANICS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static PANICKED: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
-    pub(crate) fn panic_after_commit(what: &'static str) {
-        if PANICS_AFTER_COMMIT.with(|p| p.get()) {
+    pub(crate) fn panic_where(what: &'static str) {
+        if PANICS.with(|p| p.get()) {
             PANICKED.with(|p| p.borrow_mut().push(what));
             panic!("injected");
         }
@@ -3454,10 +3454,10 @@ mod tests {
             }],
             ..WriteBatch::default()
         };
-        PANICS_AFTER_COMMIT.with(|p| p.set(true));
+        PANICS.with(|p| p.set(true));
         let written = store.write(&batch);
         store.scrub_wal();
-        PANICS_AFTER_COMMIT.with(|p| p.set(false));
+        PANICS.with(|p| p.set(false));
         written.unwrap();
         assert_eq!(PANICKED.with(|p| p.take()), ["fold", "scrub"]);
         assert!(store.scrub_pending);
@@ -3472,6 +3472,69 @@ mod tests {
         assert_eq!(busy, schema::BUSY_TIMEOUT.as_millis() as i64);
         store.scrub_wal();
         assert!(!store.scrub_pending);
+    }
+
+    /// A stored torrent whose file list panics when it's read for its
+    /// signature is held all the same, without one.
+    #[test]
+    fn a_hold_is_written_when_its_list_panics() {
+        use lodestar_bencode::{OwnedValue, to_vec};
+        for panics in [false, true] {
+            let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+            let source = store.register_source("dht", "1", 0).unwrap();
+            let raw = to_vec(&OwnedValue::Dict(
+                [
+                    (b"length".to_vec(), OwnedValue::Int(900 << 20)),
+                    (b"name".to_vec(), OwnedValue::Bytes(b"Garden Tour".to_vec())),
+                    (b"piece length".to_vec(), OwnedValue::Int(1 << 20)),
+                    (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 20])),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+            let info = Info::parse(&raw).unwrap();
+            let put = store.insert(&[NewTorrent {
+                info: &info,
+                raw_info: Some(&raw),
+                discovered_at: 1,
+                metadata_at: 1,
+                extra_flags: 0,
+                source,
+            }]);
+            let id = put.unwrap()[0].id();
+            let hashes = [info.primary_hash().0];
+            let refiled = Refiled {
+                id,
+                filtered: Filtered {
+                    hashes: &hashes,
+                    rule: "CS-0a",
+                    action: 0,
+                    held: Some(Held::Quarantine),
+                    sealed: None,
+                    evidence: &[],
+                    at: 1,
+                    expires_at: 10,
+                    adult_hold: false,
+                },
+                flags: 0,
+            };
+            let generation = store.class_gen().unwrap();
+            PANICS.with(|p| p.set(panics));
+            let done = store.set_marks_rejudged(generation, &[refiled], &[]);
+            PANICS.with(|p| p.set(false));
+            assert!(done.unwrap().is_some());
+            assert_eq!(PANICKED.with(|p| p.take()).contains(&"list"), panics);
+            assert!(store.torrent_any(id).unwrap().is_none());
+            let sig: Option<i64> = store
+                .conn
+                .query_row(
+                    "SELECT sig FROM quarantine WHERE hash = ?1",
+                    [&hashes[0][..]],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(sig.is_none(), panics);
+        }
     }
 
     #[test]

@@ -183,7 +183,7 @@ fn give_up(conn: &Connection) -> Result<()> {
 pub(crate) fn fold_large(conn: &mut Connection) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         #[cfg(test)]
-        crate::tests::panic_after_commit("fold");
+        crate::tests::panic_where("fold");
         fold_from(conn, FOLD_AT);
     }));
 }
