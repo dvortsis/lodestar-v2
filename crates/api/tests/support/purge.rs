@@ -206,6 +206,7 @@ impl OpsApi for StoreOps {
         &self,
         _: u8,
         _: Vec<(String, Option<Secret>)>,
+        _: Option<Vec<String>>,
     ) -> BoxFuture<'_, Result<Source, OpsError>> {
         unreachable!("not these routes")
     }

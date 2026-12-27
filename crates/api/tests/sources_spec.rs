@@ -225,6 +225,7 @@ impl OpsApi for StoreOps {
         &self,
         id: u8,
         changes: Vec<(String, Option<Secret>)>,
+        _: Option<Vec<String>>,
     ) -> BoxFuture<'_, Result<Source, OpsError>> {
         Box::pin(async move {
             for (name, value) in changes {

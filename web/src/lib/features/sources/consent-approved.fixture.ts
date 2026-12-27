@@ -1,6 +1,7 @@
 // A copy of the approved consent texts: `docs/decisions/2026-11-02-SRC-4.md` "Draft consent texts"
-// with owner §2.49's one change to the Account text applied. Kept apart from en.json on purpose, so
-// a reworded message fails `dialogs.test.ts` until the owner has approved the new wording. Each text
+// with owner §2.49's one change to the Account text and the owner's correction of 2026-12-27 to it
+// (`2026-12-26-X-consent-gate-lift-account.md`). Kept apart from en.json on purpose, so a reworded
+// message fails `dialogs.test.ts` until the owner has approved the new wording. Each text
 // is `title`, the paragraphs and bullets in page order (`**bold**` marks stay), then the button.
 // `{name}`, `{egress}` and `{network}` are filled in from the API. `{hosts}` is the full address list
 // (`Source.endpoints`) in a mono face, as the acknowledgement covers whole addresses.
@@ -17,7 +18,7 @@ export const approved = {
 		lines: [
 			'{name} signs in with your account.',
 			"Enter the credentials {name} needs. Lodestar encrypts them on this server and uses them only to talk to {hosts}. They're never shown again, written to logs, included in a settings export or sent anywhere else. You can remove them at any time, and purging the source deletes them.",
-			"Results found only through your account stay on this server: Lodestar never shares them through Torznab, Stremio, exports or public peer finding, because private trackers usually forbid it. If a public source reports the same torrent, it's treated as public."
+			'Results from private indexers stay on this server: Lodestar never shares them through Torznab, Stremio, exports or public peer finding, because private trackers usually forbid it. Results from public indexers are treated as public, and so is a private one that a public source also reports.'
 		],
 		buttons: ['Save and turn on', 'Cancel']
 	},

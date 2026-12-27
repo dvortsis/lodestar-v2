@@ -113,9 +113,7 @@ test.describe('keyboard: Sources account and purge', () => {
 			name: 'Private Tracker signs in with your account.'
 		});
 		await expect(dialog).toBeVisible();
-		await expect(dialog).toContainText(
-			'Results found only through your account stay on this server'
-		);
+		await expect(dialog).toContainText('Results from private indexers stay on this server');
 		const key = dialog.getByLabel('API key');
 		await expect(key).toHaveAttribute('type', 'password');
 		await expect(key).toHaveValue('');
@@ -192,6 +190,49 @@ test.describe('keyboard: Sources account and purge', () => {
 		await expectNoA11yViolations(page);
 		await page.keyboard.press('Enter');
 		await expect(dialog).toBeHidden();
+	});
+
+	test('Without a saved address, the Account dialog leads to the settings', async ({
+		page,
+		go,
+		kbd
+	}) => {
+		sources = [
+			dht,
+			source({
+				...tracker,
+				id: 6,
+				name: 'Indexer',
+				endpoints: [],
+				editable: ['config', 'enabled', 'priority'],
+				config_schema: {
+					type: 'object',
+					required: ['url'],
+					properties: { url: { type: 'string', title: 'Address' } }
+				}
+			})
+		];
+		await go('/settings/sources');
+		const toggle = page.getByRole('switch', { name: 'Use this source: Indexer' });
+		await kbd.tabTo(toggle, 60);
+		await kbd.press('Space');
+		const consent = page.getByRole('dialog', { name: 'Indexer signs in with your account.' });
+		await expect(consent.getByTestId('consent-no-address')).toBeVisible();
+		await expect(consent.getByTestId('consent-confirm')).toBeDisabled();
+		await expectNoA11yViolations(page);
+		await consent.getByTestId('consent-set-address').focus();
+		await page.keyboard.press('Enter');
+		const settings = page.getByRole('dialog', { name: 'Indexer settings' });
+		await expect(settings.getByLabel('Address')).toBeVisible();
+		await expect(consent).toBeHidden();
+		// Focus is in the new dialog, and goes back to the page when it closes.
+		await expect
+			.poll(() => settings.evaluate((d) => d.contains(document.activeElement)))
+			.toBe(true);
+		await page.keyboard.press('Escape');
+		await expect(settings).toBeHidden();
+		await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).not.toBe('BODY');
+		expect(creds).toEqual([]);
 	});
 
 	test('Purge shows the counts before the password is asked', async ({ page, go, kbd }) => {

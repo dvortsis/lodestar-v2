@@ -76,7 +76,7 @@
 	"sources_cx_external_confirm": "Turn on {name}",
 	"sources_cx_account_title": "{name} signs in with your account.",
 	"sources_cx_account_p1": "Enter the credentials {name} needs. Lodestar encrypts them on this server and uses them only to talk to {hosts}. They're never shown again, written to logs, included in a settings export or sent anywhere else. You can remove them at any time, and purging the source deletes them.",
-	"sources_cx_account_p2": "Results found only through your account stay on this server: Lodestar never shares them through Torznab, Stremio, exports or public peer finding, because private trackers usually forbid it. If a public source reports the same torrent, it's treated as public.",
+	"sources_cx_account_p2": "Results from private indexers stay on this server: Lodestar never shares them through Torznab, Stremio, exports or public peer finding, because private trackers usually forbid it. Results from public indexers are treated as public, and so is a private one that a public source also reports.",
 	"sources_cx_account_confirm": "Save and turn on",
 	"sources_cx_restricted_title": "{name} can expose you to legal risk.",
 	"sources_cx_restricted_p1": "{name} reaches sources that may index copyrighted or otherwise restricted material, or it announces your IP address to other peers. Depending on where you live, using it can break the law or your internet provider's terms, and other people can see that your address took part.",
@@ -181,8 +181,13 @@
 	"sources_consent_open": "Open",
 	"sources_legend_open": "No badge. Turns on with its switch.",
 	"sources_legend_external": "Contacts public web services. You see the addresses it contacts before it turns on.",
-	"sources_legend_account": "Uses your account or API key with another service. It asks for your credentials, which are stored encrypted, and its results stay on this server.",
+	"sources_legend_account": "Uses your account or API key with another service. It asks for your credentials, which are stored encrypted, and results from private indexers stay on this server.",
 	"sources_legend_restricted": "Carries more legal risk. It asks for your consent first. A VPN is strongly advised.",
 	"sources_legend_overlay": "Joins another network, such as I2P or IPFS. It asks for your consent first, a VPN is advised, and what it found can be purged in one step.",
-	"sources_filter_count_one": "Showing {shown} of 1 source"
+	"sources_filter_count_one": "Showing {shown} of 1 source",
+	"sources_cx_unsure": "Couldn't reach Lodestar. Your details may have been saved.",
+	"sources_cx_purging": "A purge is running for this source.",
+	"sources_cx_refused": "The change was refused ({code}).",
+	"sources_cx_no_address": "{name} has no address yet. Set it in this source's settings first, then turn the source on.",
+	"sources_cx_set_address": "Set the address"
 }
