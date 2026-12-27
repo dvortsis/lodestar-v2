@@ -59,12 +59,63 @@ describe('VpnQuestion', () => {
 		expect(t.bodies).toEqual([{ vpn: false }]);
 	});
 
+	const lost = { status: 502, body: { error: { code: 'bad_gateway', message: 'no' } } };
+
 	it('says so when the answer was not saved, and stays', async () => {
-		const t = show(START, {});
+		const t = show(START, {
+			'POST /crawler/start': lost,
+			'GET /crawler/start': { body: START }
+		});
 		await fireEvent.click(button('No, start now'));
 		expect((await screen.findByRole('alert')).textContent).toContain("Your answer wasn't saved");
 		expect(t.started).not.toHaveBeenCalled();
 		expect(t.later).not.toHaveBeenCalled();
+	});
+
+	it('goes on when only the reply was lost', async () => {
+		const t = show(START, {
+			'POST /crawler/start': lost,
+			'GET /crawler/start': { body: { ...START, waiting: false } }
+		});
+		await fireEvent.click(button('No, start now'));
+		await waitFor(() => expect(t.started).toHaveBeenCalledOnce());
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('goes to the restart when only the reply was lost, once the server confirms the connection', async () => {
+		const t = show(START, {
+			'POST /crawler/start': lost,
+			'GET /system': { body: system(false, 'Close Lodestar and start it again.') }
+		});
+		// The second time it answers: the connection is the one in use after the restart.
+		t.at['GET /crawler/start'] = { body: HELD };
+		await fireEvent.click(button('Yes'));
+		await fireEvent.click(screen.getByLabelText('wg0 (10.8.0.2)'));
+		const posts = () => t.sent.filter((s) => s === 'POST /crawler/start').length;
+		const click = fireEvent.click(button('Start crawling'));
+		await waitFor(() => expect(posts()).toBeGreaterThan(0));
+		t.at['POST /crawler/start'] = { body: HELD };
+		await click;
+		await screen.findByText('Close Lodestar and start it again.');
+		expect(posts()).toBe(2);
+		expect(t.started).not.toHaveBeenCalled();
+	});
+
+	it('says it is not known when the server does not reply at all', async () => {
+		const t = show(START, { 'POST /crawler/start': lost, 'GET /crawler/start': lost });
+		await fireEvent.click(button('No, start now'));
+		const alert = await screen.findByRole('alert');
+		expect(alert.textContent).toContain("isn't known whether your answer was saved");
+		expect(alert.textContent).not.toContain("hasn't started");
+		expect(t.started).not.toHaveBeenCalled();
+	});
+
+	it('points to the other connections when none looks like a VPN', async () => {
+		show({ ...START, interfaces: START.interfaces.slice(1) }, {});
+		await fireEvent.click(button('Yes'));
+		expect(screen.getByTestId('vpn-none').textContent).toContain(
+			'look under Show other connections'
+		);
 	});
 
 	it('gives the reason when the server refuses the choice', async () => {

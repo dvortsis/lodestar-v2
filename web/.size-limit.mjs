@@ -2761,8 +2761,8 @@ export default [
 	// X-setup-vpn-first (runner grant, 2026-12-27: measured + 100 B): 65,000 → 65,251 B, measured 65,151 B: the Network step says that its check waits.
 	entry('Wizard steps (on demand)', wizardLazy, '65251 B'),
 	// X-setup-vpn-first: the question, the restart its answer can need, and why the VPN holds the crawl.
-	// Limit: measured 10,550 B + 100 B, of which 4,972 B are the question's own chunk; the rest is shared.
-	entry('First-crawl question (on demand)', vpnQuestionLazy, '10650 B'),
+	// Limit: measured 10,799 B + 100 B, of which 5,218 B are the question's own chunk; the rest is shared.
+	entry('First-crawl question (on demand)', vpnQuestionLazy, '10899 B'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:

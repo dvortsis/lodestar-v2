@@ -34,6 +34,8 @@
 	let failed = $state(false);
 	/** The server's own reason for refusing it, such as a name it can't use. */
 	let why = $state('');
+	/** The server didn't say whether it saved the answer. */
+	let unknown = $state(false);
 	let looked = $state(false);
 	// Answered elsewhere meanwhile: the connection picked here isn't in use.
 	let late = $state(false);
@@ -47,16 +49,17 @@
 	let Restarting = $state.raw<Component<Waiting>>();
 	let restarting = $state.raw<Waiting>();
 
+	const refused = (e: unknown) => e instanceof ApiError && e.status >= 400 && e.status < 500;
 	async function run(what: 'answer' | 'again' | 'restart', go: () => Promise<void>) {
 		if (busy) return;
 		busy = what;
-		failed = looked = false;
+		failed = looked = unknown = false;
 		try {
 			await go();
 		} catch (e) {
 			late = e instanceof ApiError && e.code === 'already_answered';
 			failed = !late;
-			why = e instanceof ApiError && e.status >= 400 && e.status < 500 ? e.message : '';
+			why = refused(e) ? (e as ApiError).message : '';
 		} finally {
 			busy = undefined;
 		}
@@ -64,7 +67,19 @@
 	const send = (vpn: boolean) =>
 		run('answer', async () => {
 			const chosen = vpn && picked ? { interface: picked } : {};
-			const next = await api.post('/crawler/start', { body: { vpn, ...chosen } });
+			const post = () => api.post('/crawler/start', { body: { vpn, ...chosen } });
+			const next = await post().catch(async (e: unknown) => {
+				// Refused: nothing was saved. Else the reply was lost, and the server still ends what it
+				// began: ask it what holds now.
+				if (refused(e)) throw e;
+				unknown = true;
+				const now = await api.get('/crawler/start');
+				unknown = false;
+				if (now.waiting) throw e;
+				// Closed, but maybe by another answer: the same one again says whether this connection
+				// is in use.
+				return vpn && picked ? post() : now;
+			});
 			if (next.restart_required) {
 				await toRestart(next);
 				await restart();
@@ -181,7 +196,10 @@
 				<p>{m.wizard_vpn_pick()}</p>
 				<div role="radiogroup" aria-labelledby="vpn-how" class="flex flex-col gap-3">
 					{#each tunnels as c (c.name)}{@render option(c)}{:else}
-						<p data-testid="vpn-none">{m.wizard_vpn_none()}</p>
+						<p data-testid="vpn-none">
+							{m.wizard_vpn_none()}
+							{#if others.length}{m.wizard_vpn_none_others()}{/if}
+						</p>
 					{/each}
 					<Radio
 						name="vpn-interface"
@@ -225,7 +243,11 @@
 		</Banner>
 	{/if}
 	{#if failed}<Banner kind="error"
-			>{why ? m.wizard_vpn_failed_why({ reason: why }) : m.wizard_vpn_failed()}</Banner
+			>{unknown
+				? m.wizard_vpn_unknown()
+				: why
+					? m.wizard_vpn_failed_why({ reason: why })
+					: m.wizard_vpn_failed()}</Banner
 		>{/if}
 
 	<div class="flex flex-wrap items-center gap-3">

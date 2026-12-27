@@ -202,5 +202,7 @@
 	"wizard_vpn_late": "这个问题已在别处回答，因此你的选择未保存。请在设置中选择 VPN 的连接，然后重启 Lodestar。",
 	"wizard_vpn_late_settings": "打开“设置 → 爬虫”",
 	"wizard_vpn_looked": "已重新查找，列表是最新的。",
-	"wizard_vpn_failed_why": "你的回答未能保存，因此尚未开始爬取。Lodestar 的说明：{reason}"
+	"wizard_vpn_failed_why": "你的回答未能保存，因此尚未开始爬取。Lodestar 的说明：{reason}",
+	"wizard_vpn_unknown": "Lodestar 没有回应，因此不确定你的回答是否已保存。请重试。",
+	"wizard_vpn_none_others": "如果已连接，请在“显示其他连接”中查找。"
 }

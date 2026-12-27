@@ -6,7 +6,7 @@
 - **v0.5.1, v0.6.0 and v0.6.1 read a file that has the field.** The released binaries were each started on one: sign-in works. The field stays in the file only until such a version next saves it. They crawl without asking, as they always did.
 - **A chosen interface is saved before the answer, and applies at a restart.** Until then nothing crawls, because this run would use the usual route. Lodestar restarts itself; where it can't, the page says how. An interface that isn't there after the restart keeps crawling stopped, by the guard that was there already, and the wizard and Insights say why.
 - **Settings saves are synced to the disk before they're answered,** so a power cut can't keep the answer and lose the interface. That's one more sync per save by a person.
-- **An interface sent after somebody else's answer gets a `409`,** and the page says that the choice wasn't saved. Answers take turns, and one whose client goes away still runs to its end.
+- **An interface sent after somebody else's answer gets a `409`,** and the page says that the choice wasn't saved. Answers take turns, and one whose client goes away still runs to its end. When the reply is lost, the page asks the server what holds, and goes on if the answer was saved. If that fails too, it says that it isn't known.
 - **What the list offers:** interfaces that can be used now, by names the setting accepts. `ppp` devices, and on Windows anything without a VPN program's name, stand under "Show other connections", because they can be the home's own broadband.
 - **A backup copies `auth.json` before the store,** so a backup made during setup never holds the answer without its interface.
 - **It's asked again at each sign-in, not on each page.** "Not yet" and closing the browser end in the same state. Meanwhile the status pill says "Waiting for you", and Search, Discover and Insights say that crawling hasn't started, with the way to the question.
@@ -22,7 +22,7 @@ Each limit is the measured size + 100 B (runner, 2026-12-27). The first load is 
 | Entry | Limit before | Measured | Limit now | Why |
 |---|---|---|---|---|
 | Welcome route | 12,672 B | 13,255 B | 13,355 B | asks the server first, and says above each step why nothing crawls |
-| First-crawl question (new) | none | 10,550 B | 10,650 B | its own chunk is 4,972 B; the rest is shared with other pages |
+| First-crawl question (new) | none | 10,799 B | 10,899 B | its own chunk is 5,218 B; the rest is shared with other pages |
 | Wizard steps | 65,000 B | 65,151 B | 65,251 B | the Network step says that its check waits |
 | Insights overview | 52,238 B | 52,639 B | 52,739 B | "Crawling hasn't started", and "Not started" instead of "Paused" |
 | Discover route | 37,540 B | 37,701 B | 37,801 B | the empty page's words |

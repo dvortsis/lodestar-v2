@@ -202,5 +202,7 @@
 	"wizard_vpn_late": "This question was already answered elsewhere, so your choice wasn't saved. Choose the VPN's connection in Settings, then restart Lodestar.",
 	"wizard_vpn_late_settings": "Open Settings → Crawler",
 	"wizard_vpn_looked": "Looked again. The list is up to date.",
-	"wizard_vpn_failed_why": "Your answer wasn't saved, so crawling hasn't started. Lodestar says: {reason}"
+	"wizard_vpn_failed_why": "Your answer wasn't saved, so crawling hasn't started. Lodestar says: {reason}",
+	"wizard_vpn_unknown": "Lodestar didn't reply, so it isn't known whether your answer was saved. Try again.",
+	"wizard_vpn_none_others": "If it's connected, look under Show other connections."
 }

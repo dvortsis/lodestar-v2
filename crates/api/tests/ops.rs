@@ -760,6 +760,9 @@ async fn an_answer_whose_client_left_still_ends_before_the_next() {
             (status == 200 && !crawls) || (status == 409 && crawls),
             "round {round}: {status}, crawls: {crawls}, {text}"
         );
+        // Refused, it saved nothing: it waited for the first to end.
+        let saved = f.ops.values.lock().unwrap().contains_key("interface");
+        assert_eq!(saved, status == 200, "round {round}: {status}");
     }
 }
 

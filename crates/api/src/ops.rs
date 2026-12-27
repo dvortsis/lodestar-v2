@@ -531,6 +531,9 @@ pub(crate) async fn patch_crawler(
     responses((status = 200, body = CrawlStart))
 )]
 pub(crate) async fn crawl_start(State(s): State<ApiState>) -> ApiResult<Json<CrawlStart>> {
+    // An answer being given ends first: a page whose reply got lost asks
+    // here what holds.
+    let _turn = s.auth.answering.lock().await;
     start_view(&s).await.map(Json)
 }
 

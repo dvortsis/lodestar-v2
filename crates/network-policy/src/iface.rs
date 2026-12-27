@@ -580,9 +580,17 @@ fn named_like_a_tunnel(name: &str) -> bool {
     ["wg", "tun", "tap"].iter().any(|p| {
         name.strip_prefix(p)
             .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()))
-    }) || ["vpn", "wireguard", "wintun", "nordlynx"]
-        .iter()
-        .any(|p| name.contains(p))
+    }) || [
+        "vpn",
+        "wireguard",
+        "wintun",
+        "nordlynx",
+        "mullvad",
+        "tailscale",
+        "warp",
+    ]
+    .iter()
+    .any(|p| name.contains(p))
 }
 
 /// Checks the interface now.
@@ -982,6 +990,9 @@ mod tests {
             "NordLynx",
             "ProtonVPN",
             "WireGuard Tunnel",
+            "wg0-mullvad",
+            "Tailscale",
+            "CloudflareWARP",
         ] {
             assert!(named_like_a_tunnel(vpn), "{vpn}");
         }
@@ -1004,7 +1015,7 @@ mod tests {
             assert!(!looks_like_a_vpn(home, true), "{home}");
         }
         assert!(looks_like_a_vpn("wg0", true) && looks_like_a_vpn("wg0", false));
-        assert_eq!(looks_like_a_vpn("mullvad", true), !cfg!(windows));
+        assert_eq!(looks_like_a_vpn("work", true), !cfg!(windows));
         assert!(!looks_like_a_vpn("eth0", false));
     }
 
