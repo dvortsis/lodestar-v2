@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use lodestar_cluster::{
     Clock, ClusterServer, Coordinator as Pki0, LeaseAuthority, Pki, ServerConfig, ServerHooks,
-    StoredKeys, WorkerId,
+    StoredKeys, SystemClock, WorkerId,
 };
 use lodestar_integrations::SecretStore;
 use lodestar_metainfo::InfoHash;
@@ -26,6 +26,7 @@ use lodestar_store::{Store, StoreConfig};
 use tokio::net::TcpListener;
 
 use super::check::{COORDINATOR, FetchRecord};
+use super::{DEADLINE, wait_until};
 
 /// The secret store's key, the same across restarts so the cluster CA
 /// reloads and the workers' credentials stay valid.
@@ -124,6 +125,14 @@ impl Fetcher for Swarm {
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A count nothing else makes here, as there's no search ([`Coord::written`]).
+pub const OWED: u32 = lodestar_pipeline::metric::SEARCHES;
+
+fn owed(db: &Path) -> i64 {
+    let counts = (reader(db).rollup(OWED, i64::MIN, i64::MAX)).expect("the rollup");
+    counts.iter().map(|c| c.value).sum()
 }
 
 pub fn reader(db: &Path) -> Store {
@@ -225,6 +234,23 @@ impl Coord {
 
     pub fn remote(&self) -> Arc<RemoteIntake> {
         self.pipeline.monitor().remote().clone()
+    }
+
+    /// Waits until every count and queue row of what has happened so far is
+    /// in the store. The writer takes all it owes at one moment and writes
+    /// it in one transaction, so once a count made now is in, so is
+    /// everything from before it. Watching the store isn't enough: while the
+    /// disk stalls it stands still, and the funnel can reconcile with a find
+    /// and its end both missing.
+    pub async fn written(&self) -> Result<(), String> {
+        let before = owed(&self.db);
+        (self.pipeline.monitor().rollups()).add_dim(SystemClock.now_secs(), OWED, 0, 0, 1);
+        wait_until("the writer to write what it owes", DEADLINE, || {
+            let now = owed(&self.db);
+            (now > before, (before, now))
+        })
+        .await
+        .map(drop)
     }
 
     /// Clean: the server stops its sessions and listener, the pipeline

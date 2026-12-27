@@ -976,6 +976,8 @@ impl Harness {
     }
 
     async fn end_checks(&self, started: Instant) -> Result<Report, String> {
+        self.wait_reconciled(|f| f.in_flight == 0).await?;
+        self.coord().written().await?;
         let f = self.wait_reconciled(|f| f.in_flight == 0).await?;
         let granted = self.first.len() as i64 + self.refound;
         if f.harvested != granted {
