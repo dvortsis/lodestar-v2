@@ -1,0 +1,5 @@
+/* Only the page "Parts" of this sample needs these. Your app doesn't. */
+.parts { columns: 24rem; column-gap: var(--space-4); }
+.parts > .panel { display: grid; gap: var(--space-3); break-inside: avoid; margin-block-end: var(--space-4); }
+.parts > .panel > * { min-width: 0; margin-block: 0; }
+.parts > .panel > button { justify-self: start; }
