@@ -9205,8 +9205,8 @@ export interface components {
             hash: string;
             /**
              * @description Whether the text it was judged on, its sealed name included, came
-             *     from a source's listing and not from the torrent itself. Null when
-             *     it isn't known.
+             *     from a source's listing. False when it's the torrent's own, and also
+             *     when only the hash was judged. Null when it isn't known.
              */
             listed: boolean | null;
             /**
@@ -12116,9 +12116,9 @@ export interface components {
             at: number;
             hash: string;
             /**
-             * @description Whether the text it was judged on came
-             *     from a source's listing and not from the torrent itself. Null when
-             *     it isn't known.
+             * @description Whether the text it was judged on came from a source's listing.
+             *     False when it's the torrent's own, and also when only the hash was
+             *     judged. Null when it isn't known.
              */
             listed: boolean | null;
             /**

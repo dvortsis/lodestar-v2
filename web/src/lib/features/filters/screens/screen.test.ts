@@ -1,6 +1,6 @@
 // Safety invariants of the Filters & Safety screen (S-filters). The wire is a scripted fetch.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { configure, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import FiltersScreen from './FiltersScreen.svelte';
 import { adultOn } from './model.svelte';
 import { mockFetch } from '../flows/testing/fetch';
@@ -767,6 +767,23 @@ describe("what was judged on a source's listing", () => {
 			expect(screen.getByTestId('listed-drops').querySelector('button')).toBeNull();
 			expect(net.to('/filters/tombstones')[0]?.url).toContain('listed=true');
 		});
+	it('takes the focus only when the press that showed the list lost it', async () => {
+		for (const elsewhere of [false, true]) {
+			setup();
+			net.on('GET /filters/tombstones', {
+				body: { tombstones: [], next_cursor: null, total: 0, total_adult: 0 }
+			});
+			const show = await screen.findByTestId('listed-show');
+			const other = document.body.appendChild(document.createElement('input'));
+			await fireEvent.click(show);
+			if (elsewhere) other.focus();
+			const list = await screen.findByTestId('listed-drops');
+			await screen.findByTestId('listed-count');
+			expect(document.activeElement).toBe(elsewhere ? other : list.querySelector('h3'));
+			other.remove();
+			cleanup();
+		}
+	});
 	it('says when there is none, and reads on past a page of what is left out', async () => {
 		setup();
 		net.on(

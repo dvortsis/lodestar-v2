@@ -988,11 +988,12 @@ const ADULT_HOLD: &str = "+adult";
 /// V30's `tombstones_listed`.
 const LISTED_DROP: &str = "listed = 1 AND substr(rule, 1, 3) = 'CS-'";
 
-/// [`Store::listed_drops`]' query.
+/// [`Store::listed_drops`]' query, which its index answers alone, from
+/// where the page starts: `listed` is 1 by the condition.
 fn listed_drops_sql() -> String {
     format!(
-        "SELECT hash, rule, at, listed FROM tombstones
-         WHERE {LISTED_DROP} AND (?1 IS NULL OR at < ?2 OR (at = ?2 AND hash > ?1))
+        "SELECT hash, rule, at, 1 FROM tombstones
+         WHERE {LISTED_DROP} AND at <= ?2 AND (at < ?2 OR hash > ?1)
          ORDER BY at DESC, hash LIMIT ?3"
     )
 }
@@ -1521,8 +1522,13 @@ pub(crate) fn has_listed(c: &Connection) -> rusqlite::Result<bool> {
 }
 
 /// A rollback's copy takes the live store's marks for the holds it took
-/// from it, where both have a place for them (V30).
-pub(crate) fn carry_listed(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
+/// from it, where both have a place for them (V30). `named` gives a live
+/// hold's rule as the copy names it.
+pub(crate) fn carry_listed(
+    tx: &Connection,
+    live: &Connection,
+    named: impl Fn(String) -> String,
+) -> rusqlite::Result<()> {
     if !has_listed(tx)? || !has_listed(live)? {
         return Ok(());
     }
@@ -1536,7 +1542,7 @@ pub(crate) fn carry_listed(tx: &Connection, live: &Connection) -> rusqlite::Resu
             put.execute(params![
                 r.get::<_, Vec<u8>>(0)?,
                 r.get::<_, Option<i64>>(1)?,
-                r.get::<_, String>(2)?,
+                named(r.get(2)?),
                 r.get::<_, i64>(3)?
             ])?;
         }
@@ -2593,8 +2599,7 @@ impl Store {
         before: Option<(i64, [u8; 20])>,
         limit: usize,
     ) -> Result<Vec<Tombstone>> {
-        let hash = before.map(|(_, h)| h.to_vec());
-        let at = before.map_or(i64::MAX, |(at, _)| at);
+        let (at, hash) = before.map_or((i64::MAX, Vec::new()), |(at, h)| (at, h.to_vec()));
         self.tombstone_page(&listed_drops_sql(), params![hash, at, limit as i64])
     }
 
@@ -3058,11 +3063,14 @@ mod tests {
             .conn
             .query_row(
                 &format!("EXPLAIN QUERY PLAN {}", listed_drops_sql()),
-                params![None::<Vec<u8>>, i64::MAX, 10],
+                params![Vec::<u8>::new(), i64::MAX, 10],
                 |r| r.get(3),
             )
             .unwrap();
-        assert!(plan.contains("tombstones_listed"), "{plan}");
+        assert!(
+            plan.contains("SEARCH") && plan.contains("COVERING INDEX tombstones_listed"),
+            "{plan}"
+        );
     }
 
     /// Expiry lets go of workers' reports older than the cutoff and

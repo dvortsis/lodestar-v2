@@ -43,7 +43,9 @@
 	onDestroy(() => ctl?.abort());
 	// The press that loaded this took its own button away.
 	let heading = $state<HTMLElement>();
-	onMount(() => heading?.focus());
+	onMount(() => {
+		if (!document.activeElement || document.activeElement === document.body) heading?.focus();
+	});
 
 	const rows = $derived(page?.tombstones.filter((t) => model.adult || !t.adult_hold) ?? []);
 	const total = $derived((page?.total ?? 0) - (model.adult ? 0 : (page?.total_adult ?? 0)));

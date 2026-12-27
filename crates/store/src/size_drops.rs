@@ -105,12 +105,14 @@ pub(crate) fn note_late_report(c: &Connection, h: &[u8; 20], rule: &str, at: i64
 }
 
 /// Tombstones `h` as a drop by sizes: in place of its own entry's row or a
-/// worker's report, whose time it takes, and beside no other row.
+/// worker's report, whose time it takes, and beside no other row. What the
+/// row before it read says nothing about this one, so it has no mark
+/// ([`crate::filter::LISTED`]).
 fn hold_by_sizes(c: &Connection, h: &[u8; 20], at: i64) -> Result<()> {
     note_report(c, h)?;
     c.prepare_cached(&format!(
         "INSERT INTO tombstones (hash, rule, at) VALUES (?1, '{RULE}', ?2)
-         ON CONFLICT (hash) DO UPDATE SET rule = excluded.rule
+         ON CONFLICT (hash) DO UPDATE SET rule = excluded.rule, listed = NULL
          WHERE tombstones.rule = '{ENTRY_RULE}' OR {}",
         crate::filter::worker_floor_sql("tombstones.rule")
     ))?

@@ -213,10 +213,13 @@ fn a_stored_torrent_held_keeps_its_signature() {
     assert_eq!(held_sig(&s, b), sig_of(&sizes).map(|v| v as i64));
     let row = s.quarantine_row(&b).unwrap().unwrap();
     assert_eq!(row.listed, Some(false), "its own name");
-    // An import's name is a listing's, also one a remote worker completed.
-    for (n, flags) in [
-        lodestar_store::flags::IMPORTED,
-        lodestar_store::flags::IMPORTED | lodestar_store::flags::REMOTE_UNVERIFIED,
+    // An import's name is a listing's, also one a remote worker completed;
+    // what a worker fetched otherwise is the torrent's own.
+    use lodestar_store::flags::{IMPORTED, REMOTE_UNVERIFIED};
+    for (n, (flags, listed)) in [
+        (IMPORTED, true),
+        (IMPORTED | REMOTE_UNVERIFIED, true),
+        (REMOTE_UNVERIFIED, false),
     ]
     .into_iter()
     .enumerate()
@@ -236,7 +239,7 @@ fn a_stored_torrent_held_keeps_its_signature() {
         };
         s.set_enrichments_at(generation, &[], &[refiled]).unwrap();
         let row = s.quarantine_row(&h).unwrap().unwrap();
-        assert_eq!(row.listed, Some(true), "{flags}");
+        assert_eq!(row.listed, Some(listed), "{flags}");
     }
 }
 

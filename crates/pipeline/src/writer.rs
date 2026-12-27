@@ -24,7 +24,7 @@ use lodestar_store::hold_sig::Payload;
 use lodestar_store::hot::flags as hot_flags;
 use lodestar_store::unverified::{Network, Promoted, RefiledUnverified};
 use lodestar_store::{
-    CohortCount, Counter, Enriched, Event, Filtered, Held, HotColumns, Inserted, Prepared,
+    CohortCount, Counter, Enriched, Event, Filtered, Held, HotColumns, Inserted, LISTED, Prepared,
     PreparedTorrent, QueuedKey, SHADOW, SourceId, Store, SwarmUpdate, Touch, WriteBatch, flags,
     swarm_flags,
 };
@@ -718,6 +718,21 @@ impl Committing {
             rules_moved: false,
             at: AtCommit::default(),
         }
+    }
+
+    /// Whether its row is an import's. A refetch's is, even when it comes
+    /// back new: kept out of the crawl's cohorts and yield. So is a torrent
+    /// cache's (SRC-13b): it never came through the crawl's funnel, live or
+    /// in a repair.
+    fn imported(&self) -> bool {
+        !(crate::in_funnel(self.lease.cohort) && self.leased)
+    }
+
+    /// Whether what it's judged on counts as a source's listing ([`LISTED`]):
+    /// an import a remote worker completed, which this node hasn't checked.
+    /// As [`Store`] reads it once it's stored.
+    fn read_listing(&self) -> bool {
+        self.imported() && self.results.torrent.flags & flags::REMOTE_UNVERIFIED != 0
     }
 
     /// A cache's admitted file from source `source`, found at `at`: the
@@ -4766,7 +4781,7 @@ fn commit_holds(committing: &[Committing], written: &[usize]) -> Vec<unverified:
                 adult_hold: c.adult_hold(d),
                 core: matches!(d.rule, lodestar_filter::RuleRef::Core(_)),
                 sig: quarantine_sig(held, &c.results),
-                listed: false,
+                listed: c.read_listing(),
             })
         })
         .collect()
@@ -4854,7 +4869,9 @@ fn transaction(
             Filtered {
                 hashes: &hashes[i],
                 rule,
-                action: d.action.code() | if shadow { SHADOW } else { 0 },
+                action: d.action.code()
+                    | if shadow { SHADOW } else { 0 }
+                    | if c.read_listing() { LISTED } else { 0 },
                 held: if shadow { None } else { held(c) },
                 sealed: c.sealed.as_deref().filter(|_| !shadow),
                 evidence,
@@ -4894,14 +4911,10 @@ fn transaction(
                 } else {
                     0
                 } | marks(committing[i].verdict.as_ref())
-                    // A refetch's row is an import's, even when it comes
-                    // back new: kept out of the crawl's cohorts and yield.
-                    // So is a torrent cache's (SRC-13b): it never came
-                    // through the crawl's funnel, live or in a repair.
-                    | if crate::in_funnel(lease.cohort) && committing[i].leased {
-                        0
-                    } else {
+                    | if committing[i].imported() {
                         flags::IMPORTED
+                    } else {
+                        0
                     },
                 source: lease.source,
                 verified: true,
@@ -10951,6 +10964,72 @@ mod tests {
         assert_eq!(sig(far), None);
         assert_eq!(store.confirm_cs(&a, 0, 200).unwrap().sigs, [want.sig]);
         assert!(store.confirm_cs(&far, 0, 200).unwrap().sigs.is_empty());
+    }
+
+    /// A hold at commit says whether a source's listing was read: only for
+    /// an import that a remote worker completed, as once it's stored. The
+    /// retry of a failed commit says the same.
+    #[test]
+    fn a_hold_at_commit_marks_only_an_import_a_worker_completed() {
+        for action in [Action::Drop, Action::Quarantine] {
+            for (n, (refetch, remote)) in
+                [(false, false), (false, true), (true, false), (true, true)]
+                    .into_iter()
+                    .enumerate()
+            {
+                let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+                let dht = store.register_source("dht", "1", 0).unwrap();
+                let mut r = results_named(&format!("Synthetic Mark {n}"));
+                r.worker = if remote { WorkerId(9) } else { WorkerId::LOCAL };
+                if remote {
+                    r.torrent.flags |= flags::REMOTE_UNVERIFIED;
+                }
+                let mut c = committing(r, dht);
+                if refetch {
+                    c.lease.cohort = crate::REFETCH_COHORT;
+                }
+                c.verdict = Some(Decision {
+                    rule: RuleRef::Core(CoreRule::Cs3a),
+                    action,
+                    evidence: Vec::new(),
+                });
+                let (key, want) = (c.results.key.0, refetch && remote);
+                let batch = [c];
+                assert_eq!(commit_holds(&batch, &[])[0].listed, want, "{n}: the retry");
+                let (e, stats) = (engine(), UnverifiedStats::default());
+                let promo = Promo {
+                    engine: &e,
+                    lists_epoch: 0,
+                    core_epoch: 0,
+                    ctx: unverified::Ctx::default(),
+                    stats: &stats,
+                    mark: &|_: &Store, _: &[[u8; 20]]| {},
+                };
+                transaction(
+                    &mut store,
+                    &batch,
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    &Rows::default(),
+                    &[],
+                    0,
+                    100,
+                    100 + 86_400,
+                    None,
+                    None,
+                    &[false],
+                    &promo,
+                )
+                .unwrap();
+                let listed = match action {
+                    Action::Drop => store.tombstone_row(&key).unwrap().unwrap().listed,
+                    _ => store.quarantine_row(&key).unwrap().unwrap().listed,
+                };
+                assert_eq!(listed, Some(want), "{n}");
+            }
+        }
     }
 
     /// The holds of a commit that failed are written again with the

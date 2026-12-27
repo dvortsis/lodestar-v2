@@ -24100,7 +24100,7 @@
               "boolean",
               "null"
             ],
-            "description": "Whether the text it was judged on, its sealed name included, came\nfrom a source's listing and not from the torrent itself. Null when\nit isn't known."
+            "description": "Whether the text it was judged on, its sealed name included, came\nfrom a source's listing. False when it's the torrent's own, and also\nwhen only the hash was judged. Null when it isn't known."
           },
           "pack_review": {
             "type": "boolean",
@@ -29140,7 +29140,7 @@
               "boolean",
               "null"
             ],
-            "description": "Whether the text it was judged on came\nfrom a source's listing and not from the torrent itself. Null when\nit isn't known."
+            "description": "Whether the text it was judged on came from a source's listing.\nFalse when it's the torrent's own, and also when only the hash was\njudged. Null when it isn't known."
           },
           "pack_review": {
             "type": "boolean",

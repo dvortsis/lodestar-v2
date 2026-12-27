@@ -134,7 +134,7 @@ END;
 const V30: &str = "
 ALTER TABLE quarantine ADD COLUMN listed INTEGER;
 ALTER TABLE tombstones ADD COLUMN listed INTEGER;
-CREATE INDEX tombstones_listed ON tombstones (at, hash)
+CREATE INDEX tombstones_listed ON tombstones (at DESC, hash, rule)
     WHERE listed = 1 AND substr(rule, 1, 3) = 'CS-';
 ";
 

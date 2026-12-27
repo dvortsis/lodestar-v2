@@ -98,3 +98,45 @@ fn the_cores_drops_on_a_listing_are_listed() {
     assert_eq!(s.listed_drop_count().unwrap(), (3, 1));
     assert_eq!(list(&s, Some((14, [5; 20])), 1), [4]);
 }
+
+/// A row keeps the mark of the hold whose rule it has: a firmer row that
+/// says nothing goes on saying nothing, and an adult hold that ends in the
+/// place of another row brings its own.
+#[test]
+fn a_mark_stays_with_its_own_hold() {
+    let mut s = mem();
+    s.connection()
+        .execute(
+            "INSERT INTO tombstones (hash, rule, at) VALUES (?1, 'CS-1a', 5)",
+            [&[1u8; 20][..]],
+        )
+        .unwrap();
+    hold(&mut s, 1, "CS-3a", Held::Tombstone, true, 6, false);
+    let row = s.tombstone_row(&[1; 20]).unwrap().unwrap();
+    assert_eq!((row.rule.as_str(), row.listed), ("CS-1a", None));
+
+    for (b, before) in [(2, true), (3, false)] {
+        hold(&mut s, b, "U-1", Held::Tombstone, before, 5, false);
+        hold(&mut s, b, "CS-5a", Held::Quarantine, !before, 6, true);
+    }
+    s.purge_filter(30, 0).unwrap();
+    for (b, before) in [(2, true), (3, false)] {
+        let row = s.tombstone_row(&[b; 20]).unwrap().unwrap();
+        assert_eq!((row.rule.as_str(), row.listed), ("CS-5a", Some(!before)));
+    }
+}
+
+/// Drops of one second are paged by their hashes, none left out.
+#[test]
+fn drops_of_the_same_second_are_all_paged() {
+    let mut s = mem();
+    for (b, at) in [(1, 9), (4, 8), (2, 8), (3, 8), (5, 7)] {
+        hold(&mut s, b, "CS-3a", Held::Tombstone, true, at, false);
+    }
+    let (mut before, mut seen) = (None, Vec::new());
+    while let [t] = &s.listed_drops(before, 1).unwrap()[..] {
+        seen.push(t.hash[0]);
+        before = Some((t.at, t.hash));
+    }
+    assert_eq!(seen, [1, 2, 3, 4, 5]);
+}
