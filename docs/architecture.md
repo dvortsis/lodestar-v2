@@ -545,20 +545,28 @@ All four share **one state, the AST**, so whatever was used, the active-filter s
   - a "Last updated" time;
   - crawler **Pause/Resume** and the **intensity** control (Low / Balanced / Aggressive, with its effect explained). These affect the whole process, so they sit in the global bar.
 
-#### 10.9.1 Orientation: the stage strip
-A horizontal strip across the top shows the five stages, each with one live headline number:
+#### 10.9.1 Orientation and status: one row of five tiles
+One row across the top shows the five stages in the order a torrent takes, each with its headline number and the figures that go with it (owner, 2026-12-26; it was two rows, a stage strip and a KPI row):
 
-**Discover** (unique hashes harvested) → **Fetch** (metadata retrieved) → **Understand** (stored and classified) → **Index** (searchable) → **Serve** (searches answered)
+| Tile | Headline number | With it |
+|---|---|---|
+| **Discover** | Unique hashes harvested | **End-to-end yield:** the share that became searchable (completed cohorts only) |
+| **Fetch** | Metadata retrieved | **Time to searchable from first discovery,** p50 and p95. It includes finding peers and fetching, so it's hours, unlike the §3 metadata → searchable target, which the Index page shows as commit lag |
+| **Understand** | Stored and classified | none |
+| **Index** | **Searchable torrents** now | Its change when "Compare" is on, and **new searchable in range** |
+| **Serve** | Searches answered | none |
 
-- This is a process explainer in the `infographic-design` sense: it explains a workflow next to its metrics, and it isn't used for quantitative comparison.
-- It doubles as section navigation: activating a stage scrolls to its section (anchor links, keyboard accessible).
-- **Text equivalent:** an ordered list with the same numbers.
-- **Narrow screens:** it becomes a 2-row grid; the stage order is preserved.
+- The tiles are figures, not charts: a process explainer in the `infographic-design` sense, not a quantitative comparison. Each names its time base.
+- It doubles as section navigation: activating a tile scrolls to the section that explains it (anchor links, keyboard accessible). Discover and Fetch go to the funnel, Understand to the segments, Index to the trend, Serve to Serve.
+- **A tile and its section show the same number from the same response** where they count the same thing. Fetch and Understand count by event time and the funnel by cohort (§10.9.3), so their equals are on the stage pages.
+- **Health** (Running / Paused / Degraded + reason, as icon + text) stands beside Pause in the context bar.
+- **Text equivalent:** the row is an ordered list of links, with the exact counts for screen readers.
+- **Narrow screens:** three tiles to a row, and two under 480 px; the stage order is preserved.
 
 #### 10.9.2 Overview story (visual inventory)
 | Level | Question | Visual (`analytics-chart-selection`) | Role |
 |---|---|---|---|
-| 1 Status | Where are we now? | KPI row, max 5: **Searchable torrents** (Δ vs previous period); **New searchable in range**; **End-to-end yield** (harvested → searchable, completed cohorts only); **Time to searchable from first discovery** (p50 / p95; includes finding peers and fetching, so it's hours, unlike the §3 metadata → searchable target, which the Index page shows as commit lag); **Health** (Running / Paused / Degraded + reason, as icon + text) | Primary |
+| 1 Status | Where are we now? | The row of five tiles (§10.9.1), with **Health** beside Pause | Primary |
 | 2 Movement | How is it changing? | Line: newly searchable torrents per hour/day (by event time), with **event annotations**: restart, upgrade, intensity or config change, import, reindex, network change. A **separate, aligned** line shows unique hashes harvested; no dual axis. Shaded comparison band when "Compare" is on. | Primary |
 | 3 Drivers | Where are torrents lost? | **Stage funnel by discovery cohort:** Harvested → Peer found → Metadata fetched → Stored → Searchable, showing counts and stage-to-stage conversion %. Next to each stage, a 100% stacked bar of **loss reasons**: no peers found, timed out, refused, encryption failed, oversize, invalid, blocked, evicted (queue full), gave up (retry horizon passed). | Primary |
 | 4 Segments | What is arriving, from where? | Sorted horizontal bars: searchable by category group and by content type; yield by harvest strategy (BEP 51 / passive / active lookup); yield by IP family (v4 / v6); ambiguous names resolved by method (files / folder / structure / plugin) | Supporting |
@@ -582,9 +590,9 @@ A horizontal strip across the top shows the five stages, each with one live head
 | Source | Trigger | Action | Targets / scope | Clear |
 |---|---|---|---|---|
 | Context bar time range | select | global filter | every visual on Insights and its detail pages | reset to default (7 d) |
-| Compare toggle | toggle | parameter | adds comparison bands and Δs to Status, trend, Serve | toggle off |
+| Compare toggle | toggle | parameter | adds comparison bands and Δs to the status row, trend, Serve | toggle off |
 | Trend chart | brush | sets the global time range | page | Reset chip |
-| Stage strip | click/Enter | navigate (scroll to section) | — | — |
+| Status tile | click/Enter | navigate (scroll to section) | — | — |
 | Funnel stage / loss reason | click | drill-through to that stage's detail page, pre-filtered to the reason | new page; breadcrumb back | Back |
 | Category / content-type bar | click | drill-through to Search (`discovered:<range> type:<x>`) | Search | Back |
 | Harvest-strategy bar | click | drill-through to the Discover detail page | page | Back |
@@ -638,10 +646,10 @@ Each detail page follows the same pattern: three to four KPIs, one primary trend
   - **Stale** (> 2 min since the last rollup flush): a banner with the reason.
   - **Error:** a panel-level error that keeps the rest of the page usable.
 - **Layout** (`layout-grids`, modular 12-column):
-  - KPIs span 12; the trend 8 + exceptions 4; the funnel 12; segments 6 + 6; Serve 12.
-  - **Narrow screens:** stage strip, KPIs (2×2 + 1), then **exceptions**, funnel (vertical), trend, segments, Serve. Narrative order is preserved, and exceptions move up because they're actionable.
+  - The status row spans 12; the trend 8 + exceptions 4; the funnel 12; segments 6 + 6; Serve 12.
+  - **Narrow screens:** the status row, then **exceptions**, funnel (vertical), trend, segments, Serve. Narrative order is preserved, and exceptions move up because they're actionable.
 - **Live updates:** SSE `insights` deltas every 30 s (suspended while the tab is hidden). Updates never re-animate the page (`motion-ui`); numbers change in place.
-- **Print layout:** the overview prints as a one-page report (context bar, KPIs, trend, funnel, exceptions), with the URL and generation time in the footer.
+- **Print layout:** the overview prints as a one-page report (range and Health, the status row, trend, funnel, exceptions), with the URL and generation time in the footer.
 
 #### 10.9.7 Digest
 - An optional **weekly or daily digest** (email / ntfy / Discord / RSS), generated from the rollups at a quiet hour (default 03:00 local).

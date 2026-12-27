@@ -8,16 +8,20 @@
 	import { formatDateFull } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { m } from '$lib/paraglide/messages.js';
+	import { healthWords, type HealthNow } from '../overview/health';
+	import type { Overview } from '../overview/model';
 	import './print.css';
 
 	interface Props {
 		rangeText: string;
 		compare: boolean;
 		tz: string;
+		health: HealthNow;
 	}
-	let { rangeText, compare, tz }: Props = $props();
+	let { rangeText, compare, tz, health }: Props = $props();
 
 	let now = $state(Math.floor(Date.now() / 1000));
+	const words = $derived(healthWords(health));
 	const generated = $derived(formatDateFull(now, currentLocale(), { timeZone: tz }));
 
 	$effect(() => {
@@ -58,7 +62,13 @@
 		{m.insights_print_range({ range: rangeText })}{compare
 			? ` · ${m.insights_print_compare()}`
 			: ''}
-		· {m.insights_overview_tz({ tz })}
+		· {m.insights_overview_tz({ tz })} ·
+		<!-- On screen it's beside Pause, which paper has no use for. -->
+		<span data-testid="insights-print-health"
+			>{m.insights_overview_kpi_health()}: {words.state}{words.reason
+				? ` · ${words.reason}`
+				: ''}</span
+		>
 	</p>
 </div>
 <p class="ins-print-foot" data-testid="insights-print-footer">

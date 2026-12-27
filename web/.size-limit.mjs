@@ -2704,7 +2704,9 @@ export default [
 		// X-va-large-text (runner grant, 2026-12-26): 51,844 → 51,895 B, measured 51,883 B (+52 B): the key figures go to one column when one wouldn’t fit in half the width.
 		// X-dr-small-a (runner grant, 2026-12-26: measured + 12 B): 51,895 → 51,948 B, measured 51,936 B: the bars in forced colours.
 		// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 51,948 → 51,994 B, measured 51,982 B: left-aligned links, contractions and grouped small numbers.
-		// X-setup-vpn-first (measured + 12 B): 52,080 → 52,495 B, measured 52,483 B: it says that crawling waits, not "Paused".
+		// X-va-insights-phone-b (runner grant, 2026-12-26: measured + 100 B): 52,080 → 52,238 B, measured 52,138 B: one row of five tiles
+		// in place of two rows, and Health beside Pause.
+		// X-setup-vpn-first (measured + 12 B): 52,238 → 52,495 B, measured 52,483 B: it says that crawling waits, not "Paused".
 		'52495 B'
 	),
 	entry(

@@ -43,7 +43,7 @@ describe('Kpi', () => {
 		expect(screen.getByRole('img', { name: 'Trend' })).toBeTruthy();
 	});
 	it('takes the direction from the printed value', () => {
-		const trend = (value: number, kind?: 'percent') => {
+		const trend = (value: number, kind?: 'points') => {
 			const { container, unmount } = render(Kpi, {
 				label: 'x',
 				value: 1,
@@ -56,9 +56,9 @@ describe('Kpi', () => {
 		expect(trend(5)).toBe('up');
 		expect(trend(0)).toBe('flat');
 		expect(document.body.innerHTML).not.toContain('M2 6h8');
-		// 0.00001 prints as "0.0%": no up arrow.
-		expect(trend(0.00001, 'percent')).toBe('flat');
-		expect(trend(-0.00001, 'percent')).toBe('flat');
+		// 0.00001 prints as "0.0": no up arrow.
+		expect(trend(0.00001, 'points')).toBe('flat');
+		expect(trend(-0.00001, 'points')).toBe('flat');
 	});
 });
 

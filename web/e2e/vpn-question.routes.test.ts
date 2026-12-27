@@ -154,8 +154,8 @@ for (const width of [390, 1366]) {
 			await engage(page);
 			const line = page.getByTestId('insights-waiting');
 			await expect(line).toContainText('do you use a VPN?');
-			await expect(page.getByTestId('insights-kpi-health')).toContainText('Not started');
-			await expect(page.getByTestId('insights-kpi-health')).not.toContainText('aused');
+			await expect(page.getByTestId('insights-health-state')).toHaveText('Not started');
+			await expect(page.getByTestId('insights-pause')).toHaveCount(0);
 			await expectNoA11yViolations(page);
 			await line.getByRole('link', { name: 'Answer' }).click();
 			await expect(page.getByRole('heading', { name: 'Do you use a VPN?' })).toBeVisible();

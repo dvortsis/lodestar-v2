@@ -1145,6 +1145,7 @@ placement:
   - X-va-dialogs
   - X-toast-over-dialog
   - X-va-insights-phone
+  - X-va-insights-phone-b
   - X-va-theme-gates
   - X-va-switch-on
   - X-va-wizard-stepper

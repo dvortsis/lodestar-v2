@@ -156,7 +156,9 @@ To stop all of this, go to **Settings → Trackers**, turn off **Ask trackers fo
   <img src="images/discover-light.png" alt="Lodestar Discover screen showing category tabs and newest indexed torrents"></picture>
 *Figure 5.3: The Discover screen: the newest torrents, with a tab for each type.*
 
-**Insights** starts with one sentence that says whether Lodestar is working well. Below it are the five stages every torrent goes through (**Discover**, **Fetch**, **Understand**, **Index** and **Serve**), the key numbers, charts, and anything that needs attention. In the first hour it shows mostly how the search for torrents is going.
+**Insights** starts with one sentence that says whether Lodestar is working well. Below it is one tile for each stage a torrent goes through: **Discover**, **Fetch**, **Understand**, **Index** and **Serve**. Each shows that stage's key numbers. Charts follow, and anything that needs attention. Select a tile to go to the part of the page that explains it.
+
+In the first hour it shows mostly how the search for torrents is going.
 
 To give your network a rest, select **Pause crawler** on this screen; search keeps working. While paused, Lodestar also asks no trackers **(newer than v0.6.1)**. It still answers other computers on the [DHT](glossary.md#dht), and the torrent cache, if you turned it on, still asks its websites. Workers on other computers go on: each has its own **Pause** in **Settings → Workers**.
 
@@ -164,8 +166,8 @@ To give your network a rest, select **Pause crawler** on this screen; search kee
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/insights-dark.png">
-  <img src="images/insights-light.png" alt="Lodestar Insights overview showing pipeline stage cards and status counters"></picture>
-*Figure 5.4: The Insights overview with the five stages and the key numbers.*
+  <img src="images/insights-light.png" alt="Lodestar Insights overview: the crawler's state beside Pause crawler, and a row of five tiles, from Discover to Serve, each with its numbers"></picture>
+*Figure 5.4: The Insights overview, with one tile for each of the five stages.*
 
 **Status pill.** The pill at the top of the screen shows how the crawler is doing. Select it to open **Insights**. On a narrow screen, the pill shows only its icon.
 
