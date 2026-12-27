@@ -340,14 +340,14 @@ The benchmark runs on pushes to release lines: branches named like `release/v1.0
 
 1. Start a runner (step 2, points 4 and 5), or let the automatic restarts start one.
 2. Open **Actions → Bench 10M → Run workflow**, keep **Branch: main**, tick **Run only the smoke step**, and select **Run workflow**.
-3. Wait a few minutes. The smoke step builds a 20,000-torrent dataset in the job's own folder and runs both tools on it.
+3. Wait a few minutes. The smoke step builds a 20,000-torrent dataset in the job's own folder, runs both tools on it, and starts the ingest benchmark once in its short form.
 4. Then start a new runner and run it again **without** the tick. A full run builds the 10M dataset on `/srv/bench`, which takes many hours (allow a day). A later run reuses it only when it matches the digest line committed in `bench/datasets/10m.digest`, and then takes a few hours. Until that file exists, every full run builds a fresh dataset. The run's summary shows the digest line of the dataset it measured; the runner commits it in a later pull request.
 
 **What a pass looks like:**
 - The job **bench 10M (dedicated runner)** is green.
-- The run's summary has a table with one row per report. For the full run, each verdict is **pass** or **incomplete**. Incomplete is expected for now: some rows stay unavailable until their features land.
-- The two smoke rows say **(not gated)**. The smoke `size-report` row shows **fail (not gated)** for the per-torrent size rows: 20,000 torrents are too few for those budgets. That's expected; the smoke step only proves both tools run.
-- The artifact **bench-10m-‹commit›** holds the JSON reports (`smoke-size.json`, `smoke-search.json`, and after a full run `size.json`, `size-low.json`, `search.json`, `search-low.json`). They're kept 90 days.
+- The run's summary has a table with one row per report. For the full run, each verdict is **pass** or **incomplete**. Incomplete is expected for now: some rows stay unavailable until their features land. Only `ingest.json` has to say **pass**: all its limits can be judged on this machine.
+- The three smoke rows say **(not gated)**. The smoke `size-report` row shows **fail (not gated)** for the per-torrent size rows: 20,000 torrents are too few for those budgets. That's expected; the smoke step only proves the tools run.
+- The artifact **bench-10m-‹commit›** holds the JSON reports (`smoke-size.json`, `smoke-search.json`, `smoke-ingest.json`, and after a full run `size.json`, `size-low.json`, `search.json`, `search-low.json`, `ingest.json`). They're kept 90 days.
 
 Tell the runner when the smoke run passes: that's the `bench-runner` condition the 1.0 10M gate waits for.
 

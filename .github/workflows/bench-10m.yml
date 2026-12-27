@@ -112,10 +112,10 @@ jobs:
           df -h "$(dirname "$DATASET")"
 
       - name: build
-        run: cargo build --release --locked -p lodestar-bench --bin size-report --bin search-bench --bin dataset-digest
+        run: cargo build --release --locked -p lodestar-bench --bin size-report --bin search-bench --bin dataset-digest --bin ingest-bench
 
       # A small dataset in the job's own temporary folder: proves the machine,
-      # the build and both tools work before the long runs. ext:bench-runner
+      # the build and the tools work before the long runs. ext:bench-runner
       # is a manual run on main that passes this step.
       - name: smoke
         run: |
@@ -125,6 +125,7 @@ jobs:
           target/release/size-report --dataset "$smoke" --torrents "$SMOKE_TORRENTS" --json reports/smoke-size.json
           target/release/search-bench --dataset "$smoke" --torrents "$SMOKE_TORRENTS" --json reports/smoke-search.json
           rm -rf "$smoke"
+          TMPDIR="$RUNNER_TEMP" target/release/ingest-bench --smoke --json reports/smoke-ingest.json
 
       # Reuses the dataset only when its digest line matches DIGEST; otherwise
       # (no DIGEST yet, another key or store schema, other content, an
@@ -204,6 +205,14 @@ jobs:
           done
           exit "$failed"
 
+      # The coordinator's ingest and grants with four workers (M8-PERF-2):
+      # --gate fails on a missed budget, and on one that couldn't be judged.
+      # It makes its own small stores, in the job's folder, not on the
+      # dataset disk. It runs whatever the steps before it found.
+      - name: ingest-bench (four workers)
+        if: ${{ !cancelled() && env.SMOKE_ONLY != 'true' }}
+        run: TMPDIR="$RUNNER_TEMP" target/release/ingest-bench --gate --json reports/ingest.json
+
       - name: summary
         if: always()
         run: |
@@ -227,12 +236,13 @@ jobs:
                   # run and write a report, and its verdicts are shown only.
                   verdict += " (not gated)"
               else:
-                  failed |= verdict == "fail"
+                  # Every row of ingest-bench can be judged today.
+                  failed |= verdict == "fail" or (path.name == "ingest.json" and verdict != "pass")
               note = ", ".join(bad) if bad else (f"{len(open_)} rows not yet measurable" if open_ else "")
               rows.append(f"| {path.name} | {r.get('tool')} {r.get('mode')} | **{verdict}** | {note} |")
-          want = ["smoke-size.json", "smoke-search.json"]
+          want = ["smoke-size.json", "smoke-search.json", "smoke-ingest.json"]
           if os.environ.get("SMOKE_ONLY") != "true":
-              want += ["size.json", "size-low.json", "search.json", "search-low.json"]
+              want += ["size.json", "size-low.json", "search.json", "search-low.json", "ingest.json"]
           for name in want:
               if not pathlib.Path("reports", name).exists():
                   rows.append(f"| {name} | | **missing** | not written |")
@@ -249,7 +259,7 @@ jobs:
               shown = ("worker RSS", "DHT, ", "a clean stop", "test result")
               lines = [x for x in memory.read_text().splitlines() if x.startswith(shown) or " h: " in x]
               out += ["", "### Worker memory", "", "```text", *lines, "```"]
-          out += ["", "`incomplete` passes: some rows stay unavailable until their features land. Smoke verdicts are not gated. G-v1-10m reads the full reports."]
+          out += ["", "`incomplete` passes, except for ingest.json: some rows stay unavailable until their features land. Smoke verdicts are not gated. G-v1-10m reads the full reports."]
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
               f.write("\n".join(out) + "\n")
           if failed:
