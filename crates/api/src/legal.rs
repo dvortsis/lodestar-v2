@@ -28,7 +28,7 @@ use crate::error::{ApiResult, internal};
 use crate::extract::{ClientIp, Json, same_origin_json};
 
 /// The Legal Notice's version. See the module docs before changing it.
-pub const NOTICE_VERSION: u32 = 6;
+pub const NOTICE_VERSION: u32 = 7;
 
 /// The Legal Notice, as Markdown.
 pub const NOTICE: &str = include_str!("legal/notice.md");
@@ -92,12 +92,12 @@ mod tests {
 
     use super::*;
 
-    /// What the owner approved together (2026-12-22): the notice's version,
+    /// What the owner approved together (2026-12-26): the notice's version,
     /// then the SHA-256 of the notice and of [`SUMMARY`], with LF endings.
     const APPROVED: (u32, &str, &str) = (
-        6,
-        "811e0d6dba5a80332aacb70f20c07cca5675628c29a9940177a970ef60447af6",
-        "adf58ab7594a108c93731708bfb488103e5d6926befddbb9186a89781766ee6a",
+        7,
+        "784d1ddb46453ccb8c2fc231eeac330065eddc18729f6624c47870e6b09a006f",
+        "9cbd2fae77e6a73e665c45ebcb79b900c6ec8cb397e04da8d6d8cccb6d73573b",
     );
 
     /// The notice's sections each point of [`SUMMARY`] comes from, in order.

@@ -571,9 +571,9 @@ impl Services {
         let reenrich = pipeline_config.reenrich.clone();
         let quarantine_secs = pipeline_config.quarantine.as_secs() as i64;
         // Prowlarr / Jackett (SRC-7, X-prowlarr-register): an Account
-        // source, registered off. The consent gate keeps it off in this
-        // build (`consent_text_approved` refuses Account and External, so
-        // the torrent cache too), and the Legal Notice says so (section 2).
+        // source, registered off. It's turned on with a saved address, its
+        // API key and the admin password (`Control::update_source`), as the
+        // Legal Notice says (section 2).
         // Its saved address and its API key are read here, once, so both
         // apply together at the next start. A store that can't be read
         // fails the start rather than registering it unconfigured.

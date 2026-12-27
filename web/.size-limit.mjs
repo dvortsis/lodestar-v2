@@ -2178,7 +2178,8 @@ export default [
 	// first view above (the dialogs are unchanged). Limit = measured + ~1.2%.
 	// X-crfix-sources-b (runner §2.26): 41.8 → 43.18 KB, measured 42.75 kB: the same messages, in the shared chunk.
 	// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 43,180 → 43,229 B, measured 43,217 B: as Sources config dialog.
-	entry('Sources dialogs (on demand)', sourcesDialogsLazy, '43320 B'),
+	// X-consent-gate-lift-account (runner grant, 2026-12-27: measured + 100 B): 43,320 → 43,726 B, measured 43,626 B: the way from the Account dialog to a missing address, and refusals that don't say nothing was changed after a save.
+	entry('Sources dialogs (on demand)', sourcesDialogsLazy, '43726 B'),
 	// X-sec-SD-12 (runner §2.26): 6 → 6.2 KB, measured 6.17 kB: what a changed address does to the
 	// saved credentials and the source, before and after the save.
 	// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 6,200 → 6,573 B, measured 6,561 B: 38 texts that were in English on the Chinese page.

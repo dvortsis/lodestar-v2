@@ -21,7 +21,8 @@
 //!   class's condition holds (the binary checks it against the store;
 //!   this crate only checks the password). In this build `restricted` and
 //!   `overlay` need their consent text accepted exactly and the password,
-//!   and `external` and `account` are refused (see `patchSource`).
+//!   `account` needs its credentials, a saved address and the password,
+//!   and `external` is refused (see `patchSource`).
 //! - **What a source declares** (`credential_spec`, `config_schema`) is
 //!   read-only and compiled in: it describes fields, never a value.
 //! - **Credentials** (`PATCH /sources/{id}/credentials`) are taken in and
@@ -153,11 +154,14 @@ pub trait OpsApi: Send + Sync + fmt::Debug {
     ) -> BoxFuture<'_, Result<Source, OpsError>>;
     /// Stores (`Some`) or removes (`None`) the source's credentials,
     /// sealed. Never returns, logs or quotes a value. The route checked
-    /// the admin password when any value is stored.
+    /// the admin password when any value is stored. `shown` is the
+    /// `endpoints` the user saw: others now, and nothing is changed
+    /// ([`OpsError::AddressesChanged`]).
     fn patch_source_credentials(
         &self,
         id: u8,
         changes: Vec<(String, Option<Secret>)>,
+        shown: Option<Vec<String>>,
     ) -> BoxFuture<'_, Result<Source, OpsError>>;
     /// Hands the source an address (`config`, its settings) with the
     /// credential for it (its name and value) and `row`, a settings row that
@@ -225,6 +229,8 @@ pub enum OpsError {
     PasswordRequired,
     /// Enabling the source needs its credentials stored first.
     CredentialsRequired,
+    /// The source's addresses aren't the ones the user was shown.
+    AddressesChanged,
     /// A credential change was refused; the reason names a rule, never a
     /// value.
     BadCredential(String),
@@ -255,6 +261,7 @@ impl std::fmt::Debug for OpsError {
                 .finish_non_exhaustive(),
             OpsError::PasswordRequired => f.write_str("PasswordRequired"),
             OpsError::CredentialsRequired => f.write_str("CredentialsRequired"),
+            OpsError::AddressesChanged => f.write_str("AddressesChanged"),
             OpsError::BadCredential(r) => f.debug_tuple("BadCredential").field(r).finish(),
             OpsError::Invalid {
                 code,
@@ -313,6 +320,14 @@ impl From<OpsError> for ApiError {
                 "This source signs in to an account. Save its credentials first, then enable it.",
             )
             .field("credentials"),
+            // The addresses aren't quoted: they can be per-user ones.
+            OpsError::AddressesChanged => ApiError::new(
+                StatusCode::CONFLICT,
+                "addresses_changed",
+                "This source's address changed since it was shown. Nothing was changed. Look at \
+                 its endpoints again (GET /sources), then confirm.",
+            )
+            .field("endpoints"),
             OpsError::BadCredential(reason) => ApiError::new(
                 StatusCode::BAD_REQUEST,
                 "invalid_credentials",
@@ -910,11 +925,16 @@ fn check_settings(body: &mut SourcePatch) -> ApiResult<()> {
 /// acceptance of that version is already stored, and the admin
 /// `"password"` every time: otherwise `409 consent_required` or `428
 /// confirm_required`, and nothing is saved. A new consent text or address
-/// list changes the version, and the source asks again. Enabling an
-/// `external` or `account` source is refused with `400 invalid_setting` on
-/// `enabled`, before its consent, acknowledgement or credentials are looked
-/// at, whatever the request sends: this version can't turn it on yet. A
-/// `"password"` sent with the enable is checked first (`401` when it's
+/// list changes the version, and the source asks again. An `account`
+/// source is turned on only with its credentials stored (`409
+/// credentials_required`), an address in its `endpoints` (`400
+/// invalid_setting` on `enabled` without one) and the admin `"password"`
+/// every time, and the `"endpoints"` you showed (`400 invalid_setting` on
+/// `endpoints` without them): if they've changed since, nothing is saved
+/// (`409 addresses_changed`). Enabling an `external`
+/// source is refused with `400 invalid_setting` on `enabled`, before its
+/// consent or acknowledgement is looked at, whatever the request sends:
+/// this version can't turn it on yet. A `"password"` sent with the enable is checked first (`401` when it's
 /// wrong). `needs` and `credential_spec` say what the source needs, and
 /// credentials can be stored and removed meanwhile (`PATCH
 /// /sources/{id}/credentials`). Disabling works for every class.
@@ -1008,9 +1028,10 @@ pub const CREDENTIALS_SAVED: &str = "credentials_saved";
 /// `"enabled": true` then turns the source on, as `PATCH /sources/{id}`
 /// with `"enabled": true` and the password would, so one password check
 /// covers both: it always needs the password, checked before anything is
-/// written. A refusal to turn it on (the consent gate's `400
-/// invalid_setting` in this version) leaves the values stored and says
-/// so with `"reason": "credentials_saved"` when a value was stored; any
+/// written. An `account` source needs the `"endpoints"` you showed with
+/// it: without them (`400 invalid_setting`), or if they've changed since
+/// (`409 addresses_changed`), nothing is stored. A refusal to turn it
+/// on leaves the values stored and says so with `"reason": "credentials_saved"` when a value was stored; any
 /// other refusal changed nothing. It sends no consent: a `restricted` or
 /// `overlay` source's acknowledgement is given with `PATCH
 /// /sources/{id}` (its `consent`, `consent_version` and the password),
@@ -1037,6 +1058,7 @@ pub(crate) async fn patch_source_credentials(
         changes,
         password,
         enable,
+        shown,
     } = credential_changes(body)?;
     // Storing a value or turning the source on needs the admin password;
     // removing one doesn't. A password sent with a removal is checked
@@ -1046,13 +1068,26 @@ pub(crate) async fn patch_source_credentials(
     if confirmed {
         auth::confirm_fresh_password(&s.auth, ip, password).await?;
     }
-    let stored = ops.patch_source_credentials(id, changes).await?;
+    // Refused here too, before the values are stored: `patch_source`
+    // refuses the enable, which comes after.
+    if enable && shown.is_none() && is_account(ops.as_ref(), id).await? {
+        return Err(ApiError::bad_request(
+            "invalid_setting",
+            "Turning this source on needs the addresses you were shown. Send its \"endpoints\" \
+             from GET /sources with it. Nothing was stored.",
+        )
+        .field("endpoints"));
+    }
+    let stored = ops
+        .patch_source_credentials(id, changes, shown.clone())
+        .await?;
     if !enable {
         return Ok(Json(stored));
     }
     // The check above is this enable's confirmation: `enable` implies it.
     let on = SourcePatch {
         enabled: Some(true),
+        endpoints: shown,
         ..SourcePatch::default()
     };
     match ops.patch_source(id, on, confirmed).await {
@@ -1069,6 +1104,8 @@ struct CredentialBody {
     password: Option<String>,
     /// `"enabled": true`: turn the source on after storing.
     enable: bool,
+    /// The `endpoints` the user was shown.
+    shown: Option<Vec<String>>,
 }
 
 /// Names only: never a value or the password.
@@ -1116,6 +1153,10 @@ fn credential_changes(body: Value) -> ApiResult<CredentialBody> {
         Some(Value::Bool(true)) => true,
         Some(_) => return Err(shape()),
     };
+    let shown = match top.remove("endpoints") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(serde_json::from_value(v).map_err(|_| shape())?),
+    };
     if !top.is_empty() {
         return Err(shape());
     }
@@ -1131,6 +1172,7 @@ fn credential_changes(body: Value) -> ApiResult<CredentialBody> {
         changes,
         password,
         enable,
+        shown,
     })
 }
 
@@ -1383,8 +1425,16 @@ mod tests {
             changes,
             password,
             enable,
+            shown,
         } = credential_changes(json!({ "credentials": { "a": "x", "b": null } })).unwrap();
         assert!(password.is_none() && !enable);
+        assert_eq!(shown, None);
+        let sent = |v: Value| {
+            credential_changes(json!({ "credentials": {}, "endpoints": v })).map(|b| b.shown)
+        };
+        let one = "http://a.lan";
+        assert_eq!(sent(json!([one])).unwrap(), Some(vec![one.to_owned()]));
+        assert!(sent(json!(one)).is_err() && sent(json!([1])).is_err());
         assert_eq!(changes.len(), 2);
         assert_eq!(changes[0].1.as_ref().map(Secret::expose), Some("x"));
         assert!(changes[1].1.is_none());
