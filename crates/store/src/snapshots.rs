@@ -49,8 +49,9 @@
 //! snapshot they could match has expired. A pass that scrubbed every
 //! snapshot it could also drops the rows it read. A snapshot of an unknown
 //! schema doesn't hold them back (this build can never purge it, and it
-//! expires at 90 days like the rest); a failed purge or unlink does. A
-//! snapshot's own journal, copied with it and added to by its purge,
+//! expires at 90 days like the rest); a failed unlink does, and one whose
+//! purge failed, or whose pair records a pass had no time for, holds back
+//! the rows since its last whole pass. A snapshot's own journal, copied with it and added to by its purge,
 //! follows: a row goes once the live store has let go of it.
 //!
 //! Writes use `secure_delete` and the WAL, then a TRUNCATE checkpoint and
@@ -591,6 +592,9 @@ pub struct PurgeReport {
     /// Purged sources whose consent record, credentials and settings were
     /// dropped from a snapshot, counted once per snapshot (SRC-14b).
     pub sources: usize,
+    /// Snapshots whose pair records the pass's time ran out on: the next
+    /// goes on.
+    pub pairs_left: usize,
     /// Snapshots skipped or failed, and why; for the log.
     pub warnings: Vec<String>,
 }
@@ -636,6 +640,14 @@ struct Mark {
 }
 
 impl Marks {
+    /// The `now` of `snap`'s last complete pass; the lowest there is for
+    /// none, or one ahead of the clock, which says nothing.
+    fn through(&self, snap: &Snapshot, now: i64) -> i64 {
+        (self.0.get(&snap.path))
+            .filter(|m| m.taken_at == snap.taken_at && m.through <= now)
+            .map_or(i64::MIN, |m| m.through)
+    }
+
     /// The oldest hold recorded at or after which `snap` still needs a
     /// lookup at `now`, and whether that's a full pass.
     fn since(&self, snap: &Snapshot, now: i64) -> (i64, bool) {
@@ -1103,6 +1115,12 @@ impl Store {
                 .warnings
                 .push(format!("dropping old source purge records failed: {e}"));
         }
+        // A walk left for a snapshot that's gone, or replaced, is dropped.
+        if let Some((path, taken_at, _)) = &self.snapshot_marks.3
+            && !(keep.iter()).any(|s| s.path == *path && s.taken_at == *taken_at)
+        {
+            self.snapshot_marks.3 = None;
+        }
         // A redated snapshot's real time is unknown: everything is looked
         // up in it this pass.
         let since_for = |marks: &Marks, s: &Snapshot| {
@@ -1155,14 +1173,21 @@ impl Store {
         // The source, tier and worker purges have a budget of their own,
         // so they never take the claims' time.
         let purge_budget = std::cell::Cell::new(purges::budget());
-        // A walk left for a snapshot that's gone, or replaced, is dropped.
-        if let Some((path, taken_at, _)) = &self.snapshot_marks.3
-            && !(keep.iter()).any(|s| s.path == *path && s.taken_at == *taken_at)
-        {
-            self.snapshot_marks.3 = None;
-        }
         let first = first_index(now, keep.len());
         keep.rotate_left(first);
+        // Then the one whose walk is kept, for the others wait for it, and
+        // the one checked longest ago; one that keeps failing goes last.
+        keep.sort_by_key(|s| {
+            let marks = &self.snapshot_marks;
+            let rank = match &marks.3 {
+                Some((path, ..)) if *path == s.path => 0,
+                _ if marks.1.contains_key(&s.path) => 2,
+                _ => 1,
+            };
+            (rank, marks.through(s, now))
+        });
+        // Those whose time decides how far the journal is let go.
+        let mut holding: Vec<Snapshot> = keep.clone();
         for snap in keep {
             let (since, full) = since_for(&self.snapshot_marks, &snap);
             // When this snapshot's claims were first found uncheckable, if
@@ -1175,7 +1200,6 @@ impl Store {
                 Kind::Backup => match backups::pin(snap.path.parent().unwrap_or(&snap.path)) {
                     Ok(held) => held,
                     Err(e) => {
-                        blocked = true;
                         report.warnings.push(format!(
                             "reading the backup {} failed: {e}",
                             snap.path.display()
@@ -1208,14 +1232,12 @@ impl Store {
                     wait: self.snapshot_marks.3.is_some(),
                 }),
             );
-            if let Some(walk) = walk.into_inner() {
-                self.snapshot_marks.3 = Some((snap.path.clone(), snap.taken_at, walk));
-            }
             note_restore(&snap.path, &restore_failed, &mut report);
             match outcome {
                 // Not purged, so no mark; and never purged by this build,
                 // so it doesn't hold the journal back (see the module docs).
                 Ok(Outcome::Skipped(why, newer)) => {
+                    holding.retain(|s| s.path != snap.path);
                     report.warnings.push(why);
                     // A newer schema this build can't purge may still hold
                     // stamped claims: they go by their retention all the
@@ -1279,7 +1301,11 @@ impl Store {
                     let marks = &mut self.snapshot_marks;
                     let at = (lasting, now, mono);
                     let why = (why.as_str(), Lasting::of(&snap));
-                    blocked |= unchecked(marks, &snap, at, why, true, &mut report);
+                    match unchecked(marks, &snap, at, why, true, &mut report) {
+                        true => blocked = true,
+                        // Deleted.
+                        false => holding.retain(|s| s.path != snap.path),
+                    }
                     continue;
                 }
                 Ok(Outcome::Unopenable(why)) => {
@@ -1287,7 +1313,11 @@ impl Store {
                     let marks = &mut self.snapshot_marks;
                     let at = (lasting, now, mono);
                     let why = (why.as_str(), Lasting::Key);
-                    blocked |= unchecked(marks, &snap, at, why, true, &mut report);
+                    match unchecked(marks, &snap, at, why, true, &mut report) {
+                        true => blocked = true,
+                        // Deleted.
+                        false => holding.retain(|s| s.path != snap.path),
+                    }
                     continue;
                 }
                 Ok(Outcome::Unchanged) => {}
@@ -1315,21 +1345,17 @@ impl Store {
                         report.purged.push(snap.path.clone());
                     }
                     if n.pairs_left {
-                        // The journal's entries, and those since the last
-                        // pass that finished, are for the next one too.
-                        blocked = true;
-                        report.warnings.push(format!(
-                            "this pass's time ran out ({} s) while checking the snapshot {} for \
-                             records the store dropped; the next pass goes on",
-                            purges::PASS_BUDGET.as_secs(),
-                            snap.path.display()
-                        ));
+                        // Its mark stays, so the journal keeps what it still
+                        // needs, and its walk goes on in the next pass.
+                        report.pairs_left += 1;
+                        if let Some(walk) = walk.into_inner() {
+                            self.snapshot_marks.3 = Some((snap.path.clone(), snap.taken_at, walk));
+                        }
                         self.snapshot_marks.1.remove(&snap.path);
                         continue;
                     }
                 }
                 Err(e) => {
-                    blocked = true;
                     report.warnings.push(format!(
                         "purging the snapshot {} failed (it was left as it was): {e}",
                         snap.path.display()
@@ -1359,9 +1385,16 @@ impl Store {
                 },
             );
         }
-        // Every snapshot that could hold them has lost the rows read. A
-        // row added or moved forward meanwhile (by time), or recorded since
-        // the cutoff, stays.
+        // Every snapshot that could hold them has lost the rows from before
+        // its last whole pass; one that failed, or ran out of time, holds
+        // those since. A row added or moved forward meanwhile (by time), or
+        // recorded since the cutoff, stays.
+        let cutoff = holding
+            .iter()
+            .map(|s| self.snapshot_marks.through(s, now))
+            .fold(cutoff, |to, through| {
+                to.min(through.saturating_sub(RECHECK_MARGIN))
+            });
         if !blocked {
             let acknowledged = (|| -> rusqlite::Result<()> {
                 let tx = crate::begin_write(&mut self.conn)?;
@@ -1373,7 +1406,7 @@ impl Store {
                         delete.execute(params![&hash[..], at])?;
                     }
                 }
-                crate::pair_use::drop_gone(&tx, cutoff)?;
+                crate::pair_use::drop_gone_keys(&tx, live.gone_keys.iter(), cutoff)?;
                 tx.commit()
             })();
             if let Err(e) = acknowledged {
@@ -5901,14 +5934,16 @@ mod tests {
             purges::BUDGET.set(Some(Duration::ZERO));
             for n in 0..2 {
                 let r = store.purge_snapshots(T + DAY + n, 0);
-                assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+                assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+                assert_eq!(r.pairs_left, 1);
                 assert_eq!(r.purged.len(), usize::from(torrent && n == 0));
                 assert_eq!(rows(&snap, "SELECT count(*) FROM swarm_pair_keys"), ["2"]);
                 assert_eq!(journal(&store).len(), entries);
             }
             purges::BUDGET.set(None);
             let r = store.purge_snapshots(T + DAY + 2, 0);
-            assert_eq!((r.warnings.len(), r.purged.len()), (0, 1));
+            assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+            assert_eq!((r.pairs_left, r.purged.len()), (0, 1));
             assert_eq!(rows(&snap, "SELECT count(*) FROM swarm_pair_keys"), ["0"]);
             assert_eq!(journal(&store), []);
         }
@@ -5962,7 +5997,7 @@ mod tests {
         };
         eight_pages();
         let r = store.purge_snapshots(T + DAY, 0);
-        assert_eq!(r.warnings.len(), 2, "{:?}", r.warnings);
+        assert_eq!(r.pairs_left, 2);
         assert_eq!(asked.get(), 9, "the second waits");
         let kept = |s: &Store| s.snapshot_marks.3.as_ref().map(|(p, t, _)| (p.clone(), *t));
         let (path, _) = kept(&store).unwrap();
@@ -5997,6 +6032,177 @@ mod tests {
         crate::pair_use::BEFORE_PAGE.set(None);
     }
 
+    /// With several snapshots, and passes too short for even one walk, every
+    /// snapshot is served in turn and the journal keeps emptying, though
+    /// something is dropped and deleted before each pass.
+    #[test]
+    fn many_snapshots_and_short_passes_empty_the_journal() {
+        let h = |kind: u8, n: u8| {
+            let mut h = [kind; 20];
+            h[1] = n;
+            h
+        };
+        const PASSES: u8 = 60;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, db) = live(dir.path());
+        let c = store.connection();
+        for n in 0..PASSES {
+            crate::pairs::record(c, &[h(1, n), h(2, n)]).unwrap();
+            insert_torrent(c, i64::from(n) + 1, h(3, n), "x");
+        }
+        let snaps = [1, 2, 3, 4].map(|v| take(&store, &db, Plan::KNOWN_THROUGH + v, T));
+        // Five pages a pass; a walk has ten, so each takes two passes.
+        let pages = std::rc::Rc::new(std::cell::Cell::new(0));
+        let hook = pages.clone();
+        crate::pair_use::BEFORE_PAGE.set(Some(Box::new(move || {
+            hook.set(hook.get() + 1);
+            hook.get() > 5
+        })));
+        let left = |p: &Path| {
+            let c = Connection::open(p).unwrap();
+            crate::pair_key::ensure_registered(&c).unwrap();
+            (0..PASSES)
+                .filter(|n| !crate::pairs::partners(&c, &h(1, *n)).unwrap().is_empty())
+                .collect::<Vec<u8>>()
+        };
+        for n in 0..PASSES {
+            let at = T + DAY + i64::from(n) * 3_600;
+            // This hour's, dated half an hour before its pass: the ones the
+            // clock dated.
+            let known: Vec<i64> = journal(&store).iter().map(|(_, at)| *at).collect();
+            assert!(known.iter().all(|k| *k > T));
+            crate::pair_use::forget(store.connection(), &[h(1, n)]).unwrap();
+            store.delete_torrents(&[h(3, n)]).unwrap();
+            store
+                .connection()
+                .execute(
+                    "UPDATE snapshot_deletions SET at = ?1 WHERE at NOT BETWEEN ?2 AND ?1",
+                    [at - 1_800, T],
+                )
+                .unwrap();
+            pages.set(0);
+            let r = store.purge_snapshots(at, 0);
+            assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+            // Three entries an hour; a round of the four takes eight hours.
+            assert!(journal(&store).len() <= 3 * 18, "pass {n}");
+            for snap in &snaps {
+                let oldest = left(snap)[0..].iter().min().copied();
+                assert!(oldest.is_none_or(|o| o + 18 > n), "{oldest:?} at {n}");
+            }
+        }
+        crate::pair_use::BEFORE_PAGE.set(None);
+        for n in 0..3 {
+            let at = T + 10 * DAY + n * 3_600;
+            store.purge_snapshots(at, 0);
+        }
+        assert_eq!(journal(&store), []);
+        for snap in &snaps {
+            assert!(left(snap).is_empty());
+        }
+    }
+
+    /// A last whole pass counts only for the same file, and not when it's
+    /// ahead of the clock.
+    #[test]
+    fn a_pass_ahead_of_the_clock_says_nothing() {
+        let snap = Snapshot {
+            path: "s.db".into(),
+            name: "s.db".into(),
+            kind: Kind::BeforeRollback,
+            taken_at: Some(T),
+        };
+        let mut marks = Marks::default();
+        assert_eq!(marks.through(&snap, T + 9), i64::MIN);
+        let mark = Mark {
+            taken_at: Some(T),
+            through: T + 5,
+            full_at: T,
+        };
+        marks.0.insert(snap.path.clone(), mark);
+        assert_eq!(marks.through(&snap, T + 5), T + 5);
+        assert_eq!(marks.through(&snap, T + 4), i64::MIN);
+        let other = Snapshot {
+            taken_at: Some(T + 1),
+            ..snap
+        };
+        assert_eq!(marks.through(&other, T + 9), i64::MIN);
+    }
+
+    /// A walk is kept only while its snapshot can go on: one whose purge
+    /// fails then, or that's the last to go, leaves none behind.
+    #[test]
+    fn a_kept_walk_ends_with_its_snapshots_purge() {
+        let h = |n: u8| [n; 20];
+        for fails in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut store, db) = live(dir.path());
+            crate::pairs::record(store.connection(), &[h(0x71), h(0x72)]).unwrap();
+            let snap = take(&store, &db, Plan::KNOWN_THROUGH + 1, T);
+            crate::pair_use::forget(store.connection(), &[h(0x71)]).unwrap();
+            stamp(&store, T);
+            let mut pages = 0;
+            crate::pair_use::BEFORE_PAGE.set(Some(Box::new(move || {
+                pages += 1;
+                pages == 5
+            })));
+            assert_eq!(store.purge_snapshots(T + DAY, 0).pairs_left, 1);
+            crate::pair_use::BEFORE_PAGE.set(None);
+            assert!(store.snapshot_marks.3.is_some());
+            if fails {
+                let c = Connection::open(&snap).unwrap();
+                c.execute_batch("DROP TABLE unverified_items").unwrap();
+                drop(c);
+                set_modified(&snap, T).unwrap();
+                let r = store.purge_snapshots(T + DAY + 1, 0);
+                assert_eq!((r.pairs_left, r.warnings.len()), (0, 1));
+                // Failed before its first whole pass, it holds the journal.
+                assert_eq!(journal(&store).len(), 2);
+            } else {
+                std::fs::remove_file(&snap).unwrap();
+                store.purge_snapshots(T + DAY + 1, 0);
+            }
+            assert!(store.snapshot_marks.3.is_none(), "fails {fails}");
+        }
+    }
+
+    /// What a sweep journalled goes at the journal's age, with a snapshot
+    /// that still waits or with none; with none, soon after too. A row the
+    /// pass didn't read stays.
+    #[test]
+    fn a_sweeps_journal_has_an_end() {
+        let put = |s: &Store, at: i64| {
+            s.connection()
+                .execute(
+                    "INSERT INTO settings (key, value) VALUES ('pairs.gone:' || ?1 || ':a', ?2)",
+                    params![at, &[7u8; 20][..]],
+                )
+                .unwrap();
+        };
+        let kept = |s: &Store| -> Vec<i64> {
+            let gone = crate::pair_use::gone(s.connection()).unwrap();
+            gone.into_iter().map(|(_, at)| at).collect()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, db) = live(dir.path());
+        // None left: only what a backup begun meanwhile may need stays.
+        put(&store, T);
+        put(&store, T + DAY - 1);
+        store.purge_snapshots(T + DAY, 0);
+        assert_eq!(kept(&store), [T + DAY - 1]);
+        // One that can't be opened holds it back, up to that age.
+        let now = T + 200 * DAY;
+        let snap = crate::schema::snapshot_path(&db, 30);
+        std::fs::write(&snap, b"not a store").unwrap();
+        set_modified(&snap, now).unwrap();
+        put(&store, now - JOURNAL_SECS - 1);
+        put(&store, now - JOURNAL_SECS);
+        store.purge_snapshots(now, 0);
+        assert_eq!(kept(&store), [now - JOURNAL_SECS]);
+        let keys = [format!("pairs.gone:{}:b", now - JOURNAL_SECS)];
+        crate::pair_use::drop_gone_keys(store.connection(), keys.iter(), i64::MAX).unwrap();
+        assert_eq!(kept(&store).len(), 1, "another key");
+    }
+
     /// An adult hold that expires in a snapshot between two passes of its
     /// walk, and becomes a tombstone there, still counts: its pair stays.
     #[test]
@@ -6022,7 +6228,7 @@ mod tests {
                 pages == stops
             })));
             let r = store.purge_snapshots(ends - 1, 0);
-            assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+            assert_eq!(r.pairs_left, 1);
             let r = store.purge_snapshots(ends, 0);
             crate::pair_use::BEFORE_PAGE.set(None);
             assert!(r.warnings.is_empty(), "{:?}", r.warnings);
@@ -6082,7 +6288,7 @@ mod tests {
         let r = store.purge_snapshots(T + DAY, 0);
         purges::BUDGET.set(None);
         crate::pair_use::BEFORE_PAGE.set(None);
-        assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+        assert_eq!(r.pairs_left, 1);
         let left = |p| rows(p, "SELECT count(*) FROM swarm_pair_keys");
         let mut left = [left(&snaps[0]), left(&snaps[1])];
         left.sort();

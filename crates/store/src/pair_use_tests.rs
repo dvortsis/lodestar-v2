@@ -434,6 +434,28 @@ fn a_sweep_stopped_before_the_drop_leaves_pairs_whole() {
     assert!(crate::pair_use::gone(&s.conn).unwrap().is_empty());
 }
 
+/// What a sweep drops leaves the write-ahead log too.
+#[test]
+fn a_sweep_scrubs_the_write_ahead_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("s.db");
+    let mut s = Store::open(&db, StoreConfig::default()).unwrap();
+    s.conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    pairs::record(&s.conn, &[X, Y]).unwrap();
+    let sealed: [u8; 20] = (s.conn)
+        .query_row("SELECT sealed FROM swarm_pair_keys LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let has = |name: &str| {
+        let bytes = std::fs::read(dir.path().join(name)).unwrap_or_default();
+        bytes.windows(20).any(|w| w == sealed)
+    };
+    assert!(has("s.db-wal"));
+    assert_eq!(s.sweep_pairs(&|| false).unwrap(), PairSweep::Done(2));
+    assert!(!has("s.db-wal") && !has("s.db"));
+}
+
 /// A hash with two partners keeps both its pairs while it's held, in
 /// whichever order the holds are read.
 #[test]

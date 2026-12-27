@@ -106,6 +106,22 @@ pub(crate) fn drop_gone(c: &Connection, before: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Lets go of those of the rows `keys` that sweeps journalled before
+/// `before`.
+pub(crate) fn drop_gone_keys<'a>(
+    c: &Connection,
+    keys: impl Iterator<Item = &'a String>,
+    before: i64,
+) -> rusqlite::Result<()> {
+    let mut delete = c.prepare_cached(&format!(
+        "DELETE FROM settings WHERE key = ?2 AND {GONE_BEFORE}"
+    ))?;
+    for key in keys {
+        delete.execute(params![before, key])?;
+    }
+    Ok(())
+}
+
 /// Gives a rollback's copy what the live store's sweeps journalled, for the
 /// store's other snapshots.
 pub(crate) fn carry_gone(copy: &Connection, live: &Connection) -> rusqlite::Result<()> {
