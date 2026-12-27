@@ -569,7 +569,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
 49. **The SRC-4 consent texts are approved (Q1)** (owner, 2026-11-06T16:20Z, relayed by the dashboard session): "https://github.com/dvortsis/lodestar-v2/blob/main/docs/decisions/2026-11-02-SRC-4.md?plain=1#L79 looks good". The link is the "Draft consent texts" section. Approving them lifts a consent gate, so the runner confirmed it with the owner directly (runner chat, about 2026-11-06T16:35Z). The owner chose: "Approve, bound that sentence (Recommended)".
     - **What's approved:** all four drafts (External, Account, Restricted and Overlay) as written in `docs/decisions/2026-11-02-SRC-4.md`, unchanged since `f3222361`, with one bounded change to the Account text. **That section is the approved text,** with this change applied:
       - Before: "Results found through your account stay on this server: Lodestar never shares them through Torznab, Stremio, exports or public peer finding, because private trackers usually forbid it."
-      - After: "Results found only through your account stay on this server: Lodestar never shares them through Torznab, Stremio, exports or public peer finding, because private trackers usually forbid it. If a public source reports the same torrent, it's treated as public."
+      - After (the owner's newer sentence of 2026-12-27, §2.140): "Results from private indexers stay on this server: Lodestar never shares them through Torznab, Stremio, exports or public peer finding, because private trackers usually forbid it. Results from public indexers are treated as public, and so is a private one that a public source also reports."
       - The change matches the narrowing in Legal Notice version 3 (§2.48, #534): a private finding can become public on a public sighting.
     - **Who uses them:** SRC-15b shows these texts verbatim, with the Account change, and its PR checks its strings against this section. Where an approved text differs in substance from an earlier draft, `consent::text_version` rises for its class, as SRC-4 sets out.
     - **X-consent-gate-052 (#537) stays.** A source class is let through only once SRC-15b's dialog shows its approved text.
@@ -829,7 +829,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
       - *Refined by §2.123 (2026-12-22): the worst hour, discovery to searchable, and memory and CPU per stored torrent at the crawl rate are published but don't gate 1.0. Memory under search load still does.*
     - **Every other recommendation** (21:42:45Z): "yes to all recommendations", for D1 to D12 of the plan, each as its Recommendation column says. The plan is build-plan r6. Its §4 crawler sequence is replaced by §2.86.
       - *D5's condition is settled by §2.123 (2026-12-22): the 50M import doesn't gate 1.0.*
-      - **D2 and D10:** `lodestar-host`, the VM on the owner's new Unraid server, is the experiment host of record for G-v06-crawler, G-v1-crawler and G-v1-soak-linux. It was resized to 8 vCPU (cores 4–7) and 32 GiB, as the owner's root agent reported. That report gave the CPU package as capped at 45 W until a new cooler is fitted; §2.84 records "no longer throttled at 45w".
+      - **D2 and D10** (for 1.0, testerbox takes its place: §2.134)**:** `lodestar-host`, the VM on the owner's new Unraid server, is the experiment host of record for G-v06-crawler, G-v1-crawler and G-v1-soak-linux. It was resized to 8 vCPU (cores 4–7) and 32 GiB, as the owner's root agent reported. That report gave the CPU package as capped at 45 W until a new cooler is fitted; §2.84 records "no longer throttled at 45w".
       - **D3 and D4 change rules the owner set:** CR-SPEC's host design (parallel arms on separate VPN exits, swapped daily; mover runs and parity checks don't void a VM segment), and the politeness part of G-v1-audits (a bounded-load check for 1.0, the full audit in 1.1). The blanket yes approved both, and the owner then confirmed both explicitly in the runner session (2026-11-27T18:11Z): "I'm OK with changing those rules".
       - **D6, sessions:** four build sessions and two test sessions at once. This replaces §2.81's "as many additional sessions for testing as needed" (`limits.extra_shared` 2).
       - **D12 closes owner-queue items 35 and 36 as moot.** Runner's reading: the 44 h cloud instances of item 35 aren't adopted, so the 24 h expiry stands.
@@ -1103,7 +1103,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - **Unchanged:** which family does which work (§1.4, §1b.3 and `CLAUDE.md`).
 
 123. **The four plan questions from the 2026-12-22 audit** (owner, 2026-12-22, about 02:59Z, in the runner session, answering the runner's four questions, each with its recommendation: "Go with all four").
-     - **1. The crawler's 1.0 defaults:** plan on the faster settings, round 1's all-on set at Balanced. They are qualified for 24 h before the release is cut, on testerbox through the VPN, after the current run there (G-import-50M entry 3). The owner logs in to the VPN once.
+     - **1. The crawler's 1.0 defaults** (the login and the permission for each crawl: changed by §2.133)**:** plan on the faster settings, round 1's all-on set at Balanced. They are qualified for 24 h before the release is cut, on testerbox through the VPN, after the current run there (G-import-50M entry 3). The owner logs in to the VPN once.
        - **What the owner was told:** the faster settings are off today, so 1.0 would ship far below 100 a minute.
        - **What it changes:** §2.107 item 66 had the crawler first re-measured on the release candidate. Now the defaults are qualified first, and the cut waits for them. G-v1-crawler on the release candidate still stands.
        - **A second DHT run on testerbox:** it comes beside the one recovery-rate run the owner allowed on 2026-12-19 (`docs/decisions/2026-12-19-X-import-recovery-sheet.md`).
@@ -1128,7 +1128,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
 
 125. **Release 0.6.0's 24-hour test runs on testerbox** (owner, 2026-12-22, about 04:30Z, in the runner session, asked "Can testerbox run one more 24-hour crawl, for this release?": "Allow it").
     - It is a third DHT run on testerbox, through the VPN, beside the import recovery run and G-cr-qual (§2.123). It takes lodestar-host's place for this release only.
-    - **Unchanged:** the owner logs in to the VPN, the leak test runs before any crawl, and logs, databases and addresses stay on the machine.
+    - **Unchanged:** the owner logs in to the VPN, the leak test runs before any crawl, and logs, databases and addresses stay on the machine. (Later crawls: §2.133.)
 
 126. **The Legal Notice step shows a summary** (owner, 2026-12-22, in the runner session; two decisions; refines §2.38 and §2.40).
     - **The summary** (04:49Z), asked "Should the Legal Notice step show a summary, with the full text one click away?": "Show a summary". This answers the visual audit's VA-037. It is for 1.0, not 0.6.0.
@@ -1136,7 +1136,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
     - **The wording** (23:29Z), shown the summary word for word, with what it leaves out and that it is in English only: "Approve the wording". Any later change to those words goes back to the owner. The slice is X-va-legal-summary, which records the text.
 
 127. **Eight build sessions at once** (owner, 2026-12-22T23:03Z, in the runner session). The owner asked "Are there no slices that you could build in parallel if you had more sessions to control?". The runner recommended going from six to eight, with the extra two on work that hardly needs GitHub's machines. The owner: "Raise to eight".
-    - `limits.phase_total` in `runner/slices.yaml` goes from 6 to 8, replacing §2.91's number. The rest of §2.91 stands: filling every slot isn't required, and the runner steps back when CI queues.
+    - `limits.phase_total` in `runner/slices.yaml` goes from 6 to 8, replacing §2.91's number. Since 2026-12-26 it's a ceiling (§2.137). The rest of §2.91 stands: filling every slot isn't required, and the runner steps back when CI queues.
 
 128. **An early security check of the 1.0 code** (owner, 2026-12-22, in the runner session, asked "Start the early security check of the 1.0 code now?": "Start security check").
     - Eight read-only reviewers, one for each surface in `docs/security/v1/`, read what changed since that surface's last review, at `main` 4834f2b7. A second reviewer tried to disprove each serious finding.
@@ -1154,6 +1154,54 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
       - The first two points above no longer apply: no session fills in or publishes a release, the runner included.
       - The text is `docs/releases/<tag>.md` as it is at the tag, not on `main`.
       - Pushing the tag and every approval stay the owner's. None was added, and none went away.
+
+131. **Releases 0.6.0 and 0.6.1 are published** (owner, in the runner session: "Release 0.6.0 now").
+    - **0.6.0:** 2026-12-24T05:34:25Z. The owner ran the last steps.
+    - **0.6.1, a second security release:** 2026-12-25T15:42:20Z. §2.107 had planned one before 1.0; there have been two. Details follow once people have had time to update.
+    - **0.6.1 was the first release that the release run published itself,** on the owner's last approval. §2.130's refinement works as decided.
+
+132. **One more long crawl for the import recovery rate** (owner, 2026-12-24, in the runner session, asked "May I run one more crawl of about 27 hours on the test machine, through your VPN?": "Run the long crawl").
+    - It ran on testerbox and ended on 2026-12-26, with its leak tests passed.
+
+133. **Crawls on testerbox need no asking, and the VPN connection stays up** (owner, 2026-12-25, in the runner session; two messages).
+    - About 15:59Z: "Keep the VPN up".
+    - About 19:43Z: "You can run crawls on testerbox without notifying me. Keep the VPN active so you don't need me to reenter credentials."
+    - **What it changes:** the runner posts crawl runs to testerbox without asking or announcing them. The connection stays up with no end date. This replaces the permission and the login for each crawl in §2.123 and §2.125.
+    - **Unchanged:** the leak test passes before every crawl, one run at a time, and logs, databases and addresses stay on the machine. The login itself isn't kept; if the connection is ever lost, the runner asks the owner to log in again.
+
+134. **The remaining 1.0 tests run on testerbox** (owner, 2026-12-25T19:41Z, in the runner session, asked "Should I move the remaining 1.0 tests from lodestar-host to testerbox?": "Move tests to testerbox").
+    - G-v1-crawler, G-v1-soak-linux and G-v1-vs-bitmagnet run there, one after another. For 1.0 this replaces §2.85 D2's host, and it answers owner-queue item 76.
+    - `lodestar-host` isn't needed for 1.0 any more. It's kept until after the release.
+    - The run sheets are in `docs/operations/v1-testerbox/`.
+
+135. **The About page, with a link to support the project** (owner, 2026-12-25, in the runner session; two messages).
+    - 18:48Z: "Add an 'About' page with the version info, link to the repo, donation widget, etc. Keep the page beautiful and unobtrusive."
+    - 18:49Z: "Open Ko-fi in new tab".
+    - **So:** a plain link button that opens a new tab. Nothing from Ko-fi is embedded, and the page's content policy is unchanged (X-about-support, #1773).
+
+136. **Failures are analysed routinely** (owner, 2026-12-26T05:47Z, in the runner session: "Routinely run a similar failure root cause analysis and implement lessons learned if any.").
+    - The runner does it at each check-in: it finds the cause of every red run, and turns a cause that comes back into a fix or a rule.
+    - The list is `notes/ci-lessons.md` on the `runner-state` branch.
+
+137. **The runner scales down by itself** (owner, 2026-12-26T05:48Z, in the runner session: "Automatically scale down when appropriate. Don't use unnecessary resources or utilize resources inefficiently.").
+    - `limits.phase_total` stays 8 (§2.127) but is a ceiling. A freed slot is filled again only for work that 1.0 needs.
+    - Checks that a newer push has replaced are cancelled.
+
+138. **Prowlarr, when Lodestar runs it, always asks for a login** (owner, 2026-12-26T16:23Z, in the runner session, asked about the setting that let people choose: "Leave it out of 1.0").
+    - It's the simpler and stricter default. X-prowlarr-login-always (#1824) replaces the choice that X-sec-S6-05-b had added.
+
+139. **Eight recommendations for 1.0** (owner, 2026-12-26T21:55Z, in the runner session, to eight recommendations in one message: "I accept").
+    - **1. The Legal Notice:** version 7, and the summary's "Your data" point, word for word (X-consent-gate-lift-account).
+    - **2. The review says when a text came from a source's listing** (X-claim-origin-shown).
+    - **3. FILTER-17** (important, child-safety core): it gets the fix the runner recommended (X-filter17-fix). Detail is held (`docs/security/v1/README.md` §5).
+    - **4. "A rollback puts back your library, not your choices"** (X-sec-SD-15, X-rollback-guide).
+    - **5. Imported torrents whose source doesn't say whether they're private** are still looked up on the public network, and Lodestar says so before an import starts (`docs/decisions/2026-12-26-X-sec-SD-13.md`).
+    - **6. First setup asks "Do you use a VPN?",** and crawls only after the answer. Existing installs don't change (X-setup-vpn-first, #1829).
+    - **7. Insights starts with one row of five tiles:** the visual audit's VO-09 (X-va-insights-phone-b, #1827).
+    - **8. The guide advises long, random passwords** (M8-DOC-3a-3).
+
+140. **The Account sources' sentence about private results** (owner, 2026-12-27, about 01:32Z, in the runner session: "Approve the sentence").
+    - The Account dialog's second paragraph is the "After" text in §2.49. The class's short description says "results from private indexers stay on this server".
 
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.

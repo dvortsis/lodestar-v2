@@ -24,7 +24,7 @@ The second full run of the 50M import on testerbox, at `main` 696fc2af, search s
 | SQLite, a torrent | 721.4 B | 976 B |
 | Data folder | 87.6 GiB | |
 | Backup | 30.72 GiB in 981 s | |
-| Memory, idle | 165 MB | |
+| Memory, idle (without what was in swap) | 165 MB | |
 | Memory, peak under search load | 2,054 MB cold, 1,926 MB warm | |
 | Memory, peak while the index catches up | 2,961 MB | |
 

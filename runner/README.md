@@ -95,14 +95,14 @@ The list lives in `state.json` under `watched_sessions`.
    - An **Opus** slice that fails twice is `parked`, and the owner is notified.
 6. **Compute the ready set.** A slice is ready when every one of its `deps` is `merged` and every `ext:` dependency is satisfied (see the `external` section of `slices.yaml`).
 7. **Launch, within the limits in `slices.yaml`:**
-   - **while `limits.phase_total` is set, at most that many slices in total**, Opus, helper and docs slices alike (owner §2.25, as applied since 2026-10-30); the limits below apply inside it;
+   - **while `limits.phase_total` is set, at most that many slices in total**, Opus, helper and docs slices alike (owner §2.25, as applied since 2026-10-30). It's a ceiling: refill a freed slot only for work the next release needs (owner §2.137); the limits below apply inside it;
    - at most `max_core` Opus code slices, and only if their `owns` paths are disjoint;
    - at most `max_helpers` Sonnet and Haiku slices;
    - docs-only slices don't count towards `max_core` or `max_helpers` (they do count towards `phase_total`). The runner's own docs PRs aren't slice sessions and don't count; while `HANDOVER.md` exists, each Path B claim counts;
    - at most `max_launches_per_day` new sessions;
    - **never two running slices whose `owns` overlap,** except crawler slices whose only overlap is adding switch lines to shared files (`docs/owner-decisions.md` §2.85, D11). Every slice records its decisions in its own new file under `docs/decisions/`, so no two slices share a decisions file (§16 is closed to new entries);
    - **order:** the ladder in `docs/build-plan.md` §0.2 decides between ready slices; within a rung, critical-path core slices first, then the slices that unblock the most others;
-   - **slices that depend on an owner host** (`ext:experiment-host`, `ext:import-host`) launch only for a run that overlaps no other run on that host: an import-host run against its booking, an experiment-host run under the standing permission of `docs/owner-decisions.md` §2.68 (no booking); two never share a run, whatever their `owns`, except that the 1.0 RC's one 24 h run on `lodestar-host` serves G-v1-crawler, G-v1-soak-linux and the RC side of G-v1-vs-bitmagnet, as the owner-approved plan sets it (`docs/plan/2026-11-26-fastest-1.0-proposal.md` §6.1 week 5; runner records r20);
+   - **slices that depend on an owner host** (`ext:experiment-host`, `ext:import-host`) launch only for a run that overlaps no other run on that host: an import-host run against its booking, an experiment-host run under the standing permission of `docs/owner-decisions.md` §2.68 (no booking); two never share a run, whatever their `owns`, except that the 1.0 RC's one 24 h run on testerbox serves G-v1-crawler and G-v1-soak-linux (`docs/operations/v1-testerbox/README.md`; owner §2.134);
    - **size:** a slice estimated at more than ~3,000 changed lines is split before launch: into sequential slices, or into parallel ones against interfaces fixed first. Each PR then lands between other merges instead of chasing `main` (§2.24). Between ~1,500 and ~3,000 lines, keep the slice whole when splitting would cut through an interface that isn't fixed yet.
 8. **Expand epics.**
    - When an `epic` entry's deps are merged, the runner (Opus) reads the relevant architecture sections and the code as it now stands.
@@ -122,6 +122,7 @@ The runner keeps two scheduled reviews in its own session. Their rules live on `
   - **Find:** `tools/blockers.py` sweeps CI on main and across pull requests, flakes, the CI queue, stale or conflicted pull requests and the slots. The runner adds hand checks: refusals, repeat review findings, and slices that can't launch.
   - **Root-cause:** every new blocker is confirmed in primary data (logs, the pull request, the session's events), and the runner asks why until it reaches a cause the project controls. "Flake" isn't a cause.
   - **Fix:** the smallest fix that removes the cause, plus a guard for anything that recurs (a test, a check, a brief line). It's routed to the runner, a slice, the pull request's session, or the owner, and verified on the next sweep. Never by lowering a gate, skipping a test or loosening an owner or security decision.
+  - **Learn (owner §2.136):** at each check-in, `tools/red_runs.py` lists the red runs. Each cause gets a line in `notes/ci-lessons.md` with the rule that prevents a repeat; one that comes back gets a fix. Both are on `runner-state`.
   - **Record:** `reviews/blockers-register.md`, which is public, so held findings are named by id, severity and surface only. Process changes and new slices go in the runner's next records PR.
 
 ## Launching a slice session

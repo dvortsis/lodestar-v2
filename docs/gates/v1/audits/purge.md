@@ -95,14 +95,14 @@ Each finding is held. Detail is held until a release with the fix is published (
 
 | Id | Severity | Surface | Status |
 |---|---|---|---|
-| PURGE-H1 | blocking | search index | held |
-| PURGE-H2 | important | store file | held |
-| PURGE-H3 | polish | attribution | held |
+| PURGE-H1 | blocking | search index | fixed on main, held |
+| PURGE-H2 | important | store file | fixed on main, held |
+| PURGE-H3 | polish | attribution | fixed on main, held |
 | PURGE-H4 | important | store file | held |
-| PURGE-H5 | polish | search index | held |
-| PURGE-H6 | important | snapshot | held |
-| PURGE-H7 | important | snapshot | held |
-| PURGE-H8 | polish | snapshot | held |
+| PURGE-H5 | polish | search index | fixed on main, held |
+| PURGE-H6 | important | snapshot | fixed on main, held |
+| PURGE-H7 | important | snapshot | fixed on main, held |
+| PURGE-H8 | polish | snapshot | fixed on main, held |
 
 Severities use the scale in `docs/security/v1/README.md` §3.
 
