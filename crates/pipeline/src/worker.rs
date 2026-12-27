@@ -821,20 +821,16 @@ fn prepare_caught(
     fk: &FetchedKey,
     source_adult: bool,
 ) -> Result<Done, Loss> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        prepare_one(preparer, engine, parses, oversize, fk, source_adult)
-    }))
-    .unwrap_or_else(|_| {
-        // Neither the preparer nor the thread's buffers are used again as
-        // the panic left them.
-        *preparer = preparer.renewed();
-        lodestar_filter::memory::start_over();
-        lodestar_log::log_event!(
-            crate::log_events::PREPARE_CRASHED,
-            key = lodestar_log::Torrent(&fk.key.0)
-        );
-        Err(Loss::Invalid)
-    })
+    crate::caught::unwound(|| prepare_one(preparer, engine, parses, oversize, fk, source_adult))
+        .unwrap_or_else(|_| {
+            // The preparer isn't used again as the panic left it.
+            *preparer = preparer.renewed();
+            lodestar_log::log_event!(
+                crate::log_events::PREPARE_CRASHED,
+                key = lodestar_log::Torrent(&fk.key.0)
+            );
+            Err(Loss::Invalid)
+        })
 }
 
 /// Parses, prepares, enriches and judges one fetched info dict. A key in

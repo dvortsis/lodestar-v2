@@ -37,6 +37,7 @@ CR-SIM, the 1.0 switches, 8 seeds, means (`balanced_rate_screen`). `live-lookup`
 - **What the rule costs, V1 against V2:** nothing measurable in yield (0.185, 0.183), lookups ended on values (2.3 %, 2.5 %) or wait to storage in a backlog (p50 30.5 s, 30.4 s). Finds fall by a sixth and stay about nine times what is looked up.
 - **The choice:** the fewest questions that keep at least 110 a minute by the run's own figures and lose no more than 5 % of V1's stored torrents in the simulator.
 - **With G-cr-qual-2's figures** (23.9 questions and 0.26 stored a lookup, 15.5 s in a slot, 8 a second for scrapes): V1 about 125 a minute, **V2 about 125** with about 237 questions a second, V5 119, V3 109, V4 106.
+- **That assumes 0.26 stored a lookup also holds at 128 slots.** CR-1c saw the yield fall by 13 % from 32 slots to 80. At 0.23, V2 gives about 110. So the run may land between 105 and 125 a minute.
 - **The simulator flatters the rule somewhat:** its V0 samples 99 a second, the real run 64 to 70. Its other figures are close: 77.3 slots in both, 23.3 questions a lookup against 23.9. Only another 24 h run decides.
 
 ## Home routers

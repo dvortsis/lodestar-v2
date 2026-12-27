@@ -158,9 +158,7 @@ fn scan_ids(
             }
             let id = ids[next];
             next += 1;
-            let fetched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                read_row(store, id, 0, ctx)
-            }));
+            let fetched = crate::caught::unwound(|| read_row(store, id, 0, ctx));
             match fetched {
                 Ok(Ok(f)) => group.push((id, Some(f))),
                 Ok(Err(e)) if !row_level(&e) => {
@@ -178,9 +176,7 @@ fn scan_ids(
             let seen = match fetched {
                 Some(Fetched::Gone | Fetched::Left) => Seen::Skip,
                 Some(Fetched::Read(r)) => {
-                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        may_match(&r, engine, rules)
-                    })) {
+                    match crate::caught::unwound(|| may_match(&r, engine, rules)) {
                         Ok(true) | Err(_) => Seen::Hit,
                         Ok(false) => Seen::Skip,
                     }
@@ -554,13 +550,13 @@ fn work(shared: &Shared, setup: &Setup) {
                     .is_none_or(|j| j.generation != job.generation)
         };
         let engine = setup.filter.current();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = crate::caught::unwound(|| {
             #[cfg(test)]
             if setup.fail_chunk.as_ref().is_some_and(|f| f()) {
                 return Err(Error::Invalid("a reader that fails"));
             }
             scan_ids(&mut store, &ids, &engine, &job.rules, &ctx, &abandoned)
-        }));
+        });
         end_read(&store);
         let posted = match result {
             Ok(Ok(Some(hits))) => Posted {
@@ -657,6 +653,10 @@ pub struct ChangeScan {
     /// Looks that fail before one is read.
     #[cfg(test)]
     pub(crate) fail_look: u32,
+    /// Turns that panicked since a write last landed ([`Self::start_over`]).
+    crashes: u32,
+    /// Panics stopped it under these rules already.
+    crashed_out: bool,
 }
 
 impl std::fmt::Debug for ChangeScan {
@@ -693,6 +693,7 @@ impl ChangeScan {
     /// The engine reloaded: look at the rules again.
     pub fn engine_changed(&mut self) {
         self.look_due = true;
+        self.crashed_out = false;
     }
 
     /// The writer's turn, on its store: looks after a reload (`core_due`:
@@ -708,7 +709,25 @@ impl ChangeScan {
     ) -> Result<Turn, Error> {
         self.permit.set_core(core_due);
         let mut turn = Turn::default();
+        if self.crashes >= FAILURES_OFF && !core_due {
+            if self.crashed_out {
+                // The re-judge has stood for it under these rules: nothing
+                // is left to look for until they change.
+                self.crashes = 0;
+                self.look_due = false;
+                crate::log_events::stalled("library_scan", "rules_change_or_restart");
+                return Ok(turn);
+            }
+            // It ends whichever scan is under way. Tried again until the
+            // re-judge is due.
+            let generation = self.scan.as_ref().map_or(0, |s| s.generation);
+            let stopped = self.stop_scan(store, generation)?;
+            (self.crashes, self.crashed_out) = (0, true);
+            return Ok(stopped);
+        }
         if self.look_due && !core_due {
+            #[cfg(test)]
+            crate::caught::tests::crash(store, "scan_look");
             #[cfg(test)]
             if self.fail_look > 0 {
                 self.fail_look -= 1;
@@ -739,9 +758,12 @@ impl ChangeScan {
             return self.stop_scan(store, scan.generation);
         }
         if through > scan.through || !self.hits.is_empty() || !self.failed.is_empty() {
+            #[cfg(test)]
+            crate::caught::tests::crash(store, "scan_progress");
             match store.pack_scan_progress(scan.generation, &self.hits, &self.failed, through) {
                 Ok(current) => {
                     self.write_failures = 0;
+                    self.crashes = 0;
                     self.hits.clear();
                     self.failed.clear();
                     if !current {
@@ -892,6 +914,15 @@ impl ChangeScan {
             Some(_) => {}
             None => self.drop_scan(),
         }
+    }
+
+    /// A turn panicked (a bug): what this keeps of the scan may be half
+    /// done, so the scan is read again from the store's place. After a few
+    /// in a row it stops, as after writes that keep failing.
+    pub fn start_over(&mut self) {
+        self.drop_scan();
+        self.look_due = true;
+        self.crashes += 1;
     }
 
     fn drop_scan(&mut self) {

@@ -276,7 +276,7 @@ async fn no_tick_passes_the_rate_or_a_requests_caps() {
     }
 }
 
-/// With 79 other requests holding slots, a request whose answers keep
+/// With other requests holding every other slot, a request whose answers keep
 /// naming closer nodes stops at its 64-query budget.
 #[tokio::test(start_paused = true)]
 async fn the_query_cap_holds_beside_a_full_set() {
@@ -493,6 +493,23 @@ async fn exactly_nine_in_ten_slots_is_busy() {
     assert_eq!(samples_with(&mut a, &s, 18).await, 38);
 }
 
+/// Only lookups that run count: a queue full of requests that can't start
+/// yet, as while the node bootstraps, leaves sampling its half, and so do
+/// running scrapes.
+#[tokio::test(start_paused = true)]
+async fn waiting_requests_and_scrapes_leave_sampling_its_half() {
+    for i in PRESETS {
+        let (mut a, s) = sampling(i, true);
+        let slots = i.peer_slots();
+        let _held: Vec<_> = (0..slots)
+            .map(|n| admit(&mut a, n, None).expect("admitted"))
+            .collect();
+        a.active_scrapes = slots;
+        assert_eq!((a.get_peers_queue.len(), a.active_get_peers), (slots, 0));
+        assert_eq!(samples_with(&mut a, &s, 0).await, share_of(i, 0.5), "{i:?}");
+    }
+}
+
 /// Around the threshold sampling never gets less than its busy share, so
 /// going back and forth can't starve it.
 #[tokio::test(start_paused = true)]
@@ -575,4 +592,6 @@ async fn after_a_change_to_low_lookups_settle_and_sampling_goes_on() {
         assert!(a.active_get_peers <= low);
         assert!(a.pending.len() <= Intensity::Low.max_outstanding());
     }
+    // Busy against the 32 that may run now, not the 256 it started with.
+    assert!(a.lookups_busy(), "{} of {low} run", a.active_get_peers);
 }

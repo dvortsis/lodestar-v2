@@ -696,11 +696,11 @@ fn work(shared: &Shared, setup: &Setup) {
         let Some(claim) = claim(shared, &store, setup, window) else {
             return;
         };
-        let judged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let judged = crate::caught::unwound(|| {
             let engine = setup.filter.current();
             judge_chunk(shared, &mut store, setup, &claim, &engine)
                 .map(|rows| rows.map(|rows| (rows, engine)))
-        }));
+        });
         // A panic part way through a group leaves its transaction open.
         end_read(&store);
         let result = match judged {
@@ -844,9 +844,7 @@ fn judge_chunk(
             }
             let id = claim.ids[next];
             next += 1;
-            let fetched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                read_row(store, id, claim.key.phase, &ctx)
-            }));
+            let fetched = crate::caught::unwound(|| read_row(store, id, claim.key.phase, &ctx));
             match fetched {
                 Ok(Ok(f)) => group.push((id, Some(f))),
                 Ok(Err(e)) if !row_level(&e) => {
@@ -866,9 +864,7 @@ fn judge_chunk(
                 Some(Fetched::Gone) => Row::Gone,
                 Some(Fetched::Left) => Row::Left,
                 Some(Fetched::Read(r)) => {
-                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        judge_read(&r, engine, &ctx, now, &judge)
-                    })) {
+                    match crate::caught::unwound(|| judge_read(&r, engine, &ctx, now, &judge)) {
                         Ok(row) => row,
                         Err(_) => unread(store, id, engine)?,
                     }

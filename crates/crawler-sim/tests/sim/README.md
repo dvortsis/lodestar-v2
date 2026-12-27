@@ -261,7 +261,7 @@ assert_eq!(v.outcome, Outcome::Better, "{:?}", v.diffs);
 
 Off must leave `golden/live-lookup.txt` unchanged, like every golden.
 Slot-count changes (CR-1c) should also show `queries/s` against the
-Balanced 200: at 76/s the budget isn't what binds today.
+Balanced 250: at 76/s the budget isn't what binds today.
 
 ## The report
 
