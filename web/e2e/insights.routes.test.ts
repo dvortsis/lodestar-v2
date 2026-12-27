@@ -27,7 +27,7 @@ test.describe('the story', () => {
 	test('renders every level in order with its numbers', async ({ page, mock, go }) => {
 		serve(mock);
 		await go('/insights');
-		await expect(page.getByTestId('insights-kpi-searchable-value')).toHaveText('1.2M');
+		await expect(page.getByTestId('insights-stage-index-value')).toHaveText('1.2M');
 		await expect(page.getByTestId('insights-stage-fetch-value')).toHaveText('41.1K');
 		await expect(page.getByTestId('insights-funnel-stored-value')).toHaveText('40,012');
 		const h2 = await page.locator('main h2').allTextContents();
@@ -45,7 +45,7 @@ test.describe('the story', () => {
 		await expect(page.getByTestId('insights-health-sentence')).toHaveText(
 			'Lodestar is running, but nothing new is being stored.'
 		);
-		// Every strip tile names its time base (I9).
+		// Every tile names its time base (I9).
 		await expect(page.getByTestId('insights-stage-index-base')).toHaveText('Right now');
 		await expect(page.getByTestId('insights-stage-discover-base')).toHaveText('By first harvest');
 		await expect(page.getByTestId('insights-stage-fetch-base')).toHaveText('In this range');
@@ -201,7 +201,7 @@ test.describe('states', () => {
 		await expect(page.getByTestId('insights-loading')).toBeVisible();
 		await expect(page.getByTestId('insights-bar')).toBeVisible();
 		release();
-		await expect(page.getByTestId('insights-kpis')).toBeVisible();
+		await expect(page.getByTestId('insights-tiles')).toBeVisible();
 		await expect(page.getByTestId('insights-loading')).toHaveCount(0);
 	});
 
@@ -213,7 +213,7 @@ test.describe('states', () => {
 		await expect(page.getByTestId('insights-pause')).toBeEnabled();
 		mock.on('getInsightsOverview', overviewFixture());
 		await page.getByTestId('insights-retry').click();
-		await expect(page.getByTestId('insights-kpis')).toBeVisible();
+		await expect(page.getByTestId('insights-tiles')).toBeVisible();
 	});
 
 	test('a stale overview shows a warning with the reason', async ({ page, mock, go }) => {
@@ -245,7 +245,7 @@ test.describe('states', () => {
 			"VPN down: wg0 isn't there. Crawling stopped to keep your traffic on the VPN, and resumes on its own."
 		);
 		// The paused scene says to Resume: not while the VPN guard holds the crawl.
-		await expect(page.getByTestId('insights-kpis')).toBeVisible();
+		await expect(page.getByTestId('insights-tiles')).toBeVisible();
 		await expect(page.getByTestId('insights-paused')).toHaveCount(0);
 		// The person's own pause stays theirs: the bar offers Pause, not Resume.
 		await expect(page.getByTestId('insights-pause')).toBeVisible();
@@ -312,7 +312,7 @@ test.describe('states', () => {
 		);
 		// The first hour shows the pipeline, not empty charts.
 		await expect(page.getByTestId('insights-starting-nodes')).toBeVisible();
-		await expect(page.getByTestId('insights-kpis')).toHaveCount(0);
+		await expect(page.getByTestId('insights-tiles')).toHaveCount(0);
 		await expect.poll(() => ranges(mock)).toEqual(['24h', 'all']);
 	});
 
@@ -327,7 +327,7 @@ test.describe('states', () => {
 		mock.on('getCrawler', crawlerFixture());
 		await go('/insights?range=24h');
 		await expect.poll(() => ranges(mock)).toEqual(['24h', 'all']);
-		await expect(page.getByTestId('insights-kpis')).toBeVisible();
+		await expect(page.getByTestId('insights-tiles')).toBeVisible();
 		await expect(page.getByTestId('insights-starting')).toHaveCount(0);
 	});
 
@@ -344,14 +344,14 @@ test.describe('states', () => {
 		await go('/insights');
 		await expect(page.getByTestId('insights-stage-index')).toContainText('Search is off');
 		await expect(page.getByTestId('insights-stage-fetch')).toContainText('Not measured yet');
-		await expect(page.getByTestId('insights-kpi-searchable-value')).toHaveText('—');
+		await expect(page.getByTestId('insights-stage-index-value')).toHaveText('—');
 	});
 
 	test('a resync refetches the overview and the crawler status', async ({ page, mock, go }) => {
 		serve(mock);
 		const events = await liveEvents(page);
 		await go('/insights');
-		await expect(page.getByTestId('insights-kpis')).toBeVisible();
+		await expect(page.getByTestId('insights-tiles')).toBeVisible();
 		const overview = mock.calls('getInsightsOverview').length;
 		const crawler = mock.calls('getCrawler').length;
 		await events.send('resync', {});
@@ -373,7 +373,7 @@ test.describe('states', () => {
 		await go('/insights');
 		const error = page.getByTestId('insights-chunk-error');
 		await expect(error).toBeVisible();
-		await expect(page.getByTestId('insights-kpis')).toBeVisible();
+		await expect(page.getByTestId('insights-tiles')).toBeVisible();
 		block = false;
 		await error.getByRole('button', { name: 'Try again' }).click();
 		await expect(page.getByTestId('insights-funnel')).toBeVisible();
@@ -383,7 +383,7 @@ test.describe('states', () => {
 		serve(mock);
 		const events = await liveEvents(page);
 		await go('/insights');
-		await expect(page.getByTestId('insights-kpis')).toBeVisible();
+		await expect(page.getByTestId('insights-tiles')).toBeVisible();
 		const before = mock.calls('getInsightsOverview').length;
 		serve(mock, { kpi: { ...overviewFixture().kpi, new_searchable: 5 } });
 		await events.send('insights', { stages: overviewFixture().stages, updated_at: NOW });
@@ -401,7 +401,7 @@ test.describe('the URL is the state', () => {
 	}) => {
 		serve(mock);
 		await go('/insights');
-		await expect(page.getByTestId('insights-kpis')).toBeVisible();
+		await expect(page.getByTestId('insights-tiles')).toBeVisible();
 		await page.getByRole('radio', { name: '30 d' }).click();
 		await expect(page).toHaveURL(/range=30d/);
 		await expect.poll(() => ranges(mock)).toEqual(['7d', '30d']);
@@ -423,7 +423,7 @@ test.describe('the URL is the state', () => {
 	test('invalid parameters fall back quietly', async ({ page, mock, go }) => {
 		serve(mock);
 		await go('/insights?range=bogus&compare=yes');
-		await expect(page.getByTestId('insights-kpis')).toBeVisible();
+		await expect(page.getByTestId('insights-tiles')).toBeVisible();
 		await expect(page).toHaveURL(/\/insights(\?density=\w+)?$/);
 		await go('/insights?range=custom&from=9&to=1');
 		await expect(page).toHaveURL(/\/insights(\?density=\w+)?$/);
@@ -633,7 +633,7 @@ test.describe('layout', () => {
 	}) => {
 		serve(mock);
 		await go('/insights');
-		await expect(page.getByTestId('insights-kpis')).toBeVisible();
+		await expect(page.getByTestId('insights-tiles')).toBeVisible();
 		const top = (id: string) => page.locator(id).evaluate((el) => el.getBoundingClientRect().top);
 		const [exc, funnel, move, seg, srv] = await Promise.all(
 			[
