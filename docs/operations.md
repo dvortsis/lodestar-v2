@@ -373,6 +373,41 @@ the `hot/` folder is a subfolder of it, not a separate place.
     `lodestar.before-rollback-<time>.db`, so you can undo it with
     `lodestar rollback <that name>`. This copy is also deleted after 90
     days.
+  - **A rollback brings back the library and keeps the choices made since**
+    (newer than v0.6.1). `lodestar rollback`, **Roll back** in the app and a
+    failed update's rollback all do this.
+    - **Stays as it is now:** saved settings; sources with their consent and
+      credentials; webhook tokens; companions; the cluster and its workers;
+      filter rules, blocklists, exceptions and *Always allow*; and the settings
+      of an alert that both stores have. One resumed since alerts only on
+      what comes after the rollback.
+    - **Isn't touched:** `config.toml`, because it isn't in the store.
+    - **Goes back:** torrents, collections, marks on torrents, and alerts and
+      API keys added since. Torrents, alerts, collections and API keys you
+      deleted since stay deleted, and keys you revoked stay revoked. A torrent
+      released from quarantine since can be held again: release it again.
+      It isn't held again where the blocklist that held it has been removed or
+      switched off since, the pack or its rule switched off, or your own filter
+      rule removed.
+    - **Only gets stricter:** the child-safety core, with the blocklists that
+      are part of the locked floor. One switched off or removed since comes
+      back.
+    - **A setting that can't be read** isn't kept. A safe value is used
+      instead, and the log says which kind it was
+      (`update.rollback_choice_unreadable`): check your settings then. If the
+      cluster's records can't be read, its workers join again. A saved
+      credential that can't be read is refused when it's used. With a VPN
+      interface that can't be read, Lodestar doesn't start.
+    - **Going back to a version before v0.6.0:** it doesn't know some newer
+      settings, and skips them. They apply again after the next update. An
+      alert whose search it can't read gets its search from before the update
+      back, and is paused. It stays paused after the next update.
+    - **The version that runs the restore decides.** For an update that
+      Lodestar installed itself on Linux, that's the version of the base
+      install or image, not the update's.
+    - **With v0.6.1,** most settings go back with the snapshot. The VPN
+      interface, each source's and companion's own network setting and the
+      webhook tokens stay.
   - **Snapshots get the same clean-up as the database.** Every hour while
     it runs, Lodestar also removes from the snapshots (and the copies
     rollbacks keep) the expired quarantine entries (with their hidden

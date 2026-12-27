@@ -726,6 +726,8 @@ Search works while the index is rebuilt, more slowly and with some filters missi
 
 The child-safety core of the content filters is always on. A change that would weaken protection asks for your password and shows a plain-language warning first.
 
+The review queue, under **Settings → Filters & Safety**, lists what the filters hold. **Confirm as abuse** there refuses that torrent from then on, and usually every torrent whose files have exactly the same sizes, so a renamed copy doesn't get in. A harmless torrent can have the same sizes: check the name and the size first. If you confirmed one by mistake, select **Show the torrents you marked as abuse** on the same page, then **Take back**. Lodestar doesn't restore what it removed. Those torrents return only if it finds them again and no filter stops them.
+
 The five optional packs cover malware, lures, fakes, spam and scams. They are on by default in a new install, with the unauthorised-copy pack. An install updated from v0.5.1 keeps its packs as they were.
 
 API keys let other apps, such as [Torznab](glossary.md#torznab) clients, talk to Lodestar: see [section 7.2](07-connect-other-apps.md#72-create-a-torznab-key). Create one key per app and regenerate any key that leaks. Never use the admin password as a key.
@@ -1061,7 +1063,7 @@ v0.6.0 can't open the library once v0.6.1 has started on it. Before it changed y
 What going back costs:
 
 - **Torrents found since the update are lost.** Ones you deleted stay deleted.
-- **Most settings go back** to what they were before the update. The VPN interface and each source's network setting stay as they are now.
+- **Most settings go back** to what they were before the update. The VPN interface and each source's network setting stay as they are now. A rollback done by a newer version keeps your settings ([section 4.8](04-install-on-windows-and-linux.md#what-a-rollback-brings-back)).
 - **The search index is rebuilt.** At 10 million torrents, that took over an hour in a test. A small server takes longer. Results fill in while it runs.
 - **Disk space.** The copy from before the update and the database you leave are both kept for 90 days. Each is about the size of `lodestar.db`.
 

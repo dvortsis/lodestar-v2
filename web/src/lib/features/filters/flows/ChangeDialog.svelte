@@ -15,6 +15,7 @@
 	import { formatCount } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { m } from '$lib/paraglide/messages.js';
+	import { part } from '$lib/ui/part/part';
 	import { canShadow, loosensChildSafety } from './changes';
 	import EffectWarning from './EffectWarning.svelte';
 	import { errorText } from './errors';
@@ -104,6 +105,16 @@
 		change?.op === 'undo' && assessment !== null && loosensChildSafety(assessment)
 	);
 	const dangerous = $derived(!!danger || undoLoosens);
+	/** Marking a torrent as abuse says what else it refuses: the server has no warning for it. */
+	const marks = $derived(change?.op === 'confirm' || change?.op === 'report_abuse');
+	const warning = $derived(
+		assessment?.warning ??
+			(!marks || !assessment
+				? null
+				: assessment.blocks_sizes
+					? m.filters_confirm_warn_sizes()
+					: m.filters_confirm_warn_exact())
+	);
 	/** The server asked for the password for the change on screen. */
 	const asksPassword = $derived(
 		s.kind === 'confirm' || (s.kind === 'applying' && s.assessment.confirm)
@@ -402,8 +413,15 @@
 						})}
 					</p>
 				{/if}
-				{#if assessment.warning !== null}
-					<EffectWarning id={warningId} text={assessment.warning} password={asksPassword} />
+				{#if warning !== null}
+					<EffectWarning id={warningId} text={warning} password={asksPassword} />
+				{/if}
+				{#if marks && change && assessment.blocks_sizes}
+					{@const sizes = assessment.blocks_sizes}
+					{@const hash = change.op === 'confirm' ? change.hash : ''}
+					{#await part(import('../screens/SameSizes.svelte')) then SameSizes}
+						<SameSizes {sizes} {hash} />
+					{/await}
 				{/if}
 				<form id={formId} method="post" novalidate onsubmit={submit}>
 					{#if asksPassword}
@@ -422,7 +440,7 @@
 									{...props}
 									bind:value={password}
 									aria-describedby={[
-										assessment.warning !== null ? warningId : '',
+										warning !== null ? warningId : '',
 										props['aria-describedby'] ?? ''
 									]
 										.filter(Boolean)

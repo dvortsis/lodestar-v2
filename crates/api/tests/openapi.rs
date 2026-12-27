@@ -62,6 +62,8 @@ const ROUTES: &[(&str, &str)] = &[
     ("GET", "/filters"),
     ("GET", "/filters/queue"),
     ("GET", "/filters/tombstones"),
+    ("GET", "/filters/confirmed"),
+    ("GET", "/filters/same-sizes"),
     ("GET", "/filters/fixtures"),
     ("POST", "/filters/test"),
     ("POST", "/filters/strictness"),

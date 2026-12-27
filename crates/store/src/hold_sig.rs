@@ -41,6 +41,38 @@ const BOUND: FilesBound = FilesBound {
     raw_bytes: crate::compress::MAX_DECOMPRESSED,
 };
 
+/// A specific payload: CS-8a's key for it, with how many content files it
+/// has and their size together, which a person can compare with what a
+/// name claims. No sizes for one kept before V29.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Payload {
+    pub sig: u64,
+    pub files: Option<u64>,
+    pub bytes: Option<u64>,
+}
+
+/// One whose sizes aren't known.
+impl From<u64> for Payload {
+    fn from(sig: u64) -> Payload {
+        Payload {
+            sig,
+            files: None,
+            bytes: None,
+        }
+    }
+}
+
+/// [`specific_sig`], with the payload's file count and size.
+pub fn specific(sizes: Vec<u64>) -> Option<Payload> {
+    let files = sizes.len() as u64;
+    let bytes = sizes.iter().fold(0u64, |a, &s| a.saturating_add(s));
+    specific_sig(sizes).map(|sig| Payload {
+        sig,
+        files: Some(files),
+        bytes: Some(bytes),
+    })
+}
+
 /// CS-8a's key for a payload whose content files (padding left out) have
 /// these sizes, in any order: `None` when there are none or the payload
 /// isn't specific.
@@ -66,12 +98,12 @@ pub fn layout(piece_len: u64, flags: i64) -> lodestar_classify::payload::Layout 
     )
 }
 
-/// [`specific_sig`] of a file list: the files
+/// [`specific`] of a file list: the files
 /// [`lodestar_classify::payload::honoured_padding`] counts as padding, by
 /// `layout`, left out.
-pub fn of_files(files: &[File], layout: lodestar_classify::payload::Layout) -> Option<u64> {
+pub fn of_files(files: &[File], layout: lodestar_classify::payload::Layout) -> Option<Payload> {
     let padding = lodestar_classify::payload::honoured_padding(files, layout);
-    specific_sig(
+    specific(
         files
             .iter()
             .zip(padding)
@@ -92,13 +124,17 @@ pub fn unreadable_lists() -> u64 {
     UNREADABLE.load(Ordering::Relaxed)
 }
 
-/// [`specific_sig`] of stored torrent `id`'s file list, only when this
+/// [`specific`] of stored torrent `id`'s file list, only when this
 /// node verified the whole list itself (`import::verified_whole`: no
 /// partial list, no remote worker's unverified row, no import that
 /// claims more than it is). `None` otherwise, or when the list won't read
 /// (counted in [`unreadable_lists`]): the torrent is still held, only
 /// without a signature. A database error is returned.
-pub(crate) fn of_stored(tx: &Transaction<'_>, codec: &BlobCodec, id: i64) -> Result<Option<u64>> {
+pub(crate) fn of_stored(
+    tx: &Transaction<'_>,
+    codec: &BlobCodec,
+    id: i64,
+) -> Result<Option<Payload>> {
     // A row already gone has nothing to read.
     let row: Option<(i64, i64)> = tx
         .prepare_cached("SELECT piece_len, flags FROM torrents WHERE id = ?1")?
@@ -163,10 +199,7 @@ mod tests {
             file(".pad/1", pad, true),
             file("f1", 81_233, false),
         ];
-        assert_eq!(
-            of_files(&padded, layout(PL, 0)),
-            specific_sig(vec![a, 81_233])
-        );
+        assert_eq!(of_files(&padded, layout(PL, 0)), specific(vec![a, 81_233]));
         // Generated lists with a flagged file under another name.
         let mut seed: u64 = 0x5eed;
         let mut next = |n: u64| {
@@ -176,10 +209,7 @@ mod tests {
         for _ in 0..16 {
             let sizes = [1 + next(1 << 30), 1 + next(1 << 30)];
             let flagged = [file("f0", sizes[0], false), file("f1", sizes[1], true)];
-            assert_eq!(
-                of_files(&flagged, layout(PL, 0)),
-                specific_sig(sizes.to_vec())
-            );
+            assert_eq!(of_files(&flagged, layout(PL, 0)), specific(sizes.to_vec()));
         }
     }
 

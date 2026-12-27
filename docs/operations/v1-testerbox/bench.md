@@ -15,6 +15,7 @@ No full run has finished yet: so far there was one short check, and the weekly r
 | Sizes | seconds |
 | Speeds, twice: as shipped and in low-resource mode | 10 to 20 min each |
 | The library's checksum | a few minutes |
+| Four workers' ingest and grants | 2 min |
 | **In all** | **4 to 6 h; under 1½ h when the library can be used again** |
 
 **Disk:** about 25 GiB for the library, and as much again while its indexes are built (an estimate). The job prints the free space but doesn't check it: have 60 GiB free.
@@ -36,10 +37,11 @@ It shows how long it really takes, and whether a figure is over its limit while 
 
 ## Reading it (the runner)
 
-- **`pass`** or **`incomplete`** in the summary's four full rows. `incomplete` lists rows that can't be measured yet; the runner checks that none of them is a §3 figure.
+- **`pass`** or **`incomplete`** in the summary's four full rows of the library, and **`pass`** in `ingest.json`'s. `incomplete` lists rows that can't be measured yet; the runner checks that none of them is a §3 figure.
 - **`fail`** names the rows. A row bound by the disk's speed on this SATA disk goes to the runner before it counts (`docs/decisions/2026-12-16-runner-records-r61.md`). Any other miss goes to the owner.
 - **The two rows for low-resource mode don't gate 1.0** (`docs/owner-decisions.md` §2.107, item 69).
-- **What this job doesn't measure:** a coordinator with remote workers. `ingest-bench` measures that, and `crates/lodestar/tests/worker_rss.rs` the worker's memory; CI runs both, the first in a short form.
+- **`ingest.json` is the main Lodestar with four workers** (M8-PERF-2): at least 1,000 torrents a second, a grant's p95 under 50 ms, and at most 3 KB a torrent on the wire. It starts from 20,000 torrents, not from the 10 million. Its ingest rate is bound by the disk as well.
+- **The worker's memory** is under "Worker memory" in the summary.
 
 ## Search quality
 

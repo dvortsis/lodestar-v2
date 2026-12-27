@@ -4,7 +4,14 @@ import { configure, fireEvent, render, screen, waitFor } from '@testing-library/
 import FiltersScreen from './FiltersScreen.svelte';
 import { adultOn } from './model.svelte';
 import { mockFetch } from '../flows/testing/fetch';
-import { finished, preview, running, strengthening, weakening } from '../flows/testing/fixtures';
+import {
+	applied,
+	finished,
+	preview,
+	running,
+	strengthening,
+	weakening
+} from '../flows/testing/fixtures';
 import { loosensChildSafety } from '../flows/changes';
 
 configure({ defaultHidden: true, asyncUtilTimeout: 10_000 });
@@ -82,7 +89,9 @@ beforeAll(async () => {
 		import('../flows-door').then((door) => door.load()),
 		import('./Queue.svelte'),
 		import('./Packs.svelte'),
-		import('./packs/PacksScreen.svelte')
+		import('./packs/PacksScreen.svelte'),
+		import('./Marked.svelte'),
+		import('./SameSizes.svelte')
 	]);
 }, 15_000);
 beforeEach(() => vi.useRealTimers());
@@ -551,5 +560,144 @@ describe('entries that wait for the whole file list', () => {
 		setup();
 		await screen.findByTestId('filters-exceptions');
 		expect(screen.queryByTestId('entries-wait')).toBeNull();
+	});
+});
+
+describe('marking a torrent as abuse', () => {
+	const open = async (sizes?: { files: number | null; bytes: number | null }) => {
+		job(strengthening(sizes ? { blocks_sizes: sizes } : {}));
+		await fireEvent.click(await screen.findByTestId(`queue-confirm-${H}`));
+		return (await screen.findByTestId('effect-warning-text')).textContent ?? '';
+	};
+	it('says that every torrent with the same sizes is refused, and shows the sizes, before the count is in', async () => {
+		setup();
+		let answer: (reply: { body: unknown }) => void = () => {};
+		net.on('GET /filters/same-sizes', () => new Promise((r) => (answer = r)));
+		const text = await open({ files: 3, bytes: 9_000_000 });
+		expect(text).toContain('every torrent whose files have exactly these sizes');
+		expect(text).toContain('A harmless torrent can have the same sizes');
+		expect(text).toContain('only if Lodestar finds them again');
+		expect((await screen.findByTestId('same-sizes-files')).textContent).toBe('3');
+		expect(screen.getByTestId('same-sizes-bytes').textContent).toMatch(/8\.58\sMiB/);
+		expect(screen.getByTestId('same-sizes-stored').textContent?.trim()).toBe('Checking…');
+		// The dialog doesn't wait for the count.
+		expect(screen.getByTestId('change-apply').getAttribute('aria-disabled')).toBeNull();
+		answer({ body: { stored: 1234 } });
+		await waitFor(() =>
+			expect(screen.getByTestId('same-sizes-stored').textContent?.trim()).toBe('1,234')
+		);
+		expect(net.to('/filters/same-sizes')[0]?.url).toContain(`hash=${H}`);
+		expect(net.to('/filters/apply')).toHaveLength(0);
+	});
+	it("says not known for sizes that weren't kept, and for a count the server can't give", async () => {
+		setup();
+		net.on('GET /filters/same-sizes', { body: { stored: null } });
+		await open({ files: null, bytes: null });
+		await waitFor(() =>
+			expect(screen.getByTestId('same-sizes-stored').textContent?.trim()).toBe('Not known')
+		);
+		expect(screen.getByTestId('same-sizes-files').textContent).toBe('Not known');
+		expect(screen.getByTestId('same-sizes-bytes').textContent?.trim()).toBe('Not known');
+	});
+	it('says not known when the count fails', async () => {
+		setup();
+		net.error('GET /filters/same-sizes', 500, 'internal');
+		await open({ files: 3, bytes: 9 });
+		await waitFor(() =>
+			expect(screen.getByTestId('same-sizes-stored').textContent?.trim()).toBe('Not known')
+		);
+	});
+	it('says that only this torrent is refused when its sizes block no other', async () => {
+		setup();
+		expect(await open()).toContain('this exact torrent, and nothing else');
+		expect(screen.queryByTestId('same-sizes')).toBeNull();
+		expect(net.to('/filters/same-sizes')).toHaveLength(0);
+	});
+});
+
+describe('the torrents you marked as abuse', () => {
+	const H2 = 'd'.repeat(40);
+	const H3 = 'e'.repeat(40);
+	const entry = (over: Record<string, unknown> = {}) => ({
+		hashes: [H],
+		reported: false,
+		added_at: 1_766_700_000,
+		by_sizes: [],
+		...over
+	});
+	const show = async (...pages: unknown[]) => {
+		setup();
+		net.on('GET /filters/confirmed', ...(pages.map((body) => ({ body })) as [{ body: unknown }]));
+		expect(net.to('/filters/confirmed')).toHaveLength(0);
+		await fireEvent.click(await screen.findByTestId('filters-mine-show'));
+	};
+	it('loads on the press, by hash, with what each refuses by its sizes', async () => {
+		await show({
+			entries: [
+				entry({
+					hashes: [H, H2],
+					by_sizes: [{ files: 2, bytes: 4_000_000, dropped: 7, shared: true }]
+				}),
+				entry({
+					hashes: [H3],
+					reported: true,
+					by_sizes: [{ files: null, bytes: null, dropped: 0, shared: false }]
+				}),
+				entry({ hashes: [HA] })
+			],
+			next_cursor: null
+		});
+		const both = await screen.findByTestId(`mine-${H}`);
+		expect(both.textContent).toContain(H2);
+		expect(both.textContent).toContain('Confirmed');
+		expect(both.textContent).toMatch(/files 2, total 3\.81\sMiB\. Refused so far: 7/);
+		expect(both.querySelector('[data-testid="mine-shared"]')).not.toBeNull();
+		const old = screen.getByTestId(`mine-${H3}`);
+		expect(old.textContent).toContain('Reported');
+		expect(old.textContent).toContain("which aren't known. Refused so far: 0");
+		expect(old.querySelector('[data-testid="mine-shared"]')).toBeNull();
+		expect(screen.getByTestId(`mine-${HA}`).textContent).toContain('Refuses only this torrent');
+	});
+	it('takes one back with the password, both hashes together, and reads the list again', async () => {
+		await show(
+			{ entries: [entry({ hashes: [H, H2] })], next_cursor: null },
+			{ entries: [], next_cursor: null }
+		);
+		job(weakening());
+		await fireEvent.click(await screen.findByTestId(`mine-take-back-${H}`));
+		const password = await screen.findByTestId('change-password');
+		expect(document.body.textContent).toContain("Torrents it removed aren't restored");
+		expect(screen.getByTestId('change-apply').className).toContain('btn-error');
+		expect(net.to('/filters/apply')).toHaveLength(0);
+		net.on('POST /filters/apply', { body: applied(weakening(), { removed: 2, released: 5 }) });
+		await fireEvent.input(password, { target: { value: 'pw' } });
+		await fireEvent.click(screen.getByTestId('change-apply'));
+		expect((await screen.findByTestId('changed-released')).textContent?.trim()).toBe('5');
+		expect(JSON.parse(net.to('/filters/apply')[0]?.body ?? '{}')).toMatchObject({
+			change: { op: 'remove_cs1', hashes: [H, H2] }
+		});
+		await screen.findByTestId('mine-empty');
+	});
+	it('reads on from the cursor', async () => {
+		await show(
+			{ entries: [entry()], next_cursor: 'c1' },
+			{ entries: [entry({ hashes: [H2] })], next_cursor: null }
+		);
+		await fireEvent.click(await screen.findByTestId('mine-more'));
+		await screen.findByTestId(`mine-${H2}`);
+		expect(screen.getByTestId(`mine-${H}`)).toBeTruthy();
+		expect(screen.queryByTestId('mine-more')).toBeNull();
+		expect(net.to('/filters/confirmed')[1]?.url).toContain('cursor=c1');
+	});
+	it("says so when it can't be loaded", async () => {
+		setup();
+		net.error('GET /filters/confirmed', 500, 'internal');
+		await fireEvent.click(await screen.findByTestId('filters-mine-show'));
+		await waitFor(() => expect(document.body.textContent).toContain("list couldn't be loaded"));
+	});
+	it("isn't offered when the list has no entry", async () => {
+		setup(false, { cs1_entries: 0 });
+		await screen.findByTestId('filters-cs1-count');
+		expect(screen.queryByTestId('filters-mine-show')).toBeNull();
 	});
 });
