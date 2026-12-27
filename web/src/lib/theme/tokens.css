@@ -63,18 +63,18 @@
 
 	/* §8 scale: Tailwind's default steps are reset, so only text-caption … text-display exist */
 	--text-*: initial;
-	--text-caption: 12px;
-	--text-caption--line-height: 16px;
-	--text-small: 13px;
-	--text-small--line-height: 18px;
-	--text-body: 14px;
-	--text-body--line-height: 20px;
-	--text-body-lg: 16px;
-	--text-body-lg--line-height: 24px;
-	--text-title: 20px;
-	--text-title--line-height: 26px;
-	--text-display: 28px;
-	--text-display--line-height: 32px;
+	--text-caption: 0.75rem;
+	--text-caption--line-height: 1rem;
+	--text-small: 0.8125rem;
+	--text-small--line-height: 1.125rem;
+	--text-body: 0.875rem;
+	--text-body--line-height: 1.25rem;
+	--text-body-lg: 1rem;
+	--text-body-lg--line-height: 1.5rem;
+	--text-title: 1.25rem;
+	--text-title--line-height: 1.625rem;
+	--text-display: 1.75rem;
+	--text-display--line-height: 2rem;
 	--text-display--letter-spacing: -0.02em;
 
 	/* §8 weights */
@@ -108,8 +108,8 @@
 	--focus-ring-offset: 2px;
 
 	/* §7 density and layout */
-	--row-height-compact: 36px;
-	--row-height-comfortable: 64px;
+	--row-height-compact: 2.25rem;
+	--row-height-comfortable: 4rem;
 	--rail-width: 264px;
 	--results-min-width: 560px;
 	--results-min-width-drawer: 480px;

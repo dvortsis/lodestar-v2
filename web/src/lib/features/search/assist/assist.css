@@ -1,19 +1,19 @@
 /* The assist panel's stylesheet, loaded with its chunk (never the route's eager CSS). */
 @reference "../../../../app.css";
 
-/* The listbox anchors to the search landmark; bar.css leaves it static from `large`. */
-@variant large {
-	search[data-search-bar] {
-		position: relative;
-	}
-}
-
+/* The listbox hangs under the query field in the top bar. */
 .assist-pop {
-	@apply absolute z-20 overflow-y-auto rounded-box border border-base-300 bg-base-100 shadow-md;
-	inset-inline: calc(var(--spacing) * 4);
-	/* The field's height (QueryBar.svelte: a line, the same here, and its padding), then the gap. */
-	top: calc(1lh + var(--spacing) * 8 + var(--border));
+	@apply absolute z-20 overflow-y-auto rounded-box border border-base-300 bg-base-100 text-base-content shadow-md;
+	inset-inline: 0;
+	top: calc(100% + var(--spacing) * 1.5);
 	max-height: var(--listbox-max-height);
+}
+@media (width < 40rem) {
+	.assist-pop {
+		position: fixed;
+		inset-inline: calc(var(--spacing) * 2);
+		top: var(--header-height);
+	}
 }
 .assist-pop {
 	@apply list-none p-1;

@@ -138,7 +138,7 @@ const fixtureReads: Proj = {
 // Documentation screenshots: only when asked for (`npm run docs:shots`); CI never runs them.
 const docsShots: Proj = {
 	name: 'docs',
-	testMatch: /docs\/.*\.docs\.ts$/,
+	testMatch: /(docs|look)\/.*\.docs\.ts$/,
 	use: { viewport: { width: 1366, height: 900 }, deviceScaleFactor: 1 }
 };
 // 48 themes × every route: only when asked for (`--project=all-themes` or E2E_ALL_THEMES=1).

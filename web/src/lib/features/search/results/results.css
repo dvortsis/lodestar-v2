@@ -2,51 +2,6 @@
    variables only (utility names would land in the global 20 KB sheet). */
 @reference "../../../../app.css";
 
-/* The page grid (routes/search): one column below x-large; rail + results at x-large; rail +
-   results + drawer from xx-large (§10.15; tracks from §10.2). Here because the panel is the first
-   thing to paint into the regions, and the page awaits this sheet before it mounts the panel: in
-   the bar's sheet (loaded without waiting) the panel could paint a column before the rail's track
-   arrived, a layout shift. */
-.search-grid {
-	@apply grid gap-6;
-	position: relative;
-	/* One shrinkable track: a wide table scrolls inside itself (table mode) instead of widening it. */
-	grid-template-columns: minmax(0, 1fr);
-	@variant x-large {
-		grid-template-columns: var(--rail-width) minmax(var(--results-min-width), 1fr);
-	}
-	/* Owner §2.66: with the drawer in flow the results may narrow to a 480 px floor,
-	   --results-min-width-drawer. DetailHostBody sizes the drawer so the results keep
-	   --results-min-width whenever the window has room. */
-	&:has(.ls-detail-host[data-mode='inline'] [data-testid='drawer']) {
-		grid-template-columns: var(--rail-width) minmax(var(--results-min-width-drawer), 1fr) auto;
-	}
-}
-/* x-large (DR-a-19): the drawer overlays the results without a scrim (§10.15). The panel ends at
-   its edge, so the rows beside it take their own narrow tier (row.css): titles end in an ellipsis
-   and facts drop whole instead of being cut by the drawer. The toolbar above stays whole: the
-   drawer starts below it (detail/host.css). A drawer sliding away is inert: the rows are back at
-   their width at once, before Back restores the page's place. */
-.search-grid:has([data-mode='overlay'] [data-testid='drawer']:not([inert])) .rp {
-	padding-inline-end: var(--drawer-overlay-width);
-}
-#search-drawer {
-	display: contents;
-}
-/* The home screen (search/home) has no facets to show: it takes the page's full width and the empty
-   rail leaves no gap above it (UI review P6). */
-.search-grid:has(.rp-empty[data-home]) {
-	grid-template-columns: minmax(0, 1fr);
-	@variant x-large {
-		grid-template-columns: minmax(0, 1fr);
-	}
-}
-.rp-empty[data-home] {
-	padding-block-start: 0;
-}
-.search-grid:has(.rp-empty[data-home]) > #search-rail {
-	display: none;
-}
 .rp {
 	position: relative;
 	display: flex;
@@ -77,37 +32,6 @@
 	}
 	100% {
 		transform: scaleX(0.1);
-	}
-}
-/* The page scrolls the rows (VA-001), so the end line follows the last one. What stayed on screen
-   while the old list box scrolled still does: the query bar (§10.15; below large in bar.css), and
-   from x-large the toolbar with the count. Not in a short window (a phone on its side, 200% zoom),
-   where they would leave no room for rows. ResultsPanel measures what is pinned. */
-@media (width >= 40rem) and (height >= 40rem) {
-	search[data-search-bar][data-search-bar] {
-		position: sticky;
-		/* The bar's surface runs to the window's edges, so no row shows beside it; no layout width. */
-		border-image: conic-gradient(var(--color-base-200) 0 0) fill 0 / 0 / 0 100vw;
-	}
-}
-@media (width >= 64rem) and (height >= 40rem) {
-	/* The filters stay beside the rows, in their own scroll area; the padding is the focus ring's. */
-	#search-rail {
-		position: sticky;
-		top: var(--pin-bar, 0);
-		align-self: start;
-		box-sizing: border-box;
-		max-height: calc(100dvh - var(--pin-bar, 0px));
-		margin: calc(var(--spacing) * -1);
-		padding: var(--spacing);
-		overflow-y: auto;
-	}
-	.tb {
-		position: sticky;
-		inset-block-start: var(--pin-bar, 0);
-		z-index: 1;
-		background: var(--color-base-200);
-		border-image: conic-gradient(var(--color-base-200) 0 0) fill 0 / 0 / 0 100vw 0 0;
 	}
 }
 /* "N new results · Show" can arrive while the reader is down in the rows. It stays in view, under

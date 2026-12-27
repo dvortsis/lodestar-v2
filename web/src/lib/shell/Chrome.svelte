@@ -9,7 +9,6 @@
 	import { toasts } from '$lib/ui/feedback/toasts.svelte';
 	import { shell } from './shell-state.svelte';
 	import { statusRef } from './status-ref.svelte';
-	import TopBar from './TopBar.svelte';
 
 	let {
 		bare,
@@ -32,6 +31,7 @@
 
 	let Toaster = $state<typeof import('$lib/ui/feedback/Toaster.svelte').default>();
 	let Palette = $state<typeof import('./CommandPalette.svelte').default>();
+	let Footer = $state<typeof import('./Footer.svelte').default>();
 	let Stale = $state<typeof import('./StaleBanner.svelte').default>();
 
 	function loadToaster() {
@@ -132,56 +132,72 @@
 				import('$lib/features/appearance/boot'),
 				import('./status.svelte'),
 				import('./StatusPill.svelte'),
-				import('./ConnectionView.svelte')
+				import('./ConnectionView.svelte'),
+				import('./Footer.svelte')
 			])
-				.then(([keysModule, commands, shortcutsBoot, appearanceBoot, status, pill, connection]) => {
-					if (disposed) return;
-					detachKeys = keysModule.keys.attach(window);
-					offCommands = commands.registerShellCommands();
-					offShortcuts = shortcutsBoot.startShortcuts();
-					offAppearance = appearanceBoot.startAppearance();
-					statusRef.Pill = pill.default;
-					statusRef.Connection = connection.default;
-					statusRef.current = status.shellStatus;
-					onkeys?.();
-					unmove();
-					// The presses made while this loaded, the one that woke us first, now find their shortcuts,
-					// in order. They go to the registry only: the page has already seen the real events, and
-					// handing it second ones would act twice. Left out:
-					// - a press the browser or the page acted on (Tab, Enter or Space on a control, anything
-					//   default-prevented), or one before a click or focus move, and every press before it:
-					//   replayed now, they would undo it;
-					// - the Ctrl/Cmd+K the shell took for the palette, and every press after it: those were
-					//   meant for the palette (all of them while it is open);
-					// - a press in a field (the text is there), and a plain key once focus is in one (after a
-					//   replayed `/`): it was meant as typing;
-					// - one kept too long (a stalled load), so a late burst of shortcuts never fires.
-					const kept = shell.paletteOpen ? [] : early.splice(0);
-					early.length = 0;
-					let from = 0;
-					let to = kept.length;
-					kept.forEach((e, i) => {
-						if (i >= to) return;
-						if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && e.defaultPrevented)
-							to = i;
-						else if (
-							e.defaultPrevented ||
-							e.timeStamp < moved ||
-							e.key === 'Tab' ||
-							((e.key === 'Enter' || e.key === ' ') &&
-								(e.target as Element | null)?.closest(CONTROL))
-						)
-							from = i + 1;
-					});
-					for (const e of kept.slice(from, to))
-						if (
-							(e.target as Node | null)?.isConnected &&
-							performance.now() - e.timeStamp < STALE_KEY_MS &&
-							!keysModule.isEditable(e.target) &&
-							(e.ctrlKey || e.metaKey || e.altKey || !keysModule.isEditable(document.activeElement))
-						)
-							keysModule.keys.handle(e);
-				})
+				.then(
+					([
+						keysModule,
+						commands,
+						shortcutsBoot,
+						appearanceBoot,
+						status,
+						pill,
+						connection,
+						footer
+					]) => {
+						if (disposed) return;
+						detachKeys = keysModule.keys.attach(window);
+						offCommands = commands.registerShellCommands();
+						offShortcuts = shortcutsBoot.startShortcuts();
+						offAppearance = appearanceBoot.startAppearance();
+						statusRef.Pill = pill.default;
+						statusRef.Connection = connection.default;
+						statusRef.current = status.shellStatus;
+						Footer = footer.default;
+						onkeys?.();
+						unmove();
+						// The presses made while this loaded, the one that woke us first, now find their shortcuts,
+						// in order. They go to the registry only: the page has already seen the real events, and
+						// handing it second ones would act twice. Left out:
+						// - a press the browser or the page acted on (Tab, Enter or Space on a control, anything
+						//   default-prevented), or one before a click or focus move, and every press before it:
+						//   replayed now, they would undo it;
+						// - the Ctrl/Cmd+K the shell took for the palette, and every press after it: those were
+						//   meant for the palette (all of them while it is open);
+						// - a press in a field (the text is there), and a plain key once focus is in one (after a
+						//   replayed `/`): it was meant as typing;
+						// - one kept too long (a stalled load), so a late burst of shortcuts never fires.
+						const kept = shell.paletteOpen ? [] : early.splice(0);
+						early.length = 0;
+						let from = 0;
+						let to = kept.length;
+						kept.forEach((e, i) => {
+							if (i >= to) return;
+							if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && e.defaultPrevented)
+								to = i;
+							else if (
+								e.defaultPrevented ||
+								e.timeStamp < moved ||
+								e.key === 'Tab' ||
+								((e.key === 'Enter' || e.key === ' ') &&
+									(e.target as Element | null)?.closest(CONTROL))
+							)
+								from = i + 1;
+						});
+						for (const e of kept.slice(from, to))
+							if (
+								(e.target as Node | null)?.isConnected &&
+								performance.now() - e.timeStamp < STALE_KEY_MS &&
+								!keysModule.isEditable(e.target) &&
+								(e.ctrlKey ||
+									e.metaKey ||
+									e.altKey ||
+									!keysModule.isEditable(document.activeElement))
+							)
+								keysModule.keys.handle(e);
+					}
+				)
 				// A chunk that can't load (a stale build, the server gone): no shortcuts, so the shell stops
 				// keeping presses and taking Ctrl/Cmd+K, and nothing is replayed.
 				.catch(() => {
@@ -231,7 +247,7 @@
 		let stop: (() => void) | undefined;
 		let gone = false;
 		void import('./progress').then((mod) => {
-			if (!gone) stop = mod.startProgress((p) => status.setProgress(p));
+			if (!gone) stop = mod.startProgress((p, rate) => status.setProgress(p, rate));
 		}, missing);
 		return () => {
 			gone = true;
@@ -271,7 +287,7 @@
 	});
 </script>
 
-{#if !bare}<TopBar />{/if}
 {#if !bare && Stale}<Stale />{/if}
+{#if !bare && Footer && statusRef.current}<Footer status={statusRef.current} />{/if}
 {#if Toaster}<Toaster />{/if}
 {#if !bare && Palette}<Palette bind:open={shell.paletteOpen} />{/if}

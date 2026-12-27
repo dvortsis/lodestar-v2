@@ -1,0 +1,152 @@
+[
+	{
+		"id": "modern",
+		"name": "Modern",
+		"light": {
+			"bg": "#F2F3F8",
+			"surface": "#FFFFFF",
+			"surfaceAlt": "#F0F1F6",
+			"border": "#858A9C",
+			"text": "#161B30",
+			"muted": "#535A6E",
+			"accent": "#BA5A10",
+			"accentText": "#FFFFFF",
+			"danger": "#B42318",
+			"success": "#17703E",
+			"warning": "#7F4E00"
+		},
+		"dark": {
+			"bg": "#0E1222",
+			"surface": "#171C30",
+			"surfaceAlt": "#20263D",
+			"border": "#6F7690",
+			"text": "#F3F4FA",
+			"muted": "#B4B9CC",
+			"accent": "#FF9A3D",
+			"accentText": "#1A1206",
+			"danger": "#FF8F8F",
+			"success": "#6FDB9C",
+			"warning": "#FFC46B"
+		}
+	},
+	{
+		"id": "retro-90s",
+		"name": "'90s Retro",
+		"light": {
+			"bg": "#F3EEFF",
+			"surface": "#FFFFFF",
+			"surfaceAlt": "#ECE4FF",
+			"border": "#7F74B0",
+			"text": "#1B1240",
+			"muted": "#4E4478",
+			"accent": "#A3107A",
+			"accentText": "#FFFFFF",
+			"danger": "#B0143C",
+			"success": "#13703C",
+			"warning": "#7A4D00"
+		},
+		"dark": {
+			"bg": "#0A0B26",
+			"surface": "#121442",
+			"surfaceAlt": "#1B1E55",
+			"border": "#7C82D6",
+			"text": "#F5F6FF",
+			"muted": "#BEC2F0",
+			"accent": "#22E4FF",
+			"accentText": "#05121C",
+			"danger": "#FF7AA2",
+			"success": "#5CFFA0",
+			"warning": "#FFD23F"
+		}
+	},
+	{
+		"id": "minimalistic",
+		"name": "Minimalistic",
+		"light": {
+			"bg": "#FAFAF8",
+			"surface": "#FFFFFF",
+			"surfaceAlt": "#F0F0EC",
+			"border": "#777771",
+			"text": "#20201D",
+			"muted": "#53534D",
+			"accent": "#30302D",
+			"accentText": "#FFFFFF",
+			"danger": "#992F32",
+			"success": "#35603F",
+			"warning": "#705119"
+		},
+		"dark": {
+			"bg": "#151514",
+			"surface": "#1E1E1C",
+			"surfaceAlt": "#292926",
+			"border": "#83837B",
+			"text": "#F4F4EF",
+			"muted": "#BABAB1",
+			"accent": "#DDDDD6",
+			"accentText": "#20201D",
+			"danger": "#F39EA1",
+			"success": "#AACCAF",
+			"warning": "#E4C787"
+		}
+	},
+	{
+		"id": "retro-futuristic",
+		"name": "Retro-Futuristic",
+		"light": {
+			"bg": "#E8E6D9",
+			"surface": "#F6F3E5",
+			"surfaceAlt": "#E2DFC9",
+			"border": "#69766E",
+			"text": "#202B27",
+			"muted": "#465A50",
+			"accent": "#005C58",
+			"accentText": "#FFFFFF",
+			"danger": "#992E20",
+			"success": "#225D38",
+			"warning": "#714500"
+		},
+		"dark": {
+			"bg": "#101917",
+			"surface": "#192420",
+			"surfaceAlt": "#25332D",
+			"border": "#748B7F",
+			"text": "#E7F3DF",
+			"muted": "#B0C6B9",
+			"accent": "#F5BE5A",
+			"accentText": "#211B0E",
+			"danger": "#FF9A80",
+			"success": "#78E0B4",
+			"warning": "#F8CA70"
+		}
+	},
+	{
+		"id": "futuristic",
+		"name": "Futuristic",
+		"light": {
+			"bg": "#F2F4FF",
+			"surface": "#FBFCFF",
+			"surfaceAlt": "#E8EDFC",
+			"border": "#757D99",
+			"text": "#202541",
+			"muted": "#505A79",
+			"accent": "#4F459D",
+			"accentText": "#FFFFFF",
+			"danger": "#A02A49",
+			"success": "#176250",
+			"warning": "#795019"
+		},
+		"dark": {
+			"bg": "#101126",
+			"surface": "#1B2039",
+			"surfaceAlt": "#292E4B",
+			"border": "#8590AE",
+			"text": "#F3F2FF",
+			"muted": "#C2C8E9",
+			"accent": "#B2ADFF",
+			"accentText": "#19162F",
+			"danger": "#FF96B0",
+			"success": "#84DECA",
+			"warning": "#F8CA87"
+		}
+	}
+]

@@ -4,21 +4,6 @@
    writing a utility's name anywhere in src/ adds it to that sheet (the 20 KB CSS budget). */
 @reference "../../../../app.css";
 
-/* Below `large` the bar stays at the top while the results scroll (§10.15). No geometry here:
-   this sheet loads after first paint, so it must not move anything. */
-search[data-search-bar] {
-	@apply sticky top-0 z-10 bg-base-200;
-	@variant large {
-		position: static;
-	}
-}
-
-/* Where the buttons leave an error too little room (a phone, large text), it takes the line under
-   them. By the text's size, not the window's. */
-#search-query-message.text-error {
-	flex-basis: min(100%, 24em);
-}
-
 /* Token classes (§10.4: weight + mono + colour; the gap filled by typography-ui). */
 .qt-field {
 	@apply font-mono font-semibold;

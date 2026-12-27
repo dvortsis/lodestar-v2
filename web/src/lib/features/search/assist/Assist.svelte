@@ -3,6 +3,7 @@
 	// keeps DOM focus. Arrow keys move through the options (aria-activedescendant), Tab accepts
 	// (the active option, else the first), Enter accepts only an option the user moved to (else it
 	// searches), Esc closes. The editor's own keydown never sees a key the listbox took.
+	import { portal } from '$lib/kit/portal';
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { formatCount } from '$lib/format';
@@ -248,6 +249,7 @@
 		role="listbox"
 		aria-label={m.search_assist_label()}
 		class="assist-pop"
+		use:portal={'.global-search'}
 		onpointerdown={(e) => e.preventDefault()}
 	>
 		{#each options as o, i (o.id)}

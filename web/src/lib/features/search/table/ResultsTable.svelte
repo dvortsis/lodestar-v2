@@ -5,15 +5,14 @@
 	// Rows are a roving tab stop like the list's; j/k and the arrows move, Enter opens. More pages
 	// arrive from the sentinel row (the panel's "Load more" is the fallback).
 	import { onMount, tick, untrack, type Snippet } from 'svelte';
+	import { page } from '$app/state';
+	import Icon from '$lib/kit/Icon.svelte';
 	import ArrowDown from '~icons/ph/arrow-down-bold';
 	import ArrowUp from '~icons/ph/arrow-up-bold';
-	import { FOCUS_RING } from '$lib/ui/classes';
-	import Columns from '~icons/ph/columns-bold';
 	import { formatBytes, formatCount } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import { search } from '$lib/state/search.svelte';
-	import Button from '$lib/ui/controls/Button.svelte';
 	import RelativeTime from '$lib/ui/labels/RelativeTime.svelte';
 	import { showBidi } from '$lib/util/bidi';
 	import { TYPE_LABELS as TYPE } from '$lib/util/content-labels';
@@ -165,28 +164,31 @@
 
 <div class="rt" data-testid="results-table-wrap">
 	<div class="rt-bar">
-		<Button
-			dense
+		<button
+			type="button"
+			class="pill"
 			aria-expanded={choosing}
+			data-active={choosing || undefined}
 			onclick={() => void choose()}
 			data-testid="table-columns"
+			><Icon name="controls" size={16} />{m.search_table_columns()}</button
 		>
-			<Columns aria-hidden="true" />
-			{m.search_table_columns()}
-		</Button>
 	</div>
 	{#if Chooser && choosing}
 		<Chooser {prefs} onchange={save} onclose={close} />
 	{/if}
-	<div class="rt-scroll" bind:this={scroller} tabindex="-1">
-		<table class="rt-table" data-testid="results-table" aria-label={m.search_results_label()}>
+	<div class="rt-scroll table-scroll panel" bind:this={scroller} tabindex="-1">
+		<table
+			class="rt-table data-table"
+			data-testid="results-table"
+			aria-label={m.search_results_label()}
+		>
 			<thead>
 				<tr>
 					{#if checks}
 						<th scope="col" class="rt-check">
 							<input
 								type="checkbox"
-								class="checkbox checkbox-sm border-field-border {FOCUS_RING}"
 								aria-label={m.search_bulk_select_all()}
 								checked={everyRow}
 								data-testid="table-select-all"
@@ -203,7 +205,7 @@
 							data-testid="table-th-{id}"
 						>
 							{#if field}
-								<button type="button" class="rt-sort target" onclick={() => sortBy(field)}>
+								<button type="button" class="rt-sort sort-head" onclick={() => sortBy(field)}>
 									{LABEL[id]()}
 									{#if ariaSort(search.sort, field) === 'ascending'}<ArrowUp aria-hidden="true" />
 									{:else if ariaSort(search.sort, field) === 'descending'}<ArrowDown
@@ -225,7 +227,8 @@
 						data-testid="table-row-{i + 1}"
 						tabindex={i === active ? 0 : -1}
 						aria-selected={checks ? selected : undefined}
-						class:rt-selected={selected}
+						data-selected={selected || undefined}
+						data-inspected={page.state.detail?.hash === hit.hash || undefined}
 						onfocus={() => (active = i)}
 						onclick={() => onOpen(hit)}
 						onkeydown={(e) => keyDown(e, i, hit)}
@@ -234,7 +237,6 @@
 							<td class="rt-check">
 								<input
 									type="checkbox"
-									class="checkbox checkbox-sm border-field-border {FOCUS_RING}"
 									tabindex="-1"
 									checked={selected}
 									aria-label={m.search_bulk_select_row({ name: hit.title ?? hit.name })}

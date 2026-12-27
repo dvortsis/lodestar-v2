@@ -20,14 +20,14 @@
 	import { m } from '$lib/paraglide/messages.js';
 	import { formatCompact, formatCount } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
-	import { FOCUS_RING, TARGET_MIN } from '$lib/ui/classes';
-	import { statusInk } from '$lib/ui/status';
 	import Tooltip from '$lib/ui/overlays/Tooltip.svelte';
+	import type { shellStatus } from './status.svelte';
 	import type { Route } from './nav';
 	import { useFleet } from '$lib/features/insights/workers/fleet.svelte';
-	import type { PillKind, PillState } from './status';
+	import type { PillKind } from './status';
 
-	let { state, href = '/insights' }: { state: PillState; href?: string } = $props();
+	let { status, href = '/insights' }: { status: typeof shellStatus; href?: string } = $props();
+	const state = $derived(status.pill);
 
 	const icons: Record<PillKind, Component> = {
 		unknown: IconUnknown,
@@ -101,7 +101,20 @@
 
 	const Icon = $derived(icons[state.kind]);
 	const helpText = $derived(help[state.kind]?.() ?? '');
-	const tone = $derived(state.kind === 'stalled' ? statusInk.warning : '');
+	/** What needs someone wears the warning sign; what stands still, a quiet one (kit: `data-state`). */
+	const tone = $derived(
+		/^(stalled|vpn_down|failed|waiting|reconnecting|busy|restart)$/.test(state.kind)
+			? 'attention'
+			: /^(crawling|idle)$/.test(state.kind)
+				? 'ok'
+				: 'idle'
+	);
+	const rate = $derived(
+		state.kind === 'crawling' && status.perHour !== null
+			? m.look_per_hour({ count: formatCount(status.perHour, locale) })
+			: ''
+	);
+	const c = $derived(status.crawler);
 	const count = $derived(
 		state.kind === 'rebuilding'
 			? m.shell_status_rebuild_progress({
@@ -133,24 +146,34 @@
 						: href) as Route
 			)}
 			data-testid="status-pill"
-			data-state={state.kind}
+			data-kind={state.kind}
+			data-state={tone}
 			data-reason={state.reason}
-			class="inline-flex min-h-(--control-height-dense) items-center gap-2 pw rounded-field px-2 text-small whitespace-nowrap hover:bg-hover {FOCUS_RING} {TARGET_MIN} {tone}"
+			class="status-widget"
 		>
-			<Icon class="size-(--icon-size-row) shrink-0" aria-hidden="true" />
-			<span class="sr-only large:not-sr-only">
-				<span data-testid="status-pill-text">{words[state.kind]()}</span>
-				{#if count}<span class="text-muted-text tabular-nums" data-testid="status-pill-count"
-						>· {count}</span
-					>{/if}
-				{#if fleet.text}<span class="text-muted-text tabular-nums" data-testid="status-pill-fleet"
-						>· {fleet.text}</span
-					>{/if}
+			<span class="status-icon"><Icon aria-hidden="true" /></span>
+			<span class="widget-words">
+				<strong>{m.look_crawler()}</strong>
+				<small
+					><span data-testid="status-pill-text">{words[state.kind]()}</span>
+					{#if rate}<span class="tabular-nums">· {rate}</span>{/if}
+					{#if fleet.text}<span class="tabular-nums" data-testid="status-pill-fleet"
+							>· {fleet.text}</span
+						>{/if}</small
+				>
 			</span>
+			{#if count}<span class="sr-only" data-testid="status-pill-count">{count}</span>{/if}
 			<span class="sr-only">{m.shell_status_label()}</span>
 		</a>
 	{/snippet}
 </Tooltip>
+{#if c && !c.waiting && c.dht_nodes === 0}
+	<a class="status-widget" data-state="attention" href={resolve('/insights/discover' as Route)}
+		><span class="status-icon"><IconOffline aria-hidden="true" /></span><span class="widget-words"
+			><strong>{m.look_connection()}</strong><small>{m.look_connection_none()}</small></span
+		></a
+	>
+{/if}
 <!-- Always present, so a change into "Needs attention" or "Starting" is announced; empty otherwise. "Restart needed" is announced by the restart watch's own region, so it is left out here. -->
 <span class="sr-only" role="status" data-testid="status-pill-announce"
 	>{state.kind === 'restart' ? '' : helpText}</span

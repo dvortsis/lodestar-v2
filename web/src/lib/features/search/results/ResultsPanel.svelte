@@ -382,6 +382,13 @@
 			(s) => (saved = s.slice(0, 5)),
 			() => {}
 		);
+		// The page bar's Details button: the active row's details, or away with them.
+		const details = () => {
+			const hit = hitAt(active);
+			if ('detail' in page.state) void detailMod().then((mod) => mod.closeDetail(), missed);
+			else if (hit) void open(hit);
+		};
+		addEventListener('look-details', details);
 		// `c` and `o` work with the drawer closed: S-detail's commands act on the focused row.
 		const detailKeys = import('$lib/features/detail/commands').then(
 			(mod) => mod.registerDetailCommands(),
@@ -409,6 +416,7 @@
 		);
 		return () => {
 			clearTimeout(giveUp);
+			removeEventListener('look-details', details);
 			results.forget(); // answers from before this mount may be stale when it comes back
 			gone = true;
 			cancelAnimationFrame(saying);
@@ -556,6 +564,14 @@
 			'aria-expanded': hit.others ? (expand?.isOpen(hit.hash) ?? false) : undefined
 		};
 	}
+
+	const inspected = $derived(page.state.detail?.hash);
+	/** The row whose details are open is marked; a grouped List has its levels too. */
+	const rowAttrs = (r: (typeof rows)[number]) => ({
+		...(results.grouped.collapsed ? treeAttrs(r) : {}),
+		'data-inspected':
+			(G ? G.hitOf(r) : (r as SearchHit)).hash === inspected && !isStateRow(r) ? 'true' : undefined
+	});
 
 	/** Enter or a click on a row: a torrent opens its drawer; a group's own rows act for it (GS-5). */
 	function activate(r: (typeof rows)[number]) {
@@ -852,6 +868,7 @@
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div
 				class:rp-list={!tableView}
+				class:panel={!tableView && !cards}
 				bind:this={listEl}
 				data-keys-ready={keysReady || undefined}
 				onfocusin={focusIn}
@@ -878,7 +895,7 @@
 						bind:this={list}
 						items={rows}
 						role={results.grouped.collapsed ? 'treegrid' : 'grid'}
-						itemAttrs={results.grouped.collapsed ? treeAttrs : undefined}
+						itemAttrs={rowAttrs}
 						getKey={(r) => (G ? G.keyOf(r) : (r as SearchHit).hash)}
 						label={m.search_results_label()}
 						estimateSize={rowHeight}

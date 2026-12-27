@@ -11,7 +11,6 @@
 	import QueryBar from '$lib/features/search/query/QueryBar.svelte';
 	import { registerSearchCommands } from '$lib/features/search/query/commands';
 	import { onFirstInteraction } from '$lib/features/search/query/engaged';
-	import { PAGE_FRAME, PAGE_BODY_FULL, PAGE_H1 } from '$lib/ui/layout/classes';
 
 	let bar = $state<ReturnType<typeof QueryBar>>();
 
@@ -71,11 +70,12 @@
 			import('$lib/features/search/facets/FacetsHost.svelte'),
 			import('$lib/features/search/results/row.css'),
 			import('$lib/features/search/results/results.css'),
+			import('$lib/kit/search/sheets'),
 			import('$lib/features/search/toolbar/ResultsToolbar.svelte'),
 			import('$lib/features/search/toolbar/toolbar.css'),
 			import('$lib/features/search/home/Home.svelte')
 		]).then(
-			([panel, host, , , bar, , home]) => {
+			([panel, host, , , , bar, , home]) => {
 				// A focused Retry goes away with the alert: focus then moves to the results.
 				retried ||= failed && document.activeElement != document.body;
 				Home = home.default;
@@ -149,49 +149,51 @@
 	});
 </script>
 
-<!-- The page frame (ui/layout), as plain classes: the first view is on a byte budget. -->
-<div class={PAGE_FRAME} data-page-frame="">
-	<div class={PAGE_BODY_FULL}>
-		<!-- The shell's skip link's classes: visible on focus, and no new utilities in the global sheet. -->
-		<a
-			href="#results"
-			class="sr-only rounded-field bg-primary px-4 py-2 text-primary-content focus:not-sr-only focus:fixed focus:start-2 focus:top-2 focus:z-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary focus-visible:outline-solid"
-			data-testid="skip-to-results"
-			onclick={(e) => (e.preventDefault(), focusResults())}>{m.search_page_skip_results()}</a
-		>
-		<header><h1 class={PAGE_H1} tabindex="-1">{m.search_page_title()}</h1></header>
-		<QueryBar bind:this={bar} quiet={failed && !Results} />
-		<div class="search-grid">
-			<!-- S-search-2: the facet rail. -->
-			<div id="search-rail">
-				{#if Facets}<Facets />{/if}
+<!-- One wrapper for the pinned bars' measures (results/commands.ts); it draws no box, so the page bar
+     sticks to the whole page. -->
+<div class="look-page" data-page-frame="">
+	<!-- The shell's skip link's classes: visible on focus, and no new utilities in the global sheet. -->
+	<a
+		href="#results"
+		class="sr-only rounded-field bg-primary px-4 py-2 text-primary-content focus:not-sr-only focus:fixed focus:start-2 focus:top-2 focus:z-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary focus-visible:outline-solid"
+		data-testid="skip-to-results"
+		onclick={(e) => (e.preventDefault(), focusResults())}>{m.search_page_skip_results()}</a
+	>
+	<div class="page-bar" data-fixed="">
+		<header class="page-header">
+			<div class="page-heading">
+				<h1 tabindex="-1">{m.search_page_title()}</h1>
+				<p>{m.look_search_lead()}</p>
 			</div>
-			<!-- S-search-3: the results toolbar; S-search-2: the results list. -->
-			<div id="results">
-				{#if drawerOpen && hostFailed}
-					<div
-						class="sticky top-0 z-10 mb-4 flex flex-wrap items-center gap-4 p-6 rounded-box border border-base-300 bg-base-100"
-						role="alert"
-					>
-						{m.search_page_detail_failed()}<button
-							class="btn btn-primary"
-							onclick={() => location.reload()}>{m.search_page_retry()}</button
-						>
-					</div>
-				{/if}
-				{#if Toolbar}<Toolbar />{/if}
-				{#if Results}<Results focusBar={() => bar?.focusEnd()} {Home} />{:else if failed}
-					<div class="flex flex-col gap-4 p-6" role="alert">
-						{m.search_page_results_failed()}<button class="btn btn-primary" onclick={reload}
-							>{m.search_page_retry()}</button
-						>
-					</div>
-				{/if}
-			</div>
-			<!-- S-detail: DetailHost renders here; it decides the drawer's position per breakpoint. -->
-			<div id="search-drawer">
-				{#if Host && !hostFailed}<Host onfail={() => (hostFailed = true)} />{/if}
-			</div>
+			<!-- The toolbar's views and actions (ResultsToolbar). -->
+			<div class="page-tools" id="tools-slot"></div>
+		</header>
+		<div class="page-toolbar">
+			<QueryBar bind:this={bar} quiet={failed && !Results} />
 		</div>
+	</div>
+	<div class="search-grid">
+		<!-- S-search-2: the types and the Filters button place themselves in the page bar. -->
+		{#if Facets}<Facets />{/if}
+		<!-- S-search-3: the results toolbar; S-search-2: the results list. -->
+		<div id="results">
+			{#if drawerOpen && hostFailed}
+				<div class="connection-notice" role="alert">
+					<p>{m.search_page_detail_failed()}</p>
+					<button class="primary-btn" onclick={() => location.reload()}
+						>{m.search_page_retry()}</button
+					>
+				</div>
+			{/if}
+			{#if Toolbar}<Toolbar />{/if}
+			{#if Results}<Results focusBar={() => bar?.focusEnd()} {Home} />{:else if failed}
+				<div class="browse-state" role="alert">
+					<p>{m.search_page_results_failed()}</p>
+					<button class="primary-btn" onclick={reload}>{m.search_page_retry()}</button>
+				</div>
+			{/if}
+		</div>
+		<!-- S-detail: DetailHost puts the details panel beside the page or over it. -->
+		{#if Host && !hostFailed}<Host onfail={() => (hostFailed = true)} />{/if}
 	</div>
 </div>

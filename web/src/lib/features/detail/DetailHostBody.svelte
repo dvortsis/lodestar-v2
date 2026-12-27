@@ -1,18 +1,16 @@
 <script lang="ts">
-	// The drawer the search page mounts (§10.5, §10.15). It shows while `page.state.detail` is set
-	// and places itself: in flow from xx-large up, an overlay at x-large and large, and a full
-	// screen view with Back below large. The browser's Back (popstate) clears the state and closes it.
-	// In flow (owner §2.66): while the drawer is open the results track may narrow below
-	// --results-min-width to a floor of --results-min-width-drawer (480 px), and the drawer narrows
-	// towards --drawer-min-width until the window fits the stored width. So it sits beside the
-	// results from 1366 px instead of covering them.
+	// The details panel the search page mounts (§10.5; the new design's inspector). It shows while
+	// `page.state.detail` is set, in the frame's own column: beside the page where there's room (from
+	// 1440 px, or 1240 with the rail folded), over it from the side below that, and as a full screen with
+	// Back on a phone. The browser's Back (popstate) clears the state and closes it.
 	import { onMount, onDestroy, setContext, tick, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { m } from '$lib/paraglide/messages.js';
 	import Button from '$lib/ui/controls/Button.svelte';
-	import Drawer from '$lib/ui/overlays/Drawer.svelte';
+	import Panel from '$lib/kit/search/Panel.svelte';
+	import { portal } from '$lib/kit/portal';
+	import { shell } from '$lib/shell/shell-state.svelte';
 	import { showBidi } from '$lib/util/bidi';
-	import { tokenPx } from '$lib/ui/overlays/motion';
 	import DetailActions from './DetailActions.svelte';
 	import DetailView from './DetailView.svelte';
 	import { setDrawerTarget } from './target';
@@ -26,15 +24,21 @@
 
 	const STORAGE_KEY = 'lodestar.drawer.width';
 
-	type Mode = 'inline' | 'overlay' | 'narrow' | 'full';
+	type Mode = 'beside' | 'over' | 'full';
 	const queries = {
-		inline: '(min-width: 1366px)',
-		overlay: '(min-width: 1024px)',
-		narrow: '(min-width: 640px)'
+		wide: matchMedia('(min-width: 1440px)'),
+		medium: matchMedia('(min-width: 1240px)'),
+		phone: matchMedia('(max-width: 767px)')
 	};
-	// The grid's width left for the results and the drawer: less its padding, gaps and rail.
-	let room = $state(0);
-	let viewportMode = $state<Mode>('overlay');
+	const match = () => ({
+		wide: queries.wide.matches,
+		medium: queries.medium.matches,
+		phone: queries.phone.matches
+	});
+	let fits = $state(match());
+	const mode = $derived<Mode>(
+		fits.phone ? 'full' : fits.wide || (fits.medium && shell.railCollapsed) ? 'beside' : 'over'
+	);
 
 	function readWidth(): number | undefined {
 		try {
@@ -86,66 +90,19 @@
 			(mod) => mod.registerDetailCommands(),
 			() => {}
 		);
-		if (typeof matchMedia !== 'function') return;
-		const lists = (Object.entries(queries) as [keyof typeof queries, string][]).map(
-			([name, q]) => [name, matchMedia(q)] as const
-		);
-		const update = () => {
-			viewportMode = lists.find(([, l]) => l.matches)?.[0] ?? 'full';
-		};
-		const searchGrid = container.closest<HTMLElement>('.search-grid');
-		const grid = searchGrid ?? container.parentElement;
-		const measure = () => {
-			if (!grid) return;
-			const style = getComputedStyle(grid);
-			room =
-				grid.clientWidth -
-				parseFloat(style.paddingLeft) -
-				parseFloat(style.paddingRight) -
-				(searchGrid ? 2 : 1) * (parseFloat(style.columnGap) || 0) -
-				(searchGrid ? tokenPx('--rail-width', 264) : 0);
-		};
-		// DR-a-19 (§10.15): an overlay starts below the results toolbar, so the count and its controls
-		// stay in view. Set on mount, before it's observed, so a drawer never paints at the grid's
-		// top first; the observer runs before paint, so a toolbar that wraps or mounts moves the
-		// drawer's top in the same frame.
-		const results = searchGrid?.querySelector('#results');
-		let bar: Element | null | undefined;
-		const measureTop = () => {
-			const now = results?.querySelector('[data-testid="results-toolbar"]');
-			if (now !== bar) {
-				if (bar) observer.unobserve(bar);
-				if (now) observer.observe(now, { box: 'border-box' });
-				bar = now;
-			}
-			container.style.setProperty(
-				'--detail-overlay-top',
-				`${now && grid && results ? results.getBoundingClientRect().top - grid.getBoundingClientRect().top + now.getBoundingClientRect().height : 0}px`
-			);
-		};
-		const observer = new ResizeObserver(() => {
-			measure();
-			measureTop();
-		});
-		measure();
-		measureTop();
-		if (grid) observer.observe(grid);
-		if (results) observer.observe(results);
-		update();
-		lists.forEach(([, l]) => l.addEventListener('change', update));
+		const update = () => (fits = match());
+		const lists = Object.values(queries);
+		lists.forEach((l) => l.addEventListener('change', update));
 		return () => {
-			observer.disconnect();
-			lists.forEach(([, l]) => l.removeEventListener('change', update));
+			lists.forEach((l) => l.removeEventListener('change', update));
+			shell.panel = null;
 		};
 	});
 
-	const drawerMin = tokenPx('--drawer-min-width', 480);
-	// In flow only if the drawer's minimum fits beside the results' floor (§2.66).
-	const mode = $derived<Mode>(
-		viewportMode === 'inline' && room < drawerMin + tokenPx('--results-min-width-drawer', 480)
-			? 'overlay'
-			: viewportMode
-	);
+	// The frame makes room for it (Shell.svelte).
+	$effect.pre(() => {
+		shell.panel = open && mode !== 'full' ? { mode, width: stored } : null;
+	});
 
 	$effect(() => {
 		if (!open || mode !== 'full' || !container) return;
@@ -227,51 +184,27 @@
 		closeDetail();
 		if (target?.isConnected) target.focus();
 	}
-
-	// In flow: the width the viewer chose, up to the most that leaves the results
-	// --results-min-width (the Drawer's maxWidth below), but never under the drawer's own minimum:
-	// there the results give way instead, down to their floor. The Drawer clamps to that maximum,
-	// so a narrow window never rewrites the stored width. Overlays use their tokens; full screen
-	// takes the container.
-	const width = $derived(
-		mode === 'full'
-			? 100_000
-			: mode === 'narrow'
-				? tokenPx('--drawer-overlay-width-narrow', 480)
-				: mode === 'overlay'
-					? undefined
-					: stored
-	);
 </script>
 
-<div bind:this={container} class="ls-detail-host" data-mode={mode}>
-	{#key session}
-		<Drawer
-			{open}
-			title={showBidi(model.title) || m.torrent()}
-			closeLabel={m.detail_close()}
-			resizeLabel={m.detail_resize()}
-			{width}
-			minWidth={mode === 'full' ? 0 : undefined}
-			maxWidth={mode === 'full'
-				? 100_000
-				: mode === 'inline'
-					? Math.min(
-							tokenPx('--drawer-max-width', 640),
-							Math.max(drawerMin, room - tokenPx('--results-min-width', 560))
-						)
-					: undefined}
-			onWidthChange={mode === 'inline' ? saveWidth : undefined}
-			onClose={closeDetail}
-			returnFocus={focusTarget}
-		>
-			<!-- Under the title, in the DOM as well as on screen: the title, then the actions. -->
-			<div class="ls-detail-row" data-testid="detail-actions">
-				{#if mode === 'full'}<Button dense onclick={back}>{m.detail_back()}</Button>{/if}
-				<DetailActions detail={model.detail} mode="drawer" />
-			</div>
-			<DetailView {model} mode="drawer" onBack={back} />
-		</Drawer>
-	{/key}
+<div bind:this={container} class="ls-detail-host" data-mode={mode} use:portal={'#panel-slot'}>
+	{#if open}
+		{#key session}
+			<Panel
+				title={showBidi(model.title) || m.torrent()}
+				closeLabel={m.detail_close()}
+				resizeLabel={m.detail_resize()}
+				beside={mode === 'beside'}
+				onwidth={saveWidth}
+				onclose={back}
+			>
+				<!-- Under the title, in the DOM as well as on screen: the title, then the actions. -->
+				<div class="inspector-actions" data-testid="detail-actions">
+					{#if mode === 'full'}<Button dense onclick={back}>{m.detail_back()}</Button>{/if}
+					<DetailActions detail={model.detail} mode="drawer" />
+				</div>
+				<DetailView {model} mode="drawer" onBack={back} />
+			</Panel>
+		{/key}
+	{/if}
 	<div class="sr-only" aria-live="polite" data-testid="detail-announce">{open ? announce : ''}</div>
 </div>

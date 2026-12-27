@@ -20,15 +20,23 @@ export function registerShellCommands(go: (href: string) => void = defaultGo) {
 			palette: false,
 			run: () => shell.togglePalette()
 		}),
-		...DESTINATIONS.map((d) =>
+		...DESTINATIONS.map((d, i) =>
 			keys.register({
 				id: `nav.${d.id}`,
 				title: () => m.shell_cmd_go({ destination: d.label() }),
 				section: () => m.shell_cmd_section_navigate(),
 				keywords: [d.id],
+				keys: [`alt+${i + 1}`],
 				run: () => go(d.href)
 			})
 		),
+		keys.register({
+			id: 'shell.rail',
+			title: () => m.look_rail_toggle(),
+			section: () => m.shell_cmd_section_general(),
+			keys: ['['],
+			run: () => shell.toggleRail()
+		}),
 		keys.register({
 			id: 'help.open',
 			title: () => m.help_cmd(),

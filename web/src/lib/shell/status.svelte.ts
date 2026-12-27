@@ -29,6 +29,7 @@ export function createShellStatus(
 	let crawler = $state<CrawlerSnapshot | null>(null);
 	let rebuild = $state<RebuildSnapshot | null>(null);
 	let progress = $state<ProgressOverlay>(null);
+	let perHour = $state<number | null>(null);
 	let restartNeeded = $state(false);
 	let everLive = $state(false);
 	// The stream is the only thing the shell opens itself, and proxies or antivirus tools can hold
@@ -57,6 +58,14 @@ export function createShellStatus(
 		get connection() {
 			return connection;
 		},
+		/** The last crawler snapshot (the bottom bar's figures and the connection widget read it). */
+		get crawler() {
+			return crawler;
+		},
+		/** Torrents fetched an hour (`GET /stats` `fetched_per_hour`); null = unmeasured. */
+		get perHour() {
+			return perHour;
+		},
 		/** The last rebuild snapshot (the search results' rebuild banner reads it). */
 		get rebuild() {
 			return rebuild;
@@ -74,8 +83,9 @@ export function createShellStatus(
 			}
 		},
 		/** The server's progress facts (`progress.ts` polls them once the chrome is up). */
-		setProgress(p: ProgressOverlay) {
+		setProgress(p: ProgressOverlay, rate: number | null = null) {
 			progress = p;
+			perHour = rate;
 		},
 		/** Saved settings wait for a restart (`features/restart/watch.svelte.ts` asks `/system`). */
 		setRestartNeeded(needed: boolean) {

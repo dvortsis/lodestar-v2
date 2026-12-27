@@ -10,21 +10,27 @@
 	import { page } from '$app/state';
 	import { m } from '$lib/paraglide/messages.js';
 	import { isBareRoute } from './chrome';
+	import Icon from '$lib/kit/Icon.svelte';
+	import Rail from './Rail.svelte';
+	import TopBar from './TopBar.svelte';
 	import { shell } from './shell-state.svelte';
 	import { statusRef } from './status-ref.svelte';
 
 	let { children }: { children: Snippet } = $props();
 
 	const bare = $derived(isBareRoute(page.url.pathname));
+	// Pages in the kit's design. The others stand in the frame as they are (`.legacy`), with a note.
+	const moved = $derived(
+		'detail' in page.state ||
+			['/search', '/home', '/settings/appearance'].includes(page.url.pathname)
+	);
+	// The page bar's line under it shows once the page has scrolled (kit: `main[data-scrolled]`).
+	let scrolled = $state(false);
 	let Chrome = $state<typeof import('./Chrome.svelte').default>();
 	let later: Promise<typeof import('./later.svelte')> | undefined;
 	const connection = $derived(bare ? 'ok' : (statusRef.current?.connection ?? 'ok'));
 	const unreachable = $derived(connection === 'unreachable');
 
-	// The top bar's slot. app.html paints a static bar before any script runs (#boot-header); it is
-	// moved in here when the app mounts, and the rest of #boot goes, in the same task: one frame,
-	// no shift. The chrome replaces it with the full bar a moment later.
-	let slot = $state<HTMLElement>();
 	// Key presses before the chrome's key listener attaches, kept (the latest 32) for it to hand to the
 	// registry in order once its shortcuts exist (X-skip-results-flake). The chrome leaves out the
 	// ones that mustn't run (typing, and keys the browser has already acted on): this file is on the
@@ -63,7 +69,7 @@
 	function focusKey(el: Element | null): string | undefined {
 		if (!(el instanceof HTMLElement)) return undefined;
 		if (el.matches('#boot > a:first-child, a[href="#main"]')) return SKIP;
-		if (el.closest('header')) return el.dataset.testid;
+		if (el.closest('header, nav')) return el.dataset.testid;
 		return undefined;
 	}
 	function regain(last: boolean) {
@@ -77,18 +83,16 @@
 		const target =
 			key === SKIP
 				? document.querySelector<HTMLElement>('a[href="#main"]')
-				: document.querySelector<HTMLElement>(`header [data-testid="${key}"]`);
+				: document.querySelector<HTMLElement>(`:is(header, nav) [data-testid="${key}"]`);
 		if (!target) return;
 		// Kept after the first restore until kit's own reset has happened (`last`), so it can be redone.
 		if (last) want = undefined;
 		target.focus({ preventScroll: true });
 	}
 	onMount(() => {
-		const header = document.getElementById('boot-header');
+		// app.html paints the frame's surfaces before any script runs; this frame takes their place.
 		const boot = document.getElementById('boot');
 		want = focusKey(document.activeElement);
-		// eslint-disable-next-line svelte/no-dom-manipulating -- adopts the static bar app.html painted
-		if (header && slot) slot.replaceChildren(header);
 		boot?.remove();
 		void tick().then(() => regain(false));
 	});
@@ -128,24 +132,17 @@
 		const go = (e?: Event) => {
 			if (e?.type === 'focusin' && e.target === document.body) return;
 			stop();
-			// A tap on the static menu button (inert until now) opens the real one once it exists.
-			const menu =
-				e?.type !== 'keydown' &&
-				e?.target instanceof Element &&
-				!!e.target.closest('#boot-header .x-large\\:hidden');
 			void import('./Chrome.svelte').then(
 				async (mod) => {
 					want = focusKey(document.activeElement) ?? want;
 					Chrome = mod.default;
 					await tick();
 					regain(false);
-					const button = document.getElementById('menu-button');
-					if (menu && button?.getAttribute('aria-expanded') === 'false') button.click();
 				},
 				// The static bar stays, with its links; later.svelte.ts does the rest.
 				() =>
 					void later?.then(
-						(mod) => mod.headerFailed(menu),
+						(mod) => mod.headerFailed(false),
 						() => {}
 					)
 			);
@@ -161,28 +158,53 @@
 	}
 </script>
 
-<div class="flex min-h-dvh flex-col bg-base-200 text-base-content">
+<svelte:window onscroll={() => (scrolled = scrollY > 4)} />
+
+{#snippet body()}
+	{#if connection !== 'ok' && statusRef.Connection}
+		<statusRef.Connection kind={connection} />
+	{/if}
+	<!-- Always mounted: hiding it keeps the page's state across a connection blip. -->
+	<div
+		class={bare || !moved ? 'flex flex-1 flex-col' : 'look-page'}
+		class:legacy={!moved}
+		hidden={unreachable}
+	>
+		{#if !bare && !moved}
+			<p class="connection-notice look-later" data-tone="calm">
+				<Icon name="info" size={18} />{m.look_later()}
+			</p>
+		{/if}
+		{@render children()}
+	</div>
+{/snippet}
+
+<div
+	class={bare ? 'flex min-h-dvh flex-col bg-base-200 text-base-content' : 'app-shell kit'}
+	data-rail-collapsed={bare ? undefined : shell.railCollapsed}
+	data-rail-open={bare ? undefined : shell.railOpen}
+	data-inspector-open={shell.panel ? 'true' : undefined}
+	data-inspector-overlay={shell.panel?.mode === 'over' ? 'true' : undefined}
+	data-pane-sized={shell.panel?.width ? '' : undefined}
+	style:--pane-width={shell.panel?.width ? `${shell.panel.width}px` : undefined}
+>
 	<a
 		href="#main"
 		onclick={skip}
 		class="sr-only rounded-field bg-primary text-primary-content focus:not-sr-only focus:fixed focus:start-2 focus:top-2 focus:z-50 focus:px-4 focus:py-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary focus-visible:outline-solid"
 		>{m.shell_skip_to_content()}</a
 	>
+	{#if !bare}<TopBar /><Rail />{/if}
+	<main
+		id="main"
+		tabindex="-1"
+		class={bare ? 'flex flex-1 flex-col outline-none' : undefined}
+		data-scrolled={scrolled || undefined}
+	>
+		{@render body()}
+	</main>
+	<div id="panel-slot"></div>
 	{#if Chrome}
 		<Chrome {bare} {early} onkeys={() => (attached = true)} engaged />
-	{:else if !bare}
-		<!-- Holds the top bar's place (1 px border + 56 px) until it arrives. -->
-		<div bind:this={slot}>
-			<div class="border-b border-base-300 bg-base-100"><div class="min-h-14"></div></div>
-		</div>
 	{/if}
-	<main id="main" tabindex="-1" class="flex flex-1 flex-col outline-none">
-		{#if connection !== 'ok' && statusRef.Connection}
-			<statusRef.Connection kind={connection} />
-		{/if}
-		<!-- Always mounted: hiding it keeps the page's state across a connection blip. -->
-		<div class="flex flex-1 flex-col" hidden={unreachable}>
-			{@render children()}
-		</div>
-	</main>
 </div>

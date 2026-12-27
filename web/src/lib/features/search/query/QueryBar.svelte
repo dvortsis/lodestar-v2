@@ -19,7 +19,7 @@
 	// The field is a line and its padding high, so it grows with the text; app.html's is the same.
 	import { onMount, tick } from 'svelte';
 	import { page } from '$app/state';
-	import { FOCUS_RING, TARGET_MIN } from '$lib/ui/classes';
+	import { portal } from '$lib/kit/portal';
 	import { m } from '$lib/paraglide/messages.js';
 	import { onFirstInteraction } from './engaged';
 	import type { LiveApi, SearchState, SyntaxComponent } from './types';
@@ -122,78 +122,73 @@
 	const onescape = () => syntaxOpen && !(syntaxOpen = false); // true when it closed one
 </script>
 
-<search
-	data-search-bar
-	class="flex flex-wrap items-center gap-x-2 gap-y-1 xx-large:max-w-6xl"
-	aria-labelledby="search-query-label"
->
+<search data-search-bar class="query-controls" aria-labelledby="search-query-label">
 	<span id="search-query-label" class="sr-only">{m.search_query_label()}</span>
-	<div class="flex w-full items-center gap-2">
-		<div class="relative min-w-0 flex-1">
-			<!-- The listbox (S-search-4) attaches here: aria-controls, and aria-expanded while open.
+	<!-- The query field stands in the top bar (TopBar.svelte has its place). -->
+	<div class="look-query" use:portal={'#query-slot'}>
+		<!-- The listbox (S-search-4) attaches here: aria-controls, and aria-expanded while open.
 			     ARIA 1.2 needs aria-controls only while the popup is shown, which it never is yet. -->
-			<!-- svelte-ignore a11y_role_has_required_aria_props -->
-			<div
-				bind:this={el}
-				role="combobox"
-				contenteditable="plaintext-only"
-				tabindex="0"
-				aria-expanded="false"
-				aria-autocomplete="list"
-				aria-haspopup="listbox"
-				aria-labelledby="search-query-label"
-				aria-describedby="search-query-message"
-				spellcheck="false"
-				autocapitalize="off"
-				autocorrect="off"
-				enterkeyhint="search"
-				inputmode="search"
-				data-testid="query-editor"
-				class="block w-full overflow-x-auto rounded-field border border-field-border bg-base-100 px-4 text-body-lg {FOCUS_RING}"
-				style="height:calc(1lh + var(--spacing) * 6);padding-block:calc(var(--spacing) * 3 - var(--border));white-space:pre;overflow-y:hidden;scrollbar-width:none"
-				oninput={() => (text = el.textContent!)}
-				oncompositionstart={() => (composing = true)}
-				oncompositionend={() => (composing = false)}
-				onkeydown={(e) => {
-					if (e.key === 'Enter' && !Live) {
-						e.preventDefault();
-						pendingSubmit = true;
-						engage(); // again, if it failed before: the bar says when it can't
-					}
-				}}
-			></div>
-			<!-- The placeholder: never the accessible name (that is the label). The short one fits a phone. -->
-			<span
-				aria-hidden="true"
-				hidden={!!text}
-				class="pointer-events-none absolute inset-0 truncate px-4 py-3 text-body-lg text-muted-text"
-				><span class="medium:hidden">{m.search_query_placeholder_short()}</span><span
-					class="hidden medium:inline">{m.search_query_placeholder()}</span
-				></span
-			>
-		</div>
+		<!-- svelte-ignore a11y_role_has_required_aria_props -->
+		<div
+			bind:this={el}
+			role="combobox"
+			contenteditable="plaintext-only"
+			tabindex="0"
+			aria-expanded="false"
+			aria-autocomplete="list"
+			aria-haspopup="listbox"
+			aria-labelledby="search-query-label"
+			aria-describedby="search-query-message"
+			spellcheck="false"
+			autocapitalize="off"
+			autocorrect="off"
+			enterkeyhint="search"
+			inputmode="search"
+			data-testid="query-editor"
+			class="look-editor"
+			oninput={() => (text = el.textContent!)}
+			oncompositionstart={() => (composing = true)}
+			oncompositionend={() => (composing = false)}
+			onkeydown={(e) => {
+				if (e.key === 'Enter' && !Live) {
+					e.preventDefault();
+					pendingSubmit = true;
+					engage(); // again, if it failed before: the bar says when it can't
+				}
+			}}
+		></div>
+		<!-- The placeholder: never the accessible name (that is the label). -->
+		<span aria-hidden="true" hidden={!!text} class="look-placeholder"
+			>{m.search_query_placeholder()}</span
+		>
+	</div>
+	<div id="type-slot"></div>
+	<div class="toolbar-row filter-row">
+		<div id="filter-slot"></div>
+		<button
+			type="button"
+			class="pill"
+			aria-expanded={panel === 'builder'}
+			data-active={panel === 'builder' || undefined}
+			onclick={() => openPanel('builder')}>{m.search_assist_builder()}</button
+		>
+		<button
+			type="button"
+			class="pill"
+			aria-expanded={panel === 'natural'}
+			data-active={panel === 'natural' || undefined}
+			disabled={!text.trim()}
+			onclick={() => openPanel('natural')}>{m.search_assist_natural()}</button
+		>
 		{#if Syntax}
 			<Syntax bind:open={syntaxOpen} ontry={tryQuery} />
 		{:else}
-			<button
-				class="btn btn-ghost {FOCUS_RING} {TARGET_MIN}"
-				aria-haspopup="dialog"
-				onclick={openSyntax}>{m.search_query_syntax()}</button
+			<button type="button" class="pill" aria-haspopup="dialog" onclick={openSyntax}
+				>{m.search_query_syntax()}</button
 			>
 		{/if}
+		<div class="toolbar-end" id="sort-slot"></div>
 	</div>
-	<!-- `ms-1`: its text starts where the field's does. -->
-	<button
-		class="ms-1 btn btn-ghost btn-sm {FOCUS_RING} {TARGET_MIN}"
-		aria-expanded={panel === 'builder'}
-		onclick={() => openPanel('builder')}>{m.search_assist_builder()}</button
-	>
-	<button
-		class="btn btn-ghost btn-sm {FOCUS_RING} {TARGET_MIN}"
-		aria-expanded={panel === 'natural'}
-		disabled={!text.trim()}
-		onclick={() => openPanel('natural')}>{m.search_assist_natural()}</button
-	>
 	{#if Live}
 		<Live
 			bind:panel
@@ -212,7 +207,7 @@
 		<p
 			id="search-query-message"
 			role="status"
-			class={failed ? 'basis-full text-small text-error' : 'min-w-0 flex-1 text-small'}
+			class={failed ? 'text-small text-error' : 'text-small'}
 		>
 			{failed ? m.search_query_part_failed() : ''}
 		</p>

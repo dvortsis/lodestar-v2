@@ -8,6 +8,7 @@
 	import { formatCount } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { m } from '$lib/paraglide/messages.js';
+	import Icon from '$lib/kit/Icon.svelte';
 	import Button from '$lib/ui/controls/Button.svelte';
 	import { toast } from '$lib/ui/feedback/toasts.svelte';
 	import { compareHref } from '$lib/features/compare/href';
@@ -99,38 +100,51 @@
 	}
 </script>
 
-<div
+<section
 	bind:this={bar}
-	class="bb"
-	role="region"
+	class="bulk-bar bb"
 	aria-label={m.search_bulk_label()}
 	data-testid="bulk-bar"
 >
-	<p class="bb-count" data-testid="bulk-count">
+	<button
+		type="button"
+		class="icon-button"
+		aria-label={m.search_bulk_clear()}
+		title={m.search_bulk_clear()}
+		onclick={() => (selection.mode = false)}
+		data-testid="bulk-clear"><Icon name="close" size={16} /></button
+	>
+	<strong class="bulk-count" data-testid="bulk-count">
 		{(n === 1 ? m.search_bulk_count_one : m.search_bulk_count_other)({
 			count: formatCount(n, locale)
 		})}
-	</p>
-	<Button dense loading={busy === 'copy'} onclick={() => void copy()} data-testid="bulk-copy"
-		>{m.search_bulk_copy()}</Button
+	</strong>
+	<button
+		type="button"
+		class="primary-btn"
+		disabled={busy === 'copy'}
+		onclick={() => void copy()}
+		data-testid="bulk-copy">{m.search_bulk_copy()}</button
 	>
-	<Button
-		dense
-		loading={busy === 'export'}
+	<button
+		type="button"
+		disabled={busy === 'export'}
 		onclick={() => void exportFile()}
-		data-testid="bulk-export">{m.search_bulk_export()}</Button
+		data-testid="bulk-export"><Icon name="download" size={16} />{m.search_bulk_export()}</button
 	>
-	<Button dense disabled={!canCompare(n)} onclick={compare} data-testid="bulk-compare"
-		>{m.search_bulk_compare()}</Button
+	<!-- Off says why (kit, behavior.md). -->
+	<button
+		type="button"
+		disabled={!canCompare(n)}
+		aria-describedby={canCompare(n) ? undefined : `${id}-hint`}
+		onclick={compare}
+		data-testid="bulk-compare">{m.search_bulk_compare()}</button
 	>
 	{#if !canCompare(n)}
-		<p class="bb-hint" data-testid="bulk-compare-hint">
+		<span class="muted" id="{id}-hint" data-testid="bulk-compare-hint">
 			{m.search_bulk_compare_hint({ min: COMPARE_MIN, max: COMPARE_MAX })}
-		</p>
+		</span>
 	{/if}
-	<Button dense variant="quiet" onclick={() => (selection.mode = false)} data-testid="bulk-clear"
-		>{m.search_bulk_clear()}</Button
-	>
 	{#if manual !== null}
 		<div class="bb-manual" data-testid="bulk-manual">
 			<label for="{id}-manual">{m.search_bulk_manual_label()}</label>
@@ -146,4 +160,4 @@
 			>
 		</div>
 	{/if}
-</div>
+</section>

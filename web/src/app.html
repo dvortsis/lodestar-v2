@@ -11,40 +11,21 @@
 		<meta name="theme-color" media="(prefers-color-scheme: light)" content="#F3F6F5" />
 		<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#141F25" />
 		<!-- prettier-ignore -->
-		<script id="prepaint">(function(){var d=document.documentElement,s={},v,i,p;try{s=JSON.parse(localStorage.getItem('lodestar.theme'))||{}}catch(e){}var m=s.mode,n=m=='dark'||(m!='light'&&matchMedia('(prefers-color-scheme:dark)').matches),t=s[n?'dark':'light']||{},r='riverstone-'+(n?'dark':'light'),ok;i=t.id;v=t.vars;ok=typeof i=='string'&&/^[a-z0-9-]+$/.test(i)&&i.indexOf('riverstone-')!=0&&v&&typeof v=='object'&&Object.keys(v).length;d.dataset.theme=ok?i:r;d.style.colorScheme=n?'dark':'light';if(ok)for(p in v)/^--[a-z0-9-]+$/.test(p)&&d.style.setProperty(p,v[p])})()</script>
+		<script id="prepaint">(function(){var d=document.documentElement,s={},v,i,p;try{s=JSON.parse(localStorage.getItem('lodestar.theme'))||{}}catch(e){}var m=s.mode,n=m=='dark'||(m!='light'&&matchMedia('(prefers-color-scheme:dark)').matches),t=s[n?'dark':'light']||{},r='riverstone-'+(n?'dark':'light'),ok;i=t.id;v=t.vars;ok=typeof i=='string'&&/^[a-z0-9-]+$/.test(i)&&i.indexOf('riverstone-')!=0&&v&&typeof v=='object'&&Object.keys(v).length;if(ok&&t.scheme)n=t.scheme=='dark';d.dataset.theme=ok?i:r;d.dataset.scheme=d.style.colorScheme=n?'dark':'light';if(ok)for(p in v)/^--[a-z0-9-]+$/.test(p)&&d.style.setProperty(p,v[p]);var k,z;try{k=localStorage.getItem('lodestar.skin');z=+localStorage.getItem('lodestar.scale')}catch(e){}k=/^(retro-90s|minimalistic|retro-futuristic|futuristic)$/.test(k)?k:'modern';d.dataset.skin=k;if(z>=90&&z<=125)d.style.setProperty('--font-scale',z/100);if(k!='modern')document.write('<link id="skin-sheet" rel="stylesheet" href="/skins/'+k+'.css">')})()</script>
 		%sveltekit.head%
 	</head>
 	<body data-sveltekit-preload-data="hover">
-		<div id="boot" class="flex min-h-dvh flex-col bg-base-200 text-base-content">
+		<!-- The frame's surfaces, before any script: the app's own top bar and rail replace them (Shell.svelte). -->
+		<div id="boot" class="app-shell kit">
 			<a
 				href="#boot-main"
 				class="sr-only rounded-field bg-primary text-primary-content focus:not-sr-only focus:fixed focus:start-2 focus:top-2 focus:z-50 focus:px-4 focus:py-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary focus-visible:outline-solid"
 				>Skip to main content</a
 			>
-			<header id="boot-header" class="top-bar border-b border-base-300 bg-base-100">
-				<div class="mx-auto flex min-h-14 max-w-shell items-center gap-2 px-4">
-					<div class="x-large:hidden">
-						<span class="btn btn-ghost btn-square" aria-hidden="true">
-							<svg
-								viewBox="0 0 256 256"
-								fill="currentColor"
-								class="size-(--icon-size-nav)"
-								aria-hidden="true"
-							>
-								<path
-									d="M224 128a8 8 0 0 1-8 8H40a8 8 0 0 1 0-16h176a8 8 0 0 1 8 8M40 72h176a8 8 0 0 0 0-16H40a8 8 0 0 0 0 16m176 112H40a8 8 0 0 0 0 16h176a8 8 0 0 0 0-16"
-								/>
-							</svg>
-						</span>
-					</div>
-					<a
-						href="/search"
-						aria-label="Lodestar, home"
-						data-boot-brand
-						data-testid="brand"
-						class="inline-flex items-center gap-2 rounded-field pe-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary focus-visible:outline-solid pointer-coarse:min-h-(--target-min) pointer-coarse:min-w-(--target-min)"
-					>
-						<svg viewBox="0 0 512 512" class="size-8 shrink-0" aria-hidden="true">
+			<header class="top-bar" id="boot-header">
+				<a class="brand" href="/home" aria-label="Lodestar, home" data-testid="brand">
+					<span class="brand-logo"
+						><svg viewBox="0 0 512 512" class="shrink-0 look-mark" aria-hidden="true">
 							<circle cx="256" cy="256" r="182" fill="var(--brand-surface)" />
 							<path
 								d="M99 257 A157 157 0 0 1 362 142 M413 258 A157 157 0 0 1 152 371"
@@ -59,87 +40,39 @@
 								d="M256 118 L290 218 L390 256 L290 290 L256 390 L221 290 L121 256 L221 218 Z"
 								fill="var(--brand-star)"
 							/>
-							<circle cx="256" cy="256" r="28" fill="var(--brand-surface)" />
-						</svg>
-						<span class="hidden text-body-lg font-semibold large:inline">Lodestar</span>
-					</a>
-					<nav aria-label="Main" class="ms-2 hidden items-center gap-1 x-large:flex">
-						<a
-							href="/search"
-							data-boot-nav
-							data-testid="nav-search"
-							class="relative inline-flex min-h-(--control-height) items-center gap-2 rounded-field px-3 text-body hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary focus-visible:outline-solid pointer-coarse:min-h-(--target-min) pointer-coarse:min-w-(--target-min)"
-							>Search</a
-						>
-						<a
-							href="/discover"
-							data-boot-nav
-							data-testid="nav-discover"
-							class="relative inline-flex min-h-(--control-height) items-center gap-2 rounded-field px-3 text-body hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary focus-visible:outline-solid pointer-coarse:min-h-(--target-min) pointer-coarse:min-w-(--target-min)"
-							>Discover</a
-						>
-						<a
-							href="/alerts"
-							data-boot-nav
-							data-testid="nav-alerts"
-							class="relative inline-flex min-h-(--control-height) items-center gap-2 rounded-field px-3 text-body hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary focus-visible:outline-solid pointer-coarse:min-h-(--target-min) pointer-coarse:min-w-(--target-min)"
-							>Alerts</a
-						>
-						<a
-							href="/insights"
-							data-boot-nav
-							data-testid="nav-insights"
-							class="relative inline-flex min-h-(--control-height) items-center gap-2 rounded-field px-3 text-body hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary focus-visible:outline-solid pointer-coarse:min-h-(--target-min) pointer-coarse:min-w-(--target-min)"
-							>Insights</a
-						>
-						<a
-							href="/settings"
-							data-boot-nav
-							data-testid="nav-settings"
-							class="relative inline-flex min-h-(--control-height) items-center gap-2 rounded-field px-3 text-body hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary focus-visible:outline-solid pointer-coarse:min-h-(--target-min) pointer-coarse:min-w-(--target-min)"
-							>Settings</a
-						>
-					</nav>
-				</div>
+							<circle cx="256" cy="256" r="28" fill="var(--brand-surface)" /></svg
+						><span>Lodestar</span></span
+					>
+				</a>
+				<div class="global-search" aria-hidden="true"></div>
 			</header>
-			<main id="boot-main" class="flex flex-1 flex-col">
-				<div
-					id="boot-h1"
-					class="mx-auto flex w-full max-w-shell flex-1 flex-col px-4 py-4 large:px-6 large:py-6"
-					hidden
-				>
-					<div class="flex w-full flex-1 flex-col gap-4">
-						<h1 class="text-display font-semibold wrap-anywhere" tabindex="-1">Search</h1>
-						<div class="flex flex-col gap-1 xx-large:max-w-6xl" aria-hidden="true">
-							<div class="flex items-center gap-2">
-								<div class="relative min-w-0 flex-1">
-									<div
-										data-testid="query-editor"
-										class="block w-full rounded-field border border-field-border bg-base-100 px-4 text-body-lg"
-										style="height: calc(1lh + var(--spacing) * 6)"
-									></div>
-									<span
-										class="pointer-events-none absolute inset-0 truncate px-4 text-body-lg text-muted-text"
-										style="padding-block: calc(var(--spacing) * 3)"
-										><span class="medium:hidden">Search, or filter: res:1080p</span
-										><span class="hidden medium:inline"
-											>Search by name, or add a filter such as res:1080p</span
-										></span
-									>
-								</div>
-								<span
-									class="btn btn-ghost pointer-coarse:min-h-(--target-min) pointer-coarse:min-w-(--target-min)"
-									>Syntax</span
-								>
-							</div>
-							<p class="text-small">&nbsp;</p>
-						</div>
-					</div>
+			<nav class="nav-rail" aria-label="Main">
+				<div class="rail-group">
+					<a href="/home" data-testid="nav-home">Home</a>
+					<a href="/search" data-testid="nav-search">Search</a>
+					<a href="/discover" data-testid="nav-discover">Discover</a>
+					<a href="/alerts" data-testid="nav-alerts">Alerts</a>
+				</div>
+				<div class="rail-group">
+					<a href="/insights" data-testid="nav-insights">Insights</a>
+					<a href="/settings/jobs" data-testid="nav-activity">Activity</a>
+					<a href="/settings/sources" data-testid="nav-sources">Sources</a>
+				</div>
+				<div class="rail-group">
+					<a href="/settings/filters" data-testid="nav-filters">Filters</a>
+					<a href="/settings" data-testid="nav-settings">Settings</a>
+				</div>
+			</nav>
+			<main id="boot-main">
+				<div id="boot-h1" class="page-bar" hidden>
+					<header class="page-header">
+						<div class="page-heading"><h1 tabindex="-1">Search</h1></div>
+					</header>
 				</div>
 			</main>
 		</div>
 		<!-- prettier-ignore -->
-		<script>(function(){var b=document.getElementById('boot');if(!b)return;var p=location.pathname,L=/*boot-locales*/{"en":1,"zh":1}/*end*/,g=navigator.languages||[navigator.language],r='en',j,t,k;for(j=0;j<g.length;j++){t=String(g[j]||'').toLowerCase();k=t.split('-')[0];if(L[t]){r=t;break}if(L[k]){r=k;break}}if(/^\/(login|setup|welcome)(\/|$)/.test(p)||r!='en'){b.remove();return}var a=b.querySelectorAll('[data-boot-nav]'),i,h,d=new URLSearchParams(location.search).get('density');if(d)b.querySelector('[data-boot-brand]').setAttribute('href','/search?density='+encodeURIComponent(d));for(i=0;i<a.length;i++){h='/'+a[i].getAttribute('href').split('/')[1];if(d)a[i].setAttribute('href',h+'?density='+encodeURIComponent(d));if(p==h||p.indexOf(h+'/')==0){a[i].setAttribute('aria-current','page');a[i].className+=' font-semibold';a[i].insertAdjacentHTML('beforeend','<span class="absolute inset-x-3 -bottom-1 h-0.5 rounded-selector bg-primary" aria-hidden="true"></span>')}}if(p=='/search'||p=='/search/')document.getElementById('boot-h1').hidden=false})()</script>
+		<script>(function(){var b=document.getElementById('boot');if(!b)return;var p=location.pathname,L=/*boot-locales*/{"en":1,"zh":1}/*end*/,g=navigator.languages||[navigator.language],r='en',j,t,k;for(j=0;j<g.length;j++){t=String(g[j]||'').toLowerCase();k=t.split('-')[0];if(L[t]){r=t;break}if(L[k]){r=k;break}}if(/^\/(login|setup|welcome)(\/|$)/.test(p)||r!='en'){b.remove();return}if(p=='/search'||p=='/search/')document.getElementById('boot-h1').hidden=false})()</script>
 		<div style="display: contents">%sveltekit.body%</div>
 	</body>
 </html>

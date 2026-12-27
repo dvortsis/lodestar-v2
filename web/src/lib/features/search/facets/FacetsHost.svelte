@@ -8,8 +8,10 @@
 	// the first open.
 	import { createPending } from './pending.svelte';
 	import { onMount, untrack } from 'svelte';
-	import Sliders from '~icons/ph/sliders-horizontal-bold';
-	import { formatCount } from '$lib/format';
+	import Icon from '$lib/kit/Icon.svelte';
+	import { portal } from '$lib/kit/portal';
+	import { formatCompact, formatCount } from '$lib/format';
+	import { valueLabel } from '$lib/format/label-release';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import { search, type Ast } from '$lib/state/search.svelte';
@@ -19,7 +21,7 @@
 	import { ensureSearchPath } from '../query/path';
 	import { results } from '../results/results.svelte';
 	import { createFacets, MORE } from './facets.svelte';
-	import { fieldOf, selection, toggleValue } from './toggle';
+	import { clearField, fieldOf, selection, toggleValue } from './toggle';
 
 	type Mode = 'rail' | 'left' | 'bottom';
 	// design-tokens.md §7: x-large 1024 px, large 640 px.
@@ -58,12 +60,14 @@
 			? null
 			: (JSON.parse(results.shown) as [Ast, string, boolean, boolean, boolean])
 	);
-	const wanted = $derived(shown !== null && (mode === 'rail' || open));
+	// The counts stand on the tabs, so they're asked for with every query; the filters load on opening.
+	const wanted = $derived(shown !== null);
 
 	let Rail = $state<typeof import('./FacetRail.svelte').default>();
 	let Sheet = $state<typeof import('$lib/ui/overlays/Sheet.svelte').default>();
 	$effect(() => {
-		if (wanted && !loaded(Rail)) void part(import('./FacetRail.svelte')).then((c) => (Rail = c));
+		if (wanted && open && !loaded(Rail))
+			void part(import('./FacetRail.svelte')).then((c) => (Rail = c));
 	});
 
 	// "Show more" per facet (up to 100 values), kept across queries.
@@ -159,6 +163,14 @@
 	}
 
 	const count = $derived(chipClauses(search.ast).length);
+	const TYPE = fieldOf('type')!;
+	const types = $derived((live.data?.facets.type?.values ?? []).slice(0, 7));
+	const typed = $derived(selection(base, TYPE).include);
+	/** One kind, or all: a tab replaces what was chosen; Filters can still choose several. */
+	function pickType(value: string | null) {
+		const cleared = clearField(base, TYPE);
+		apply(value === null ? cleared : toggleValue(cleared, TYPE, value));
+	}
 	// The counted query's counts once they're in: none while they load, or after the request failed
 	// (the counts a store still holds then are its last query's: the last staged one, or for the live
 	// store the last shown one).
@@ -193,37 +205,79 @@
 	{/if}
 {/snippet}
 
+<!-- The kinds of torrent, as the page's tabs: the `type` facet, one value at a time. -->
+{#if shown && types.length}
+	<div
+		class="section-tabs tablist look-types"
+		role="group"
+		aria-label={m.look_type_label()}
+		use:portal={'#type-slot'}
+	>
+		{#each [null, ...types] as t (t?.value ?? '')}
+			{@const on = t ? typed.length === 1 && typed[0] === t.value : typed.length === 0}
+			<button
+				type="button"
+				aria-pressed={on}
+				data-testid="type-{t?.value ?? 'all'}"
+				onclick={() => pickType(t?.value ?? null)}
+				>{t ? valueLabel('type', t.value, locale, t.label) : m.look_type_all()}{#if t}<span
+						class="tab-count">{formatCompact(t.count, locale)}</span
+					>{/if}</button
+			>
+		{/each}
+	</div>
+{/if}
 <!-- A pasted link shows the Filters button from the start, before the rows: they can't move. -->
-{#if shown || (mode !== 'rail' && search.q)}
-	{#if mode === 'rail'}
-		<aside aria-labelledby="fr-heading" data-testid="facet-host">
-			<h2 id="fr-heading" class="sr-only">{m.search_facets_label()}</h2>
+{#if shown || search.q}
+	<div class="look-contents" use:portal={'#filter-slot'} data-testid="facet-host">
+		{#if mode === 'rail'}
+			<button
+				type="button"
+				class="pill"
+				popovertarget="look-filters"
+				data-active={count || undefined}
+				data-testid="facet-open"
+				><Icon name="filter" size={16} />{m.look_filters()}{#if count}<span class="pill-count"
+						>{formatCount(count, locale)}</span
+					>{/if}</button
+			>
+			<!-- A dialog in the top layer; every click applies at once, as in the rail it was. -->
+			<section
+				id="look-filters"
+				popover="auto"
+				class="panel browse-popover look-filters"
+				aria-label={m.search_facets_label()}
+				ontoggle={(e) => (open = e.newState === 'open')}
+			>
+				{@render rail()}
+			</section>
+		{:else}
+			<button
+				type="button"
+				class="pill"
+				data-active={count || undefined}
+				onclick={() => void openSheet()}
+				data-testid="facet-open"
+				><Icon name="filter" size={16} />{m.look_filters()}{#if count}<span class="pill-count"
+						>{formatCount(count, locale)}</span
+					>{/if}</button
+			>
+		{/if}
+	</div>
+	{#if Sheet && mode !== 'rail'}
+		<Sheet
+			bind:open
+			side={mode === 'left' ? 'left' : 'bottom'}
+			title={m.search_facets_label()}
+			closeLabel={m.search_facets_close()}
+		>
 			{@render rail()}
-		</aside>
-	{:else}
-		<div data-testid="facet-host">
-			<Button dense onclick={() => void openSheet()} data-testid="facet-open">
-				<Sliders class="size-(--icon-size-row)" aria-hidden="true" />
-				{count
-					? m.search_facets_button({ count: formatCount(count, locale) })
-					: m.search_facets_button_none()}
-			</Button>
-			{#if Sheet}
-				<Sheet
-					bind:open
-					side={mode === 'left' ? 'left' : 'bottom'}
-					title={m.search_facets_label()}
-					closeLabel={m.search_facets_close()}
-				>
-					{@render rail()}
-					<p class="sr-only" aria-live="polite">{said}</p>
-					{#snippet footer()}
-						{#if mode === 'bottom'}
-							<Button variant="primary" onclick={show} data-testid="facet-show">{showLabel}</Button>
-						{/if}
-					{/snippet}
-				</Sheet>
-			{/if}
-		</div>
+			<p class="sr-only" aria-live="polite">{said}</p>
+			{#snippet footer()}
+				{#if mode === 'bottom'}
+					<Button variant="primary" onclick={show} data-testid="facet-show">{showLabel}</Button>
+				{/if}
+			{/snippet}
+		</Sheet>
 	{/if}
 {/if}

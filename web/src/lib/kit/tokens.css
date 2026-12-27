@@ -1,0 +1,22 @@
+/* The design kit's names over the theme compiler's tokens (plan, ruling 1). The only place that ties the
+   two together: a theme sets `--color-*`, the kit's rules read these. `--k-border` is the kit's `--border`,
+   a colour there and daisyUI's border width here. */
+@layer kit {
+	:root {
+		--bg: var(--color-base-200);
+		--surface: var(--color-base-100);
+		--surface-alt: var(--color-hover);
+		--k-border: var(--color-field-border);
+		--control-border: var(--color-field-border);
+		--text: var(--color-base-content);
+		--muted: var(--color-muted-text);
+		--accent: var(--color-primary);
+		--accent-text: var(--color-primary-content);
+		--danger: var(--color-error);
+		--success: var(--color-success);
+		--warning: var(--color-warning);
+		/* Today's controls (dialogs, menus, fields that haven't moved) take the skin's corners. */
+		--radius-field: var(--control-radius);
+		--radius-box: var(--panel-radius);
+	}
+}

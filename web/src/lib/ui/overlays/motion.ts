@@ -7,7 +7,13 @@ import { cubicOut } from 'svelte/easing';
 export function tokenPx(name: string, fallback: number): number {
 	if (typeof document === 'undefined') return fallback;
 	const raw = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-	const n = raw.endsWith('px') ? parseFloat(raw) : NaN;
+	// A size that follows the text size is in rem.
+	const unit = raw.endsWith('rem')
+		? parseFloat(getComputedStyle(document.documentElement).fontSize)
+		: raw.endsWith('px')
+			? 1
+			: NaN;
+	const n = parseFloat(raw) * unit;
 	return Number.isFinite(n) ? n : fallback;
 }
 

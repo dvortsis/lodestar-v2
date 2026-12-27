@@ -175,7 +175,7 @@ export function createProgressSource() {
 
 /** Asks now, every minute while the tab is visible, and when it becomes visible; returns the stop. */
 export function startProgress(
-	set: (p: ProgressOverlay) => void,
+	set: (p: ProgressOverlay, perHour: number | null) => void,
 	source: () => Promise<ProgressSnapshot | null> = createProgressSource()
 ): () => void {
 	let gone = false;
@@ -184,7 +184,7 @@ export function startProgress(
 		if (typeof document !== 'undefined' && document.hidden) return;
 		lastRun = Date.now();
 		void source().then((p) => {
-			if (!gone && p) set(overlayOf(p));
+			if (!gone && p) set(overlayOf(p), p.fetchedPerHour);
 		});
 	};
 	refresh();

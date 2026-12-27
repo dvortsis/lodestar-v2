@@ -3,9 +3,8 @@
 	// first view). Favorite, Hide, Labels and Fix parse join when their doors exist.
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import IconDots from '~icons/ph/dots-three-bold';
+	import Icon from '$lib/kit/Icon.svelte';
 	import { m } from '$lib/paraglide/messages.js';
-	import Button from '$lib/ui/controls/Button.svelte';
 	import Menu, { type MenuItem } from '$lib/ui/overlays/Menu.svelte';
 
 	interface Props {
@@ -36,8 +35,12 @@
 
 <Menu {items} onSelect={select} label={m.detail_actions_menu()} bind:open autofocusFirst>
 	{#snippet trigger({ props })}
-		<Button {...props} dense aria-label={m.detail_actions_menu()} data-testid="detail-actions-menu">
-			<IconDots class="size-(--icon-size-nav)" aria-hidden="true" />
-		</Button>
+		<button
+			type="button"
+			{...props}
+			class="icon-button"
+			aria-label={m.detail_actions_menu()}
+			data-testid="detail-actions-menu"><Icon name="more" /></button
+		>
 	{/snippet}
 </Menu>

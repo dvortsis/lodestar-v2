@@ -1,0 +1,178 @@
+/* The frame's own rules over the kit's (UI-look). The page scrolls in the window, not in <main>: the
+   long lists, the pinned bars and Back's place are all built on the window's scroll, and look the same
+   either way. So the bars stick instead of standing still. */
+@layer kit {
+	.app-shell.kit {
+		height: auto;
+		min-height: 100dvh;
+		--foot-height: 40px;
+	}
+	.kit > :is(main, .nav-rail, .inspector-drawer) {
+		overscroll-behavior: auto;
+	}
+	.look-page {
+		display: contents;
+	}
+	.kit .page-bar[data-fixed] {
+		inset-block-start: var(--header-height);
+	}
+	.kit .legacy {
+		padding-block: var(--space-4);
+	}
+	.look-later {
+		margin: 0 var(--space-4);
+	}
+
+	/* The logo: Lodestar's compass and name, in its own colours in every skin. */
+	.top-bar .brand {
+		color: inherit;
+		text-decoration: none;
+	}
+	.top-bar .brand-logo {
+		align-items: center;
+		gap: 10px;
+		font-size: 1.375rem;
+		font-weight: 600;
+		letter-spacing: -0.01em;
+	}
+	.app-shell:not([data-rail-collapsed='true']) .top-bar .brand-logo {
+		display: flex;
+	}
+	.look-mark {
+		width: 40px;
+		height: 40px;
+	}
+
+	.nav-rail a {
+		text-decoration: none;
+	}
+	.status-widget {
+		text-decoration: none;
+	}
+	.status-icon svg {
+		width: 20px;
+		height: 20px;
+	}
+	.status-widget[data-state='idle'] .status-icon {
+		background: color-mix(in srgb, var(--chrome-text) 16%, transparent);
+	}
+	/* The palette's own colours, where the kit has fixed ones. */
+	.status-widget[data-state='ok'] .status-icon {
+		background: var(--success);
+		color: var(--color-success-content);
+	}
+	.status-widget[data-state='attention'] .status-icon {
+		background: var(--warning);
+		color: var(--color-warning-content);
+	}
+	.k-avatar {
+		background: var(--accent-soft);
+		color: var(--accent-soft-text);
+		box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 35%, var(--surface));
+	}
+	.footer-item > .muted {
+		color: var(--footer-muted);
+	}
+	/* Modern's dark frame is a fixed navy in the kit, beside whatever palette is on. Here it is the
+	   palette's own page colour, darker. */
+	[data-skin='modern'][data-scheme='dark'] {
+		--chrome-bg: color-mix(in oklab, var(--bg) 62%, black);
+		--chrome-text: var(--text);
+		--chrome-muted: var(--muted);
+		--chrome-hover: var(--surface);
+		--chrome-border: color-mix(in srgb, var(--k-border) 26%, var(--bg));
+		--search-bg: var(--surface);
+		--search-text: var(--text);
+		--search-muted: var(--muted);
+		--search-border: var(--k-border);
+		--footer-bg: var(--chrome-bg);
+		--footer-border: var(--chrome-border);
+	}
+	.footer-item b {
+		font-weight: 600;
+		font-variant-numeric: tabular-nums;
+	}
+
+	@media (width < 768px) {
+		.app-shell.kit:not([data-rail-collapsed='true']) .top-bar .brand-logo {
+			display: none;
+		}
+		.look-mark {
+			width: 36px;
+			height: 36px;
+		}
+	}
+}
+
+/* Over the kit and the skins, which place these for a frame that doesn't scroll. */
+.kit > main {
+	overflow: visible;
+	scroll-margin-top: var(--header-height);
+}
+.global-search .kbd-chip {
+	order: 1;
+}
+.kit > .top-bar {
+	position: sticky;
+	inset-block-start: 0;
+	z-index: 12;
+	height: var(--header-height);
+	/* Suggestions hang out of the bar. */
+	overflow: visible;
+}
+.kit > .status-footer {
+	position: sticky;
+	inset-block-end: 0;
+	z-index: 5;
+}
+@media (width >= 768px) {
+	.kit > .nav-rail {
+		--gap: 0px;
+		position: sticky;
+		inset-block-start: calc(var(--header-height) + var(--gap));
+		align-self: start;
+		height: calc(100dvh - var(--header-height) - 2 * var(--gap));
+		overflow-y: auto;
+	}
+	[data-skin='retro-90s'] .kit > .nav-rail {
+		--gap: 12px;
+	}
+	[data-skin='futuristic'] .kit > .nav-rail {
+		--gap: 10px;
+	}
+}
+#panel-slot {
+	display: contents;
+}
+:root {
+	scroll-padding-top: var(--header-height);
+	scroll-padding-bottom: 40px;
+}
+
+/* ---- The query field, in the top bar ---- */
+.global-search {
+	position: relative;
+}
+.look-query {
+	position: relative;
+	flex: 1;
+	min-width: 0;
+}
+.look-editor {
+	overflow: hidden;
+	padding-inline: 4px;
+	line-height: 40px;
+	white-space: pre;
+	outline: none;
+}
+.look-placeholder {
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+	padding-inline: 4px;
+	color: var(--search-muted);
+	line-height: 40px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	pointer-events: none;
+}

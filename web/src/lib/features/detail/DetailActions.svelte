@@ -3,8 +3,7 @@
 	// lazily after mount), else Copy magnet, which then stays as the secondary action.
 	import { onDestroy } from 'svelte';
 	import { m } from '$lib/paraglide/messages.js';
-	import IconDots from '~icons/ph/dots-three-bold';
-	import Button from '$lib/ui/controls/Button.svelte';
+	import Icon from '$lib/kit/Icon.svelte';
 	import { isMagnet } from '$lib/util/magnet';
 	import { detailGeneration, onDetailInvalidated, type TorrentDetail } from './cache';
 
@@ -97,27 +96,26 @@
 </script>
 
 {#if label && detail}
-	<Button variant="primary" dense data-testid="detail-send" onclick={() => go(detail.hash)}
-		>{label}</Button
+	<button
+		type="button"
+		class="primary-btn"
+		data-testid="detail-send"
+		onclick={() => go(detail.hash)}>{label}</button
 	>
 {/if}
-<Button
-	variant={label ? undefined : 'primary'}
-	dense
+<button
+	type="button"
+	class={label ? undefined : 'primary-btn'}
 	disabled={!magnet}
 	data-testid="detail-copy-magnet"
 	onclick={copy}
 >
 	{m.detail_copy_magnet()}
-</Button>
+</button>
 {#if magnet}
-	<!-- eslint-disable svelte/no-navigation-without-resolve -- a magnet URI, checked by isMagnet -->
-	<a
-		class="btn btn-sm btn-outline border-field-border"
-		href={magnet}
-		data-testid="detail-open-magnet">{m.detail_open_magnet()}</a
+	<button type="button" data-testid="detail-open-magnet" onclick={() => (location.href = magnet)}
+		>{m.detail_open_magnet()}</button
 	>
-	<!-- eslint-enable svelte/no-navigation-without-resolve -->
 {/if}
 <!-- Shown once there is a torrent, never disabled first: an outline button fading from its
      disabled colours reads as low contrast mid-transition (axe, rose-pine-dark). -->
@@ -125,17 +123,16 @@
 	{#if ActionsMenu}
 		<ActionsMenu bind:open={menuOpen} {mode} hash={detail.hash} onblock={block} {noClient} />
 	{:else}
-		<Button
-			dense
+		<button
+			type="button"
+			class="icon-button"
 			aria-haspopup="menu"
 			aria-expanded="false"
 			aria-label={m.detail_actions_menu()}
 			data-testid="detail-actions-menu"
 			onclick={openMenu}
-			onkeydown={openOnArrow}
+			onkeydown={openOnArrow}><Icon name="more" /></button
 		>
-			<IconDots class="size-(--icon-size-nav)" aria-hidden="true" />
-		</Button>
 	{/if}
 {/if}
 {#if Block && target && target.hash === detail?.hash}

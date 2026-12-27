@@ -1,6 +1,7 @@
 /* Classes are looked for in src alone. By default Tailwind reads all of web/, and a word in an e2e
    helper, a script, a theme or a licence that is also a class ("timeline", "sepia") shipped its
    styles: 1.7 kB, 0.3 kB of it gzipped in every page's first load (X-flake-axe-fade). */
+@layer theme, base, kit, components, utilities;
 @import 'tailwindcss' source('.');
 /* Docs are prose, not class sources: a word like "select" must not pull in daisyUI's .select. */
 @source not "./**/*.md";
@@ -25,10 +26,15 @@
 	   source, ~800 B of the first view. */
 	exclude:
 		menu, modal, drawer, footer, countdown, steps, swap, stat, tab, collapse, join, kbd, list,
-		tooltip, card, filter, aura, skeleton, label, loading, status;
+		tooltip, card, filter, aura, skeleton, label, loading, status, avatar;
 }
 @import './lib/theme/tokens.css';
 @import './lib/theme/critical.css';
+/* The new design (docs/plan/2026-12-27-v1.1-new-design.md): the kit's rules for the frame with the skin
+   Modern, its names over our tokens, and the frame's own rules. */
+@import './lib/kit/gen/frame.css';
+@import './lib/kit/tokens.css';
+@import './lib/kit/frame/frame.css';
 
 /* Motion (§10.2, design-tokens.md §9, review I22). Tailwind's `transition-*` utilities and daisyUI's
    form controls take the hover token, so they run 150 ms (daisyUI's own were 200 to 400 ms) and

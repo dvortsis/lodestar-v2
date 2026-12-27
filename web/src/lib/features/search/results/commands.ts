@@ -46,7 +46,8 @@ export function registerResultsCommands(
  */
 export function pinBars(panel: HTMLElement) {
 	const frame = panel.closest<HTMLElement>('[data-page-frame]')?.style;
-	const bar = document.querySelector('[data-search-bar]');
+	const header = document.querySelector('.top-bar');
+	const bar = document.querySelector('.page-bar[data-fixed]');
 	const results = panel.parentElement!;
 	/** Around the results and the filters, whose button is above the rows on a narrow window. */
 	const page = results.parentElement!;
@@ -76,7 +77,7 @@ export function pinBars(panel: HTMLElement) {
 		if (by) scrollBy(0, by);
 	};
 	const measure = () => {
-		const first = height(bar);
+		const first = height(header) + height(bar);
 		// "Details couldn't load" (routes/search) lies over the toolbar.
 		const over = height(document.querySelector('#results > .sticky'));
 		const top = first + Math.max(over, height(document.querySelector('.tb')));
@@ -100,7 +101,7 @@ export function pinBars(panel: HTMLElement) {
 	};
 	// The toolbar and the bulk bar come and go inside #results, which resizes with them.
 	const observer = new ResizeObserver(measure);
-	for (const el of [results, bar]) if (el) observer.observe(el);
+	for (const el of [results, header, bar]) if (el) observer.observe(el);
 	addEventListener('resize', measure); // a short window pins nothing
 	page.addEventListener('focusin', focused);
 	return {

@@ -427,6 +427,74 @@ export function derive(theme: Theme): Tokens {
 	return ordered as Tokens;
 }
 
+// ---- the design kit's sets --------------------------------------------------------------
+
+/** The kit's shorter schema: eleven colours for one scheme, none of them for data (plan, ruling 2). */
+export type KitColours = Record<
+	| 'bg'
+	| 'surface'
+	| 'surfaceAlt'
+	| 'border'
+	| 'text'
+	| 'muted'
+	| 'accent'
+	| 'accentText'
+	| 'danger'
+	| 'success'
+	| 'warning',
+	string
+>;
+
+/** One set of data colours for a scheme: Riverstone's, moved until each reads on every surface. */
+export function sharedData(categorical: string[], surfaces: string[], mode: Mode): string[] {
+	return categorical.map((c) =>
+		shiftUntil(c, mode === 'light' ? 'darker' : 'lighter', (x) =>
+			surfaces.every((s) => contrast(x, s) >= 3)
+		)
+	);
+}
+
+/** Every role token from a kit set. Its own colours are taken as they are: the gates judge them. */
+export function deriveKit(c: KitColours, data: string[], mode: Mode): Tokens {
+	const on = (fill: string) => labelOn(fill, [c.surface, c.bg], c.text, 4.5);
+	// The kit's own rule: a line too faint for a control's frame gives way to the muted text.
+	const line = [c.bg, c.surface].every((g) => contrast(c.border, g) >= BORDER_MIN);
+	const t: Record<string, string> = {
+		'--color-base-100': c.surface,
+		'--color-base-200': c.bg,
+		'--color-base-300': mix(c.surface, c.border, 0.34),
+		'--color-base-content': c.text,
+		'--color-primary': c.accent,
+		'--color-primary-content': c.accentText,
+		'--color-secondary': c.accent,
+		'--color-secondary-content': c.accentText,
+		'--color-accent': c.success,
+		'--color-accent-content': on(c.success),
+		'--color-neutral': data[4]!,
+		'--color-neutral-content': on(data[4]!),
+		'--color-info': c.accent,
+		'--color-info-content': c.accentText,
+		'--color-success': c.success,
+		'--color-success-content': on(c.success),
+		'--color-warning': c.warning,
+		'--color-warning-content': on(c.warning),
+		'--color-error': c.danger,
+		'--color-error-content': on(c.danger),
+		'--color-accent-ink': c.success,
+		'--color-muted-text': c.muted,
+		'--color-field-border': line ? c.border : c.muted,
+		'--color-hover': c.surfaceAlt,
+		'--color-selected': mix(c.surface, c.accent, 0.16),
+		'--data-other': c.muted,
+		'--brand-surface': c.surface,
+		'--brand-primary': c.accent,
+		'--brand-accent': c.success,
+		'--brand-star': BRAND_STAR[mode]
+	};
+	DATA_SLOT.forEach((slot, i) => (t[`--data-${slot}`] = data[i]!));
+	return Object.fromEntries(TOKEN_KEYS.map((k) => [k, up(t[k]!)])) as Tokens;
+}
+
 // ---- gates ------------------------------------------------------------------------------
 
 export type Check = {

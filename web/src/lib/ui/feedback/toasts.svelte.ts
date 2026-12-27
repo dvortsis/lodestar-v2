@@ -20,6 +20,9 @@ let nextId = 1;
 
 export const toasts = $state<{ items: ToastItem[] }>({ items: [] });
 
+/** The messages of this visit, newest first (the top bar's list). */
+export const recent = $state<{ items: { id: number; text: string; at: number }[] }>({ items: [] });
+
 export const toast = {
 	push(input: ToastInput): number {
 		const kind = input.kind ?? 'info';
@@ -37,6 +40,7 @@ export const toast = {
 			items.splice(drop === -1 ? 0 : drop, 1);
 		}
 		toasts.items = items;
+		recent.items = [{ id: item.id, text: item.text, at: Date.now() }, ...recent.items].slice(0, 30);
 		return item.id;
 	},
 	dismiss(id: number) {

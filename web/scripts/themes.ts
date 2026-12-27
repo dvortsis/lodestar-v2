@@ -14,12 +14,15 @@ import { fileURLToPath } from 'node:url';
 import {
 	TOKEN_KEYS,
 	derive,
+	deriveKit,
+	sharedData,
 	evaluate,
 	expandFamily,
 	failures,
 	formatReport,
 	validateFamily,
 	type Family,
+	type KitColours,
 	type Mode,
 	type Report,
 	type Theme,
@@ -56,7 +59,10 @@ export type ThemesFile = {
 		family: string;
 		group: string;
 		mode: Mode;
-		contrast: 'AA' | 'AAA';
+		/** `below`: a kit set that misses a gate; the build says which (plan, ruling 2). */
+		contrast: 'AA' | 'AAA' | 'below';
+		/** A set with one scheme: it's light or dark whatever the mode. */
+		fixed?: true;
 		license?: string;
 		source?: string;
 		values: string[];
@@ -75,7 +81,8 @@ export function themesJson(
 			family: theme.family,
 			group: theme.group,
 			mode: theme.mode,
-			contrast: report.contrast,
+			contrast: failures(report).length ? 'below' : report.contrast,
+			...(theme.group === 'palette' ? { fixed: true as const } : {}),
 			...(theme.license ? { license: theme.license } : {}),
 			...(theme.source ? { source: theme.source } : {}),
 			values: TOKEN_KEYS.map((k) => tokens[k].toLowerCase())
@@ -95,8 +102,14 @@ export const PREPAINT =
 	"var m=s.mode,n=m=='dark'||(m!='light'&&matchMedia('(prefers-color-scheme:dark)').matches)," +
 	"t=s[n?'dark':'light']||{},r='riverstone-'+(n?'dark':'light'),ok;i=t.id;v=t.vars;" +
 	"ok=typeof i=='string'&&/^[a-z0-9-]+$/.test(i)&&i.indexOf('riverstone-')!=0&&v&&typeof v=='object'&&Object.keys(v).length;" +
-	"d.dataset.theme=ok?i:r;d.style.colorScheme=n?'dark':'light';" +
-	'if(ok)for(p in v)/^--[a-z0-9-]+$/.test(p)&&d.style.setProperty(p,v[p])})()';
+	// A palette of the kit is light or dark by itself (`fixed`), whatever the mode.
+	"if(ok&&t.scheme)n=t.scheme=='dark';d.dataset.theme=ok?i:r;d.dataset.scheme=d.style.colorScheme=n?'dark':'light';" +
+	'if(ok)for(p in v)/^--[a-z0-9-]+$/.test(p)&&d.style.setProperty(p,v[p]);' +
+	// The skin (its own sheet, written here so that it's in before the first drawing) and the text size.
+	"var k,z;try{k=localStorage.getItem('lodestar.skin');z=+localStorage.getItem('lodestar.scale')}catch(e){}" +
+	`k=/^(retro-90s|minimalistic|retro-futuristic|futuristic)$/.test(k)?k:'modern';d.dataset.skin=k;` +
+	"if(z>=90&&z<=125)d.style.setProperty('--font-scale',z/100);" +
+	`if(k!='modern')document.write('<link id="skin-sheet" rel="stylesheet" href="/skins/'+k+'.css">')})()`;
 
 export const prepaintFile = () =>
 	`// ${HEADER}\n/* eslint-disable */\n// @ts-nocheck\n// prettier-ignore\n${PREPAINT};\n`;
@@ -173,6 +186,61 @@ export function compileFamilies(families: { file: string; family: Family }[]): {
 	return { compiled, problems };
 }
 
+/**
+ * The design kit's 40 sets (themes/kit, written by scripts/kit.mjs): the skins' own colours, light and
+ * dark, and 30 palettes of one scheme. A miss of a gate is reported and shown as "Below AA"; it
+ * doesn't stop the build while the design is a first look.
+ */
+export function compileKit(dir: string, categorical: string[]): Compiled[] {
+	const read = (f: string) => JSON.parse(readFileSync(join(dir, 'kit', f), 'utf8')) as never;
+	type Set = { id: string; name: string; mode: Mode; group: string; colours: KitColours };
+	const skins = read('skins.json') as {
+		id: string;
+		name: string;
+		light: KitColours;
+		dark: KitColours;
+	}[];
+	const palettes = read('palettes.json') as {
+		id: string;
+		name: string;
+		scheme: Mode;
+		tokens: KitColours;
+	}[];
+	const sets: Set[] = [
+		...skins.flatMap((s) =>
+			(['light', 'dark'] as const).map((mode) => ({
+				id: `skin-${s.id}-${mode}`,
+				name: s.name,
+				mode,
+				group: 'skin',
+				colours: s[mode]
+			}))
+		),
+		...palettes.map((p) => ({
+			id: `kit-${p.id}`,
+			name: p.name,
+			mode: p.scheme,
+			group: 'palette',
+			colours: p.tokens
+		}))
+	];
+	const data = Object.fromEntries(
+		(['light', 'dark'] as const).map((mode) => [
+			mode,
+			sharedData(
+				categorical,
+				sets.filter((s) => s.mode === mode).map((s) => s.colours.surface),
+				mode
+			)
+		])
+	);
+	return sets.map(({ id, name, mode, group, colours }) => {
+		const tokens = deriveKit(colours, data[mode]!, mode);
+		const theme = { id, name, family: name, group, mode } as Theme;
+		return { theme, tokens, report: evaluate(theme, tokens), errors: [] };
+	});
+}
+
 async function prettify(text: string, filepath: string): Promise<string> {
 	const prettier = await import('prettier');
 	const config = (await prettier.resolveConfig(filepath)) ?? {};
@@ -213,6 +281,12 @@ async function main() {
 		process.exit(1);
 	}
 	console.log(`themes: ${compiled.length} theme(s) pass.`);
+	const riverstone = compiled.find((c) => c.theme.id === RIVERSTONE.light)!.theme;
+	const kit = compileKit(join(root, 'themes'), riverstone.colors.categorical);
+	const missed = kit.filter((c) => failures(c.report).length);
+	for (const c of missed) console.warn(formatReport(c.report));
+	console.log(`themes: ${kit.length - missed.length} of the kit's ${kit.length} sets pass.`);
+	compiled.push(...kit);
 	if (!write) return;
 
 	const htmlPath = join(root, 'src/app.html');

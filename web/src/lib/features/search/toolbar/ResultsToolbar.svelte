@@ -4,8 +4,9 @@
 	// `density` parameter the rows read; Create alert opens the alerts' dialog, loaded on first use.
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import Select from '$lib/ui/fields/Select.svelte';
-	import Button from '$lib/ui/controls/Button.svelte';
+	import { onMount } from 'svelte';
+	import Icon from '$lib/kit/Icon.svelte';
+	import { portal } from '$lib/kit/portal';
 	import { toast } from '$lib/ui/feedback/toasts.svelte';
 	import { formatCompact, formatCount } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
@@ -16,11 +17,9 @@
 	import { results } from '../results/results.svelte';
 	import { selection } from '../bulk/selection.svelte';
 	import { SORTS, VIEWS, sortValue, viewHref } from './toolbar';
-	import GroupToggle from '../collapse/GroupToggle.svelte';
 	import { groupsCount } from '../collapse/count';
 	import { PARAM, groupHref, groupedIn, grouping } from '../collapse/grouping.svelte';
 	import { viewOf, type View } from './view';
-	import { FOCUS_RING } from '$lib/ui/classes';
 	import { api } from '$lib/api/client';
 	import type { components } from '$lib/api/schema';
 
@@ -35,7 +34,9 @@
 	// From the query string, so a new URL object with the same query (the drawer closing) re-reads nothing.
 	const qs = $derived(page.url.search);
 	const view = $derived(viewOf(qs, pref()));
-	const views = $derived(VIEWS.map((v) => ({ value: v, label: viewLabels[v]() })));
+	const VIEW_ICON = { list: 'list', compact: 'rows', table: 'table', cards: 'grid' } as const;
+	// The account's choice, read once per visit: it applies from the next search (grouping.svelte.ts).
+	onMount(() => void grouping.load());
 	const viewLabels: Record<View, () => string> = {
 		list: m.search_table_view_list,
 		compact: m.search_toolbar_compact,
@@ -43,37 +44,7 @@
 		cards: m.search_cards_option
 	};
 
-	// Below x-large the Filters host is out of flow (toolbar.css): this component, alive in every
-	// state, tells #results how much room it takes.
-	$effect(() => {
-		const rail = document.getElementById('search-rail');
-		const region = document.getElementById('results');
-		if (!rail || !region || typeof ResizeObserver !== 'function') return;
-		const set = () => {
-			const w = rail.offsetWidth;
-			const gap = parseFloat(getComputedStyle(rail.parentElement!).rowGap) || 0;
-			region.style.setProperty('--tb-inset', w ? `${w + 8}px` : '0px');
-			region.style.setProperty('--tb-rail-h', `${rail.offsetHeight + gap}px`);
-		};
-		set(); // before the first paint: the observer's first call comes a frame later
-		const ro = new ResizeObserver(set);
-		ro.observe(rail);
-		return () => ro.disconnect();
-	});
-
 	const toggle = () => (selection.mode = !selection.mode);
-	const shut = (e: MouseEvent) =>
-		(e.currentTarget as HTMLElement).closest<HTMLElement>('[popover]')?.hidePopover();
-
-	// The count names groups and torrents (a long line): the hidden note only fits it from 72rem of
-	// toolbar (toolbar.css), so it is told apart by a class.
-	const isGroups = $derived(
-		results.status === 'ready' &&
-			results.hits.length > 0 &&
-			results.total > 0 &&
-			results.grouped.collapsed &&
-			results.grouped.groups !== undefined
-	);
 	// The count of the rows shown: none while the first answer is out, or after it failed.
 	const count = $derived.by(() => {
 		if (results.status !== 'ready') return '';
@@ -182,95 +153,95 @@
 	}
 </script>
 
+<!-- Always there, so the page bar keeps its height while the first answer is out. -->
+<div class="view-controls" use:portal={'#tools-slot'} data-testid="results-toolbar">
+	<button
+		type="button"
+		class="pill save-search"
+		title={m.search_toolbar_save()}
+		disabled={saving || results.status === 'empty'}
+		onclick={() => void save()}
+		><Icon name="bookmark" size={16} /><span>{m.search_toolbar_save()}</span></button
+	>
+	<button
+		type="button"
+		class="pill save-search"
+		aria-pressed={selection.mode}
+		title={m.search_bulk_mode()}
+		disabled={results.status === 'empty'}
+		data-testid="select-mode"
+		onclick={toggle}><Icon name="check" size={16} /><span>{m.search_bulk_mode()}</span></button
+	>
+	<div class="view-toggles" role="group" aria-label={m.look_view_label()} data-testid="view-select">
+		{#each VIEWS as v (v)}
+			<button
+				type="button"
+				aria-pressed={view === v}
+				aria-label={viewLabels[v]()}
+				title={viewLabels[v]()}
+				data-testid="view-{v}"
+				onclick={() => setView(v)}
+				><Icon name={VIEW_ICON[v]} /><span class="wide-label" aria-hidden="true"
+					>{viewLabels[v]()}</span
+				></button
+			>
+		{/each}
+	</div>
+	<button
+		type="button"
+		class="icon-button"
+		aria-label={m.look_details()}
+		title={m.look_details()}
+		aria-expanded={'detail' in page.state}
+		disabled={!results.hits.length}
+		data-testid="details-toggle"
+		onclick={() => dispatchEvent(new Event('look-details'))}><Icon name="panelRight" /></button
+	>
+</div>
+<div class="look-contents" use:portal={'#sort-slot'}>
+	<button
+		type="button"
+		class="pill"
+		aria-pressed={grouped}
+		aria-describedby={unavailable ? `${id}-ungrouped` : undefined}
+		data-testid="group-versions"
+		onclick={() => void setGrouped(!grouped)}
+		><Icon name="layers" size={16} />{m.search_collapse_toggle()}</button
+	>
+	<label class="pill pill-select">
+		<Icon name="sort" size={16} /><span class="pill-label">{m.look_sort()}</span><span
+			class="pill-value">{sorts.find((s) => s.value === sort)?.label}</span
+		><Icon name="chevronDown" size={16} />
+		<select
+			id="{id}-sort"
+			aria-label={m.look_sort()}
+			value={sort}
+			onchange={(e) => setSort(e.currentTarget.value)}
+		>
+			{#each sorts as s (s.value)}<option value={s.value}>{s.label}</option>{/each}
+		</select>
+	</label>
+</div>
 {#if results.status !== 'empty'}
-	<div class="tb" data-testid="results-toolbar">
-		<p class="tb-count" class:tb-grp={isGroups} data-testid="results-count">
-			{count}{#if hidden > 0 && results.status === 'ready' && !results.refining}<span class="tb-hid"
-					>&nbsp;· <span id="{id}-hidden" class="tb-full" data-testid="results-hidden"
-						>{m.search_toolbar_hidden({ count: formatCount(hidden, locale) })}</span
-					><span class="tb-short" aria-hidden="true"
-						>{m.search_toolbar_hidden_short({ count: formatCount(hidden, locale) })}</span
-					>&nbsp;·
-					<button
-						type="button"
-						class="text-primary underline pointer-coarse:-m-3 pointer-coarse:min-h-0 pointer-coarse:p-3 {FOCUS_RING}"
-						data-testid="results-hidden-show"
-						aria-describedby="{id}-hidden"
-						onclick={showHidden}>{m.search_toolbar_hidden_show()}</button
-					></span
-				>{/if}
-		</p>
-		<div class="tb-controls">
-			<GroupToggle
-				on={grouped}
-				describedby={unavailable ? `${id}-ungrouped` : undefined}
-				class="tb-group"
-				onchange={(on) => void setGrouped(on)}
-			/>
-			<label class="tb-lbl" for="{id}-sort">
-				<span>{m.search_toolbar_sort()}</span>
-				<Select
-					id="{id}-sort"
-					dense
-					options={sorts}
-					value={sort}
-					onchange={(e) => setSort(e.currentTarget.value)}
-				/>
-			</label>
-			<label class="tb-lbl" for="{id}-view">
-				<span>{m.search_table_view()}</span>
-				<Select
-					id="{id}-view"
-					data-testid="view-select"
-					dense
-					options={views}
-					value={view}
-					onchange={(e) => setView(e.currentTarget.value as View)}
-				/>
-			</label>
-			<!-- From 640 px Select and Save show; below it they sit in a disclosure (a native popover:
-			     Tab moves through it, Escape closes it and returns focus). Group versions joins them there
-			     whenever the toolbar is too narrow for it, and below 43rem of toolbar Select and Save join
-			     it there too. CSS picks, by the toolbar's width alone (toolbar.css). -->
-			<Button
-				dense
-				aria-pressed={selection.mode}
-				data-testid="select-mode"
-				class="tb-wide"
-				onclick={toggle}>{m.search_bulk_mode()}</Button
-			>
-			<Button dense loading={saving} class="tb-wide" onclick={() => void save()}
-				>{m.search_toolbar_save()}</Button
-			>
-			<div class="tb-narrow">
-				<Button dense popovertarget="{id}-more" class="tb-more">{m.search_toolbar_more()}</Button>
-				<div popover="auto" id="{id}-more" class="tb-pop">
-					<GroupToggle
-						on={grouped}
-						describedby={unavailable ? `${id}-ungrouped` : undefined}
-						onchange={(on) => void setGrouped(on)}
-					/>
-					<Button
-						dense
-						aria-pressed={selection.mode}
-						class="tb-phone"
-						onclick={(e) => (toggle(), shut(e))}>{m.search_bulk_mode()}</Button
-					>
-					<Button dense class="tb-phone" onclick={(e) => (void save(), shut(e))}
-						>{m.search_toolbar_save()}</Button
-					>
-				</div>
-			</div>
-		</div>
+	<div class="result-count tb-count" data-testid="results-count">
+		<span><strong>{count}</strong></span>
+		{#if hidden > 0 && results.status === 'ready' && !results.refining}<span class="tb-hid"
+				><span id="{id}-hidden" data-testid="results-hidden"
+					>{m.search_toolbar_hidden({ count: formatCount(hidden, locale) })}</span
+				>
+				<button
+					type="button"
+					class="link-button"
+					data-testid="results-hidden-show"
+					aria-describedby="{id}-hidden"
+					onclick={showHidden}>{m.search_toolbar_hidden_show()}</button
+				></span
+			>{/if}
 		{#if unavailable}
-			<!-- Owner §2.66: one line on why the rows came ungrouped, under the controls. -->
-			<p
-				id="{id}-ungrouped"
-				class="basis-full text-caption text-muted-text"
-				data-testid="group-versions-unavailable"
+			<!-- Owner §2.66: one line on why the rows came ungrouped. -->
+			<span id="{id}-ungrouped" data-testid="group-versions-unavailable"
+				>{m.search_collapse_unavailable()}</span
 			>
-				{m.search_collapse_unavailable()}
-			</p>
 		{/if}
 	</div>
 {/if}
