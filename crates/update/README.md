@@ -112,7 +112,7 @@ It extends the manifest's expiry only, and can't carry new content.
 - **Every manifest published after a rotation carries the statements** that chain its key to the recovery key, and so does every freshness statement after a freshness rotation. **A manifest that carries a rotation is dated at or after the statement:** the rotation resets the mark to the statement's timestamp, so an earlier manifest is refused as older.
 - **A chain holds at most 64 statements over its life** (one per rotation of any role), the same as a document's cap, so `trust.json` always fits its 256 KiB.
 - **Accepted statements are stored normalised:** the body re-encoded, the recovery signature with a fixed untrusted comment, and no cosig, so whoever carried a statement can't pad what an installation saves.
-- **The floor** is the newest valid chain among the embedded statements (`keys/statements.json`, empty now), `trust.json`'s, and those inside any verified overlay. Revoked keys are derived from it, together with those `trust.json` records.
+- **The floor** is the newest valid chain among the embedded statements (`keys/statements.json`, empty now), `trust.json`'s, and those from the installed versions' manifests, each signed by the recovery key. Revoked keys are derived from it, together with those `trust.json` records.
 
 ## Trust state (`<data>/bin/trust.json`)
 

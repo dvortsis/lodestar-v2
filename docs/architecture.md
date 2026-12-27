@@ -1613,7 +1613,7 @@ Logs exist to diagnose Lodestar, not to record what it found. **You decide what 
     - **Each build embeds the key statements known when it was built.** The floor is the newest of:
       - those embedded statements;
       - `trust.json`;
-      - the statements inside any verified overlay.
+      - the statements from the installed versions' manifests, each signed by the recovery key.
     - **A missing `trust.json`** is rebuilt from that floor. Its high-water mark is the timestamp of the newest verified overlay manifest.
     - **A corrupt `trust.json`** blocks new installs. The running version keeps running, and a notice says so.
   - **Key statements get the same time check:** a statement dated more than 1 day ahead of the local clock is refused.

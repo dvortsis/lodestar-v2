@@ -2776,3 +2776,45 @@ async fn a_routed_sources_http_and_websocket_tls_verify_self_contained() {
         assert_eq!(verifies_self_contained(ws.config()), routed, "{egress:?}");
     }
 }
+
+// ---------------------------------------------------------------- listener refused
+
+/// A listener on this computer that isn't trusted is its own error, for
+/// both reasons, and isn't the host's failure. It's remembered until a
+/// request is answered, so its start is logged once.
+#[tokio::test]
+async fn a_refused_listener_is_its_own_error() {
+    let server = serve(|_| ok("hi")).await;
+    let egress = factory(Scripted::new(&[]))
+        .build("p", &Egress::Direct, lan())
+        .await;
+    for why in [ListenerRefusal::Untrusted, ListenerRefusal::Unverified] {
+        for _ in 0..2 {
+            let e = egress.failed(NetError::Listener(why), None).await;
+            assert_eq!(e, HttpError::Listener(why));
+            assert_eq!(e.to_string(), why.message());
+            assert_eq!(*egress.refused(), Some(why));
+        }
+    }
+    let counters = egress.status().counters;
+    assert_eq!(counters.policy_refusals, 4);
+    assert_eq!(counters.transport_failures, 0);
+    egress.fetch(&Request::get(server.url("/"))).await.unwrap();
+    assert_eq!(*egress.refused(), None);
+}
+
+/// On a SOCKS5 route the listener refused is the proxy, not the source:
+/// it stays a failure of the connection.
+#[tokio::test]
+async fn a_refused_proxy_isnt_the_sources_listener() {
+    let socks = socks_stub(None, HashMap::new()).await;
+    let route = Egress::Socks5 {
+        proxy: socks.addr,
+        dns: SocksDns::Local,
+    };
+    let egress = factory(Scripted::new(&[])).build("p", &route, lan()).await;
+    let why = ListenerRefusal::Untrusted;
+    let e = egress.failed(NetError::Listener(why), None).await;
+    assert_eq!(e, HttpError::Transport(why.message().into()));
+    assert_eq!(*egress.refused(), None);
+}

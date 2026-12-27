@@ -2481,6 +2481,31 @@ export interface paths {
         patch: operations["patchSourceCredentials"];
         trace?: never;
     };
+    "/sources/{id}/listener": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Names the one listener on this computer that a source was refused at,
+         *     so `POST /settings/listener/approve` can approve it for its port, as
+         *     after a connection test. Nothing is sent to it, and nothing is taken
+         *     from the request: the address is the source's saved one. `listener` is
+         *     left out while the source's last check wasn't refused as
+         *     `listener_untrusted`, while its settings wait for a restart, and when
+         *     there isn't one listener there to name.
+         */
+        post: operations["nameSourceListener"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sources/{id}/purge": {
         parameters: {
             query?: never;
@@ -11155,7 +11180,11 @@ export interface components {
              *     `blocked`: the source refused it (401, 403, or a `Retry-After`), so
              *     nothing was sent. `transport`: no answer. `egress`: its egress is
              *     down. `setup`: nothing was sent because it can't reach the source
-             *     yet (an address it can't use, a companion not ready). `no_items`: a
+             *     yet (an address it can't use, a companion not ready).
+             *     `listener_untrusted`: nothing was sent, because another account on
+             *     this computer, or a companion Lodestar runs, listens at its address
+             *     (`POST /sources/{id}/listener` names it). `listener_unverified`: the
+             *     same, where who listens can't be told. `no_items`: a
              *     page whose every item was skipped. `not_a_feed`: an answer that
              *     isn't a feed (an HTML challenge or login page, a body cut short).
              *     `api_error`:
@@ -11335,6 +11364,15 @@ export interface components {
          */
         SourceList: {
             sources: components["schemas"]["Source"][];
+        };
+        /** @description `POST /sources/{id}/listener`: who listens where the source was refused. */
+        SourceListener: {
+            /**
+             * @description The one listener on this computer at the source's address that
+             *     isn't trusted, which `POST /settings/listener/approve` can approve
+             *     for its port. Absent when there's none to name.
+             */
+            listener?: components["schemas"]["CompanionListener"];
         };
         /**
          * @description `PATCH /sources/{id}`. Fields left out keep their values. A new
@@ -19061,6 +19099,65 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Source"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    nameSourceListener: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The source's id, as `GET /sources` lists it. */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceListener"];
+                };
+            };
+            /** @description `cross_origin`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unknown_source`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unsupported_media_type`: not `application/json`. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `tests_busy`: four connection tests are running already; try again shortly. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             default: components["responses"]["Error"];

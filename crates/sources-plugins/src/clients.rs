@@ -256,6 +256,8 @@ impl Wire for KitWire {
                 }
                 // Refused before sending: its own error, not "unreachable".
                 Err(HttpError::NotReady(_)) => Err(ClientError::NotReady),
+                // Told by name; the client itself reports it to the row.
+                Err(HttpError::Listener(why)) => Err(ClientError::Listener(why)),
                 Err(_) => Err(ClientError::Unreachable),
             }
         })
@@ -391,7 +393,7 @@ impl Clients {
                         // Nothing was sent, so it isn't a try, and no other
                         // export is asked for this poll: each refusal is
                         // paced, and the client is the same.
-                        Err(ClientError::NotReady) => {
+                        Err(ClientError::NotReady | ClientError::Listener(_)) => {
                             budget = 0;
                             (None, false)
                         }

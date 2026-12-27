@@ -798,6 +798,18 @@ pub const MAX_TESTS: usize = 4;
 
 static TESTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_TESTS);
 
+/// A place among the [`MAX_TESTS`] at once. Never waits: a full house is
+/// answered at once.
+pub(crate) fn test_permit() -> ApiResult<tokio::sync::SemaphorePermit<'static>> {
+    TESTS.try_acquire().map_err(|_| {
+        ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "tests_busy",
+            "Other connection tests are still running; try again in a few seconds.",
+        )
+    })
+}
+
 /// Tests an integration with the values on screen, before they're saved:
 /// logs in to a download client and asks its version, asks a Torznab
 /// endpoint for its capabilities, or sends one clearly labelled test
@@ -836,14 +848,7 @@ pub(crate) async fn test(
             ),
         )));
     }
-    // Never waits: a full house is answered at once.
-    let _permit = TESTS.try_acquire().map_err(|_| {
-        ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            "tests_busy",
-            "Other connection tests are still running; try again in a few seconds.",
-        )
-    })?;
+    let _permit = test_permit()?;
     let api = s.settings.clone();
     let run = checks::run(body, api, checks::Net::default());
     Ok(Json(match tokio::time::timeout(TEST_TIMEOUT, run).await {
