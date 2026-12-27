@@ -14,7 +14,7 @@
 
 use std::collections::BTreeSet;
 
-use lodestar_cluster::proto::{GrantItem, Outcome, OutcomeItem};
+use lodestar_cluster::proto::{GrantItem, Outcome, OutcomeItem, Payload};
 use lodestar_metainfo::InfoHash;
 use lodestar_pipeline::wire::ResultRecord;
 use lodestar_sources::Loss;
@@ -22,7 +22,7 @@ use lodestar_sources::Loss;
 use super::chaos::plan::{Cut, Rng};
 use super::chaos::worker::Worker;
 use super::chaos::{DEADLINE, wait_until};
-use super::state::State;
+use super::state::{State, Taken};
 use super::{Base, Key, ensure, finish, keys, prep, work};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -88,6 +88,15 @@ fn lost(key: [u8; 20], token: u64) -> OutcomeItem {
     }
 }
 
+async fn ended(w: &Worker) -> Result<(), String> {
+    wait_until("the revoked session to end", DEADLINE, || {
+        let ended = super::lock(&w.state).ended;
+        (ended, ended)
+    })
+    .await
+    .map(drop)
+}
+
 impl Run {
     async fn find(&mut self, w: &Worker, keys: &[InfoHash]) -> Result<(), String> {
         let grants = w.find(keys, &[]).await?;
@@ -135,6 +144,25 @@ impl Run {
         let payload = (!records.is_empty()).then(|| w.seal(9_000, &records));
         let reports = leases.iter().map(|&(k, t)| lost(k, t)).collect();
         w.send_raw(payload, reports).await;
+    }
+
+    /// Waits until the intake has read all that `w`, whose session ends,
+    /// had sent. It reads one batch at a time, so once it has read one an
+    /// honest worker sends after that, there's none of `w`'s left. That one
+    /// holds nothing: it's counted as undecodable.
+    async fn read(&self, w: &Worker) -> Result<(), String> {
+        ended(w).await?;
+        let before = Taken::now(self.base.coord());
+        let nothing = Payload {
+            batch: 9_001,
+            bytes: vec![0xff],
+        };
+        self.honest[0].send_raw(Some(nothing), Vec::new()).await;
+        let one = Taken {
+            records: 0,
+            others: 1,
+        };
+        before.and(self.base.coord(), one).await
     }
 
     /// It's refused, and an honest worker isn't.
@@ -236,6 +264,9 @@ impl Run {
         if matches!(moment, Moment::ThenRestart | Moment::AfterRestart) {
             self.hand_out().await?;
         }
+        if moment == Moment::Unanswered {
+            self.read(&w).await?;
+        }
         let before = State::settled(self.base.coord()).await?;
         if matches!(moment, Moment::CutUp | Moment::CutDown | Moment::CutBoth) {
             // Its messages arrive now, and more with them.
@@ -246,13 +277,8 @@ impl Run {
             moment,
             Moment::Between | Moment::ThenRestart | Moment::AfterRestart
         ) {
-            let state = w.state.clone();
             // Nothing ticks here: the revoke itself ends it.
-            wait_until("the revoked session to end", DEADLINE, || {
-                let ended = super::lock(&state).ended;
-                (ended, ended)
-            })
-            .await?;
+            ended(&w).await?;
         }
         ensure(w.find(&others[1..], &[]).await.is_err(), || {
             "a revoked worker's claim was answered".to_owned()

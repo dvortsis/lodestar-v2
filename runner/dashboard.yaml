@@ -1125,6 +1125,7 @@ placement:
   - M8-PERF-*
   - M8-THEME
   - M8-CI
+  - X-gates-keep-cause
   - M8-NET-E2E
   - M8-WIN-1
 - ws: ws-m8-chaos
