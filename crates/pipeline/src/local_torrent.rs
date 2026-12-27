@@ -459,7 +459,7 @@ async fn task_with(
         let parses = parses.clone();
         let now = crate::unix_now();
         let Ok((p, outcome, commit)) = tokio::task::spawn_blocking(move || {
-            let judged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let judged = crate::caught::unwound(|| {
                 judge(
                     &engine,
                     &mut preparer,
@@ -469,8 +469,11 @@ async fn task_with(
                     body,
                     now,
                 )
-            }));
-            let (outcome, commit) = judged.unwrap_or((Outcome::Failed, None));
+            });
+            let (outcome, commit) = judged.unwrap_or_else(|_| {
+                preparer = preparer.renewed();
+                (Outcome::Failed, None)
+            });
             (preparer, outcome, commit)
         })
         .await

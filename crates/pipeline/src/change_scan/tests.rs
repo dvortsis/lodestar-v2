@@ -1611,3 +1611,47 @@ fn a_look_that_fails_is_tried_again() {
     assert_eq!(store.pack_scan_covered().unwrap(), covered);
     assert!(held.iter().all(|id| waiting(&store, *id)));
 }
+
+/// A turn that panics as it writes loses nothing of the scan: it starts
+/// over from the store's place and reaches its end. One that panics each
+/// time stops the scan, and the re-judge of every stored torrent stands for
+/// it.
+#[test]
+fn a_turn_that_panics_starts_the_scan_over() {
+    for (times, finishes) in [(1, true), (1_000, false)] {
+        let (dir, mut store) = on_disk();
+        let (path, _) = store.reopen_args().unwrap();
+        store.set_pack_switch("malware", false).unwrap();
+        let (held, _) = malware_library(&mut store);
+        judged_and_covered(&mut store);
+        store.set_pack_switch("malware", true).unwrap();
+        let filter = loaded(&store);
+        let setup = Setup {
+            readers: 1,
+            ..setup(&dir, &filter)
+        };
+        crate::caught::tests::crash_on(&path, "scan_progress", times);
+        let mut scan = ChangeScan::new();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let turn = loop {
+            assert!(Instant::now() < deadline, "the scan never ended");
+            let turn = crate::caught::step(&mut store, "change_scan", |store| {
+                scan.turn(store, &filter.current(), false, Some(&setup))
+            });
+            match turn {
+                Ok(t) if t.finished || t.stopped => break t,
+                Ok(_) => std::thread::yield_now(),
+                Err(Error::Panicked) => scan.start_over(),
+                Err(e) => panic!("{e}"),
+            }
+        };
+        scan.stop();
+        assert_eq!((turn.finished, turn.stopped), (finishes, !finishes));
+        if finishes {
+            assert!(held.iter().all(|id| waiting(&store, *id)));
+        } else {
+            let due = store.core_rejudge_due(lodestar_filter::CORE_VERSION);
+            assert!(due.unwrap().is_some());
+        }
+    }
+}

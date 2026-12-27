@@ -255,6 +255,9 @@ pub enum Error {
         needed: u64,
         free: u64,
     },
+    /// The call panicked (a bug), and whoever made it caught that: nothing
+    /// it had open was committed.
+    Panicked,
 }
 
 impl fmt::Display for Error {
@@ -303,6 +306,7 @@ impl fmt::Display for Error {
                 dir.display(),
                 free >> 20
             ),
+            Error::Panicked => write!(f, "an internal error stopped this step"),
         }
     }
 }

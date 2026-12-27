@@ -129,12 +129,13 @@ pub fn is_current(store: &mut Store) -> Result<bool, Error> {
 /// Whether a store error is about one torrent's own rows (they won't
 /// decode, or are bigger than [`FILES_BOUND`]), so that torrent can't be
 /// judged and is held, rather than the store failing (the batch is tried
-/// again). A missing compression dictionary is the store's fault.
+/// again). A missing compression dictionary is the store's fault. A step
+/// that panicked counts as about the rows it was at.
 pub(crate) fn row_level(e: &Error) -> bool {
     use lodestar_store::rusqlite::Error as Sql;
     match e {
         Error::Compression(e) => e.kind() != std::io::ErrorKind::NotFound,
-        Error::Codec(_) | Error::Corrupt(_) | Error::Invalid(_) => true,
+        Error::Codec(_) | Error::Corrupt(_) | Error::Invalid(_) | Error::Panicked => true,
         Error::Sqlite(e) => matches!(
             e,
             Sql::FromSqlConversionFailure(..)
@@ -1037,9 +1038,7 @@ pub(crate) fn judge_one(
     now: i64,
     judge: &Judge<'_>,
 ) -> Result<Row, Error> {
-    let row = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        judge_row(store, id, phase, engine, ctx, now, judge)
-    }));
+    let row = crate::caught::unwound(|| judge_row(store, id, phase, engine, ctx, now, judge));
     match row {
         Ok(Ok(row)) => Ok(row),
         Ok(Err(e)) if !row_level(&e) => Err(e),

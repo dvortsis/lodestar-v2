@@ -180,8 +180,10 @@ pub(crate) const REASONS: &str = "; ";
 
 /// Healthy while the crawler runs, unless it's turned off, and the store
 /// takes writes. What any other source meets isn't Lodestar's own health
-/// ([`lodestar_pipeline::SourceStatus::is_down`]). Otherwise 503, with
-/// one line naming every reason: `stopped: <plugins>`, then
+/// ([`lodestar_pipeline::SourceStatus::is_down`]). Every stage a torrent
+/// goes through has to run too
+/// ([`lodestar_pipeline::Monitor::stopped_stages`]). Otherwise 503, with
+/// one line naming every reason: `stopped: <crawler and stages>`, then
 /// [`STORE_WRITES_FAILING`], joined by [`REASONS`].
 async fn healthz(State(s): State<AppState>) -> Response {
     let down: Vec<&str> = s
@@ -190,6 +192,7 @@ async fn healthz(State(s): State<AppState>) -> Response {
         .iter()
         .filter(|src| src.is_down())
         .map(|src| src.plugin)
+        .chain(s.monitor.stopped_stages())
         .collect();
     let failing = s
         .monitor
@@ -432,6 +435,10 @@ mod tests {
     fn healthz_names_every_reason_on_one_line() {
         assert_eq!(unhealthy(&[], false), None);
         assert_eq!(unhealthy(&["dht"], false).as_deref(), Some("stopped: dht"));
+        assert_eq!(
+            unhealthy(&["dht", "writer"], false).as_deref(),
+            Some("stopped: dht, writer")
+        );
         assert_eq!(
             unhealthy(&[], true).as_deref(),
             Some("store_writes_failing")

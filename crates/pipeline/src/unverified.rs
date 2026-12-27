@@ -772,6 +772,9 @@ pub fn judged_len(c: &Claims, context: Option<&str>) -> usize {
 }
 
 /// [`judge`] for one text, as a torrent's name, with `files`.
+/// One whose judging panics (a bug) holds the claims as one too large to
+/// judge does ([`Hold::too_large`]): they're never stored, and the texts
+/// beside it are still judged.
 #[allow(clippy::too_many_arguments)]
 fn judge_text(
     engine: &Engine,
@@ -783,38 +786,44 @@ fn judge_text(
     adult: bool,
     now: i64,
 ) -> Option<Hold> {
-    let class = classify_corrected(name, files, Correction::default());
-    let facts = Facts {
-        class: &class,
-        size,
-        piece_len: 0,
-        // A claimed file list is judged as a partial one.
-        flags: lodestar_store::flags::FILES_PARTIAL,
-        discovered_at: now,
-        now,
-    };
-    let item = Item {
-        hashes,
-        name,
-        files,
-        content_type: class.content_type,
-    };
-    let (verdict, fix) = if adult {
-        // A hash on the floor's or a dropping list first, as
-        // `judge_with_rules` does; then both readings.
-        match engine.blocked_hash(hashes) {
-            Some(d) => (
-                lodestar_filter::Verdict {
-                    decision: Some(d),
-                    shadow: Vec::new(),
-                },
-                None,
-            ),
-            None => crate::source_adult::judge(engine, &item, &facts, now, &Other::none()),
+    let judged = crate::caught::judged("claims", || {
+        #[cfg(test)]
+        tests::panic_on(name);
+        let class = classify_corrected(name, files, Correction::default());
+        let facts = Facts {
+            class: &class,
+            size,
+            piece_len: 0,
+            // A claimed file list is judged as a partial one.
+            flags: lodestar_store::flags::FILES_PARTIAL,
+            discovered_at: now,
+            now,
+        };
+        let item = Item {
+            hashes,
+            name,
+            files,
+            content_type: class.content_type,
+        };
+        if adult {
+            // A hash on the floor's or a dropping list first, as
+            // `judge_with_rules` does; then both readings.
+            match engine.blocked_hash(hashes) {
+                Some(d) => (
+                    lodestar_filter::Verdict {
+                        decision: Some(d),
+                        shadow: Vec::new(),
+                    },
+                    None,
+                ),
+                None => crate::source_adult::judge(engine, &item, &facts, now, &Other::none()),
+            }
+        } else {
+            judge_with_rules(engine, &item, &class, &facts, now)
         }
-    } else {
-        judge_with_rules(engine, &item, &class, &facts, now)
-    };
+    });
+    let (verdict, fix) =
+        judged.unwrap_or_else(|| (crate::caught::cannot_judge(engine, hashes), None));
     let d = verdict.decision?;
     let core = matches!(d.rule, RuleRef::Core(_));
     let action = match d.action {
@@ -1050,7 +1059,11 @@ pub fn ingest(
             if identification {
                 let live = ctx.filter.map(Handle::current);
                 let engine = live.as_deref().unwrap_or(engine);
-                if crate::identify::adult_now(store, engine, ctx.adult, row.id, now)? {
+                // One that can't be read is taken as adult.
+                let adult = crate::caught::judged("stored", || {
+                    crate::identify::adult_now(store, engine, ctx.adult, row.id, now)
+                });
+                if adult.unwrap_or(Ok(true))? {
                     UnverifiedStats::add(&stats.refused, 1);
                     continue;
                 }
@@ -1241,7 +1254,13 @@ pub fn ingest(
         // backfill applies the match instead.
         let ids = out.matched.clone();
         let deferred = match ctx.filter {
-            Some(filter) => match crate::enrich::apply_matches(store, &ids, filter, ctx.adult, now)
+            // What panics is left to the backfill, as what fails is.
+            Some(filter) => match crate::caught::judged("stored", || {
+                #[cfg(test)]
+                crate::caught::tests::crash(store, "apply_matches");
+                crate::enrich::apply_matches(store, &ids, filter, ctx.adult, now)
+            })
+            .unwrap_or(Err(lodestar_store::Error::Panicked))
             {
                 Ok(m) => !m.deferred.is_empty(),
                 // Marked if it can be; the flag starts a pass either way.
@@ -1516,6 +1535,37 @@ pub fn refile_step(
     now: i64,
     mark: &dyn Fn(&Store, &[[u8; 20]]),
 ) -> Result<Step, lodestar_store::Error> {
+    // A panic is an error of this page's, so whoever goes one claim at a
+    // time after an error finds which it is.
+    crate::caught::step(store, "refile_page", |store| {
+        #[cfg(test)]
+        tests::panic_on_claims(store, phase, after_claims, ctx.page);
+        refile_page(
+            store,
+            handle,
+            version,
+            phase,
+            after_item,
+            after_claims,
+            ctx,
+            now,
+            mark,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn refile_page(
+    store: &mut Store,
+    handle: &Handle,
+    version: u64,
+    phase: Phase,
+    after_item: i64,
+    after_claims: (i64, u8),
+    ctx: Ctx<'_>,
+    now: i64,
+    mark: &dyn Fn(&Store, &[[u8; 20]]),
+) -> Result<Step, lodestar_store::Error> {
     let rejected = Step {
         rejected: true,
         ..Step::default()
@@ -1734,10 +1784,12 @@ fn judge_hashes(
     let first = *hashes.first()?;
     let mut h = judge_in(engine, first, c, context, sealer, adult, now);
     for &other in &hashes[1..] {
-        if h.is_some() {
+        // Claims that can't be judged are still looked up under the rest: a
+        // hold on one of those hashes stands before that.
+        if h.as_ref().is_some_and(|h| !h.too_large()) {
             break;
         }
-        h = judge_in(engine, other, c, context, sealer, adult, now);
+        h = judge_in(engine, other, c, context, sealer, adult, now).or(h);
     }
     h
 }
@@ -1829,6 +1881,35 @@ pub fn with_mismatch(p: &Prepared, verified: &[FileInfo], c: &Claims) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The word that makes judging the text it's in panic, for the tests.
+    pub(super) const PANICS: &str = "panicword";
+
+    /// Panics on a page of the claims on stored torrents that has one of a
+    /// name with this word.
+    pub(super) const PANICS_PAGE: &str = "panicpage";
+
+    pub(super) fn panic_on_claims(
+        store: &Store,
+        phase: Phase,
+        after: (i64, u8),
+        limit: Option<usize>,
+    ) {
+        if phase != Phase::Claims {
+            return;
+        }
+        let source = SourceId::new(after.1).unwrap();
+        let page = store.claims_after((after.0, source), limit.unwrap_or(REFILE_PAGE));
+        let named = |c: &lodestar_store::unverified::StoredClaims| {
+            let name = c.claims.as_ref().and_then(|c| c.name.as_deref());
+            name.is_some_and(|n| n.contains(PANICS_PAGE))
+        };
+        assert!(!page.unwrap_or_default().iter().any(named), "injected");
+    }
+
+    pub(super) fn panic_on(text: &str) {
+        assert!(!text.contains(PANICS), "injected");
+    }
 
     #[test]
     fn claimed_paths_split_on_either_separator() {

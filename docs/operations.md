@@ -546,6 +546,10 @@ answers `/healthz`, and 1 with the reason otherwise:
 - `stopped: dht`: the crawler should be running and isn't. Turned off, it
   doesn't count. Nor does any other source: when one can't reach its service,
   or its key or address is wrong, **Settings → Sources** says so.
+- `stopped: writer` (or `intake`, `pool` or `prepare`): part of Lodestar
+  stopped because of an internal error, so new torrents aren't saved. Search
+  and the web UI still work. Restart Lodestar. If it happens again, open
+  **Settings → About**, choose **Copy diagnostics** and report the problem.
 - `store_writes_failing`: saving to the database has
   kept failing for a minute, most often because the disk is full. See below.
 
