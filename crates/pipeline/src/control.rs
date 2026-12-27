@@ -2124,10 +2124,10 @@ impl Control {
     /// Ends the purge once every step is done: the source Purged and its
     /// consent record, credentials and settings dropped, in one
     /// transaction, then every snapshot scrubbed of them (the snapshot
-    /// purge's pass). Returns the snapshots the pass changed, and the
-    /// warnings it raised: every problem it met (a snapshot it couldn't
-    /// read or write now, one of an unknown schema, a file it couldn't
-    /// delete), not only snapshots left unscrubbed.
+    /// purge's pass). Returns the snapshots the pass changed, and what it
+    /// left: every problem it met (a snapshot it couldn't read or write
+    /// now, one of an unknown schema, a file it couldn't delete), and each
+    /// snapshot the next pass goes on with.
     pub async fn finish_purge(&self, id: SourceId) -> Result<(u64, u64), SourceError> {
         let manifest = self.manifest(id)?;
         let store = self.inner.store.clone();
@@ -2146,7 +2146,7 @@ impl Control {
             let mut own = Store::open(&path, config)?;
             // Filter hits age out on the writer's own tick, not here.
             let report = own.purge_snapshots(now, i64::MIN);
-            Ok::<_, SourceError>((report.purged.len() as u64, report.warnings.len() as u64))
+            Ok::<_, SourceError>((report.purged.len() as u64, report.unfinished() as u64))
         })
         .await
         .map_err(|e| SourceError::Store(Error::Join(e)))??;

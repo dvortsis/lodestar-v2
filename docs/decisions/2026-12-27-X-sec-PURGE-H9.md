@@ -10,3 +10,4 @@ Fix for the important finding PURGE-H9 (store file). Its detail is held (`docs/s
 - **What comparing costs,** measured once (release build, warm disk cache): with 1 million waiting records in each of three snapshots, a pass stops at its 30 s and five passes finish, 140 s in all. The longest write lock on a snapshot was 85 ms; on the live store it takes none.
 - **What a wrong answer could cost at the worst:** waiting records of an import, without details yet, missing after a rollback to that snapshot. Running that import again brings them back. Stored torrents aren't touched.
 - **Copies outside the data folder** aren't followed, as for a source's purge: backups written with `--to`, and copies you made.
+- **A source's purge counts each snapshot the next pass goes on with** among what it reports as left (runner), beside the problems it met. A backup whose folder can't be held is passed over without keeping the others waiting.
