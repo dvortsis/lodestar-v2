@@ -108,8 +108,8 @@
 	--focus-ring-offset: 2px;
 
 	/* §7 density and layout */
-	--row-height-compact: 2.25rem;
-	--row-height-comfortable: 4rem;
+	--row-height-compact: 36px;
+	--row-height-comfortable: 64px;
 	--rail-width: 264px;
 	--results-min-width: 560px;
 	--results-min-width-drawer: 480px;

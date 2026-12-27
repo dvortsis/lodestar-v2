@@ -120,5 +120,11 @@ export function applyLook(p: Pick<Appearance, 'density' | 'motion' | 'illustrati
 export const familyFor = (p: Pick<Appearance, 'theme' | 'theme_dark'>, dark: boolean) =>
 	dark && p.theme_dark ? p.theme_dark : p.theme;
 
+/** The id of the theme a mode shows. A palette of the design kit is one scheme, light or dark by itself. */
+export const idFor = (p: Pick<Appearance, 'theme' | 'theme_dark'>, dark: boolean) => {
+	const family = familyFor(p, dark);
+	return family.startsWith('kit-') ? family : `${family}-${dark ? 'dark' : 'light'}`;
+};
+
 export const prefersDark = (mode: Appearance['mode']) =>
 	mode === 'dark' || (mode === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);

@@ -32,7 +32,7 @@
 		group: string;
 		light?: ThemeEntry;
 		dark?: ThemeEntry;
-		contrast: 'AA' | 'AAA';
+		contrast: ThemeEntry['contrast'];
 	}
 
 	let file = $state<ThemesFile>();
@@ -52,7 +52,7 @@
 		try {
 			file = await themes();
 			keys = file.keys;
-			all = [...file.themes, ...custom().filter(ok)];
+			all = [...file.themes.filter((t) => !/^(kit|skin)-/.test(t.id)), ...custom().filter(ok)];
 		} catch {
 			failed = true;
 		}

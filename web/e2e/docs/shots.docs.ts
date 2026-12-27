@@ -22,8 +22,7 @@ import {
 	type MockLike
 } from '../../src/lib/features/settings/form/testing/e2e-backend';
 import { joinCommands, list as workerList, worker } from '../../src/lib/features/workers/fixtures';
-import { detail } from '../detail.fixtures';
-import { expect, server } from '../search-results.fixtures';
+import { expect } from '../search-results.fixtures';
 import { crawlerEvent, engage, liveEvents } from '../support/events-server';
 import { NOTICE_VERSION } from '../support/notice';
 import { test } from '../support/test';

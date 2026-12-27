@@ -176,3 +176,7 @@
 	white-space: nowrap;
 	pointer-events: none;
 }
+/* The bar has its own ground in the skins: the field names lean on its text colour to stay readable. */
+.global-search :is(.qt-field, .qt-regex, .qt-range, .qt-operator) {
+	color: color-mix(in oklab, var(--accent) 60%, var(--search-text));
+}

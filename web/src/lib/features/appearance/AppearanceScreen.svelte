@@ -1,15 +1,18 @@
 <script lang="ts">
-	import { PAGE_H1 } from '$lib/ui/layout/classes';
 	// Settings → Preferences → Appearance (§10.10.8, §10.18). Preferences apply at once and can be
 	// undone; there is no Save. The theme picker and the custom theme editor load when opened.
 	import { onMount, tick, type Component, type ComponentProps } from 'svelte';
 	import { ApiError, api } from '$lib/api/client';
-	import { themeLabel } from '$lib/format/label-theme';
+	import { resolve } from '$app/paths';
+	import Icon from '$lib/kit/Icon.svelte';
+	import Colors from '$lib/kit/appearance/Colors.svelte';
+	import Segments from '$lib/kit/appearance/Segments.svelte';
+	import Skins from '$lib/kit/appearance/Skins.svelte';
+	import { SCALES, look } from '$lib/kit/look.svelte';
 	import { m } from '$lib/paraglide/messages.js';
-	import Button from '$lib/ui/controls/Button.svelte';
-	import SegmentedControl from '$lib/ui/controls/SegmentedControl.svelte';
+	import '$lib/kit/gen/appearance.css';
+	import '$lib/kit/appearance/appearance.css';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
-	import Toggle from '$lib/ui/fields/Toggle.svelte';
 	import type { AdultConfirm } from '../filters/flows/adult.svelte';
 	import { SHOW_ADULT_ENV, showAdultOff } from './show-adult';
 	import {
@@ -19,6 +22,7 @@
 		MODES,
 		MOTIONS,
 		applyLook,
+		familyFor,
 		load,
 		save,
 		Unreadable,
@@ -26,21 +30,10 @@
 		type Loaded,
 		type Name
 	} from './prefs';
-	import './appearance-screen.css';
 	import { applyTheme, loadThemes, markSave, readCustom, writeCustom } from './themes';
 
 	let status = $state<'loading' | 'ready' | 'failed'>('loading');
 	let prefs = $state<Appearance>({ ...DEFAULTS });
-	// The current theme by its own name (X-labels): Riverstone needs no file; any other theme's name
-	// comes from `themes.json` (already fetched to apply it) or the browser's custom themes.
-	let themeNames = $state.raw<readonly { id: string; family: string }[]>([]);
-	$effect(() => {
-		if (prefs.theme === 'riverstone') return;
-		loadThemes().then(
-			(f) => (themeNames = [...f.themes, ...readCustom()]),
-			() => (themeNames = readCustom())
-		);
-	});
 	/** What the server last confirmed; `prefs` is this plus any change still saving. */
 	let saved = $state.raw<Appearance>({ ...DEFAULTS });
 	let locks = $state<Loaded['locks']>({});
@@ -76,7 +69,6 @@
 	const modeOptions = $derived(
 		MODES.map((v) => ({
 			value: v,
-			disabled: locked('mode'),
 			label: {
 				system: m.appearance_mode_system(),
 				light: m.appearance_mode_light(),
@@ -87,7 +79,6 @@
 	const densityOptions = $derived(
 		DENSITIES.map((v) => ({
 			value: v,
-			disabled: locked('density'),
 			label: {
 				compact: m.appearance_density_compact(),
 				comfortable: m.appearance_density_comfortable(),
@@ -98,7 +89,6 @@
 	const motionOptions = $derived(
 		MOTIONS.map((v) => ({
 			value: v,
-			disabled: locked('motion'),
 			label: {
 				system: m.appearance_motion_system(),
 				reduced: m.appearance_motion_reduced(),
@@ -178,14 +168,14 @@
 	}
 
 	/** Where each field is changed: focus goes there after Undo, which removes its own button. */
-	const THEME = '[aria-labelledby="ap-theme"]';
+	const at = (field: string) => `[data-field="${field}"] :is([aria-pressed="true"], input)`;
 	const CONTROL: Record<Name, string[]> = {
-		theme: [`${THEME} input[type="radio"]:checked`, '#ap-filter'],
-		theme_dark: ['#ap-dark', `${THEME} [role="switch"]`, '#ap-filter'],
-		mode: [`${THEME} [role="radio"][aria-checked="true"]`],
-		density: ['[aria-labelledby="ap-density"] [role="radio"][aria-checked="true"]'],
-		motion: ['[aria-labelledby="ap-motion"] [role="radio"][aria-checked="true"]'],
-		illustrations: ['[data-testid="ap-illustrations"] [role="switch"]']
+		theme: ['.theme-swatch[aria-pressed="true"]', '.look-find input'],
+		theme_dark: ['#ap-dark', '.look-find input'],
+		mode: [at('mode')],
+		density: [at('density')],
+		motion: [at('motion')],
+		illustrations: [at('illustrations')]
 	};
 
 	function undoLast() {
@@ -263,9 +253,31 @@
 	});
 </script>
 
-<div class="as-root" data-testid="appearance-screen" aria-busy={status === 'loading'}>
-	<h1 class={PAGE_H1} tabindex="-1">{m.appearance_title()}</h1>
-	<p class="text-muted-text">{m.appearance_lead()}</p>
+<div class="page-bar" data-testid="appearance-screen" aria-busy={status === 'loading'}>
+	<header class="page-header">
+		<div class="page-heading opened-heading">
+			<a class="icon-button look-back" href={resolve('/settings')} aria-label={m.look_back()}
+				><Icon name="chevronLeft" /></a
+			>
+			<div class="opened-title">
+				<nav aria-label={m.shell_nav_settings()}>
+					<ol>
+						<li><a class="link-button" href={resolve('/settings')}>{m.shell_nav_settings()}</a></li>
+					</ol>
+				</nav>
+				<h1 tabindex="-1">{m.appearance_title()}</h1>
+			</div>
+		</div>
+		<!-- A choice applies at once and is kept; the last one can be taken back. -->
+		<p role="status" class="look-status">
+			{#if undo && !Object.keys(undo).some((n) => locked(n as Name))}
+				{m.appearance_saved()}
+				<button type="button" class="link-button" onclick={undoLast}>{m.appearance_undo()}</button>
+			{/if}
+		</p>
+	</header>
+</div>
+<div class="settings-stack look-stack">
 	{#if status === 'failed'}
 		<Banner kind="error">{m.appearance_load_failed()}</Banner>
 	{:else if status === 'ready'}
@@ -274,98 +286,139 @@
 		{#if missing}<Banner kind="info">{m.appearance_custom_missing()}</Banner>{/if}
 		{#if failed}<Banner kind="error">{m.appearance_save_failed()}</Banner>{/if}
 		{#if themesFailed}<Banner kind="error">{m.appearance_picker_failed()}</Banner>{/if}
-		<div role="status" class="as-status">
-			{#if undo && !Object.keys(undo).some((n) => locked(n as Name))}
-				{m.appearance_saved()}
-				<Button variant="quiet" onclick={undoLast}>{m.appearance_undo()}</Button>
-			{/if}
-		</div>
 
-		<section class="as-section" aria-labelledby="ap-theme">
-			<h2 id="ap-theme" class="as-h2">{m.appearance_theme()}</h2>
-			<p class="as-text">{m.appearance_theme_help()}</p>
-			<SegmentedControl
-				class="self-start"
-				label={m.appearance_mode()}
+		<section class="panel">
+			<h2>{m.look_skin()}</h2>
+			<p class="muted">{m.look_skin_lead()}</p>
+			<Skins
+				{dark}
+				onskin={(to, from) => {
+					// Who chose the skin's own colours keeps doing so.
+					if (prefs.theme === `skin-${from}`) void change({ theme: `skin-${to}` });
+				}}
+			/>
+		</section>
+
+		<section class="panel">
+			<h2>{m.look_display()}</h2>
+			<div class="look-rows">
+				<div>
+					<strong>{m.appearance_density()}</strong>
+					<Segments
+						label={m.appearance_density()}
+						field="density"
+						options={densityOptions}
+						value={prefs.density}
+						disabled={locked('density')}
+						onchange={(v) => void change({ density: v as Appearance['density'] })}
+					/>
+				</div>
+				<div>
+					<div>
+						<strong>{m.look_scale()}</strong>
+						<p class="muted">{m.look_device()}</p>
+					</div>
+					<Segments
+						label={m.look_scale()}
+						field="scale"
+						options={SCALES.map((v) => ({
+							value: String(v),
+							label: m.look_scale_value({ value: String(v) })
+						}))}
+						value={String(look.scale)}
+						onchange={(v) => look.setScale(Number(v))}
+					/>
+				</div>
+				<div>
+					<div>
+						<strong>{m.appearance_motion()}</strong>
+						<p class="muted">{m.appearance_motion_help()}</p>
+					</div>
+					<Segments
+						label={m.appearance_motion()}
+						field="motion"
+						options={motionOptions}
+						value={prefs.motion}
+						disabled={locked('motion')}
+						onchange={(v) => void change({ motion: v as Appearance['motion'] })}
+					/>
+				</div>
+				<div data-field="illustrations" data-testid="ap-illustrations">
+					<div>
+						<label class="check-row"
+							><input
+								type="checkbox"
+								checked={prefs.illustrations}
+								disabled={locked('illustrations')}
+								onchange={(e) => void change({ illustrations: e.currentTarget.checked })}
+							/>
+							{m.appearance_illustrations()}</label
+						>
+						<p class="muted">{m.appearance_illustrations_help()}</p>
+						{#if (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData}<p
+								class="muted"
+							>
+								{m.appearance_illustrations_save_data()}
+							</p>{/if}
+					</div>
+				</div>
+			</div>
+		</section>
+
+		<section class="panel" data-field="theme">
+			<h2>{m.look_colors()}</h2>
+			<p class="muted">{m.look_colors_lead()}</p>
+			<Segments
+				label={m.look_colors_mode()}
+				field="mode"
 				options={modeOptions}
 				value={prefs.mode}
+				disabled={locked('mode')}
 				onchange={(v) => void change({ mode: v as Appearance['mode'] })}
 			/>
-			{#if picker}
-				{@const Picker = picker}
-				<Picker
-					{prefs}
-					{dark}
-					locked={locked('theme') || locked('theme_dark')}
-					themes={loadThemes}
-					custom={readCustom}
-					write={writeCustom}
-					onpick={(p) => void change(p)}
-				/>
-			{:else}
-				<p class="as-body">
-					{m.appearance_current({ theme: themeLabel(prefs.theme, themeNames) })}
-				</p>
-				<div>
-					<Button onclick={() => void openPicker()}>{m.appearance_browse()}</Button>
-				</div>
+			<Colors
+				theme={familyFor(prefs, dark)}
+				{dark}
+				locked={locked('theme')}
+				themes={loadThemes}
+				custom={readCustom}
+				onpick={(theme) => void change({ theme, theme_dark: '' })}
+			/>
+			<!-- Custom themes and "another one in the dark": today's picker, with its editor. -->
+			<details class="legacy look-editor-box">
+				<summary onclick={() => void openPicker()}>{m.look_colors_editor()}</summary>
+				{#if picker}
+					{@const Picker = picker}
+					<Picker
+						{prefs}
+						{dark}
+						locked={locked('theme') || locked('theme_dark')}
+						themes={loadThemes}
+						custom={readCustom}
+						write={writeCustom}
+						onpick={(p) => void change(p)}
+					/>
+				{/if}
 				{#if pickerFailed}<Banner kind="error">{m.appearance_picker_failed()}</Banner>{/if}
-			{/if}
+			</details>
 		</section>
 
-		<section class="as-section" aria-labelledby="ap-density">
-			<h2 id="ap-density" class="as-h2">{m.appearance_density()}</h2>
-			<SegmentedControl
-				class="self-start"
-				label={m.appearance_density()}
-				options={densityOptions}
-				value={prefs.density}
-				onchange={(v) => void change({ density: v as Appearance['density'] })}
-			/>
-		</section>
-
-		<section class="as-section" aria-labelledby="ap-motion">
-			<h2 id="ap-motion" class="as-h2">{m.appearance_motion()}</h2>
-			<p class="as-text">{m.appearance_motion_help()}</p>
-			<SegmentedControl
-				class="self-start"
-				label={m.appearance_motion()}
-				options={motionOptions}
-				value={prefs.motion}
-				onchange={(v) => void change({ motion: v as Appearance['motion'] })}
-			/>
-		</section>
-
-		<section class="as-section" id="ap-illustrations" data-testid="ap-illustrations">
-			<Toggle
-				label={m.appearance_illustrations()}
-				checked={prefs.illustrations}
-				disabled={locked('illustrations')}
-				onchange={(e) => void change({ illustrations: e.currentTarget.checked })}
-			/>
-			<p class="as-text">{m.appearance_illustrations_help()}</p>
-			{#if (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData}<p
-					class="as-text"
-				>
-					{m.appearance_illustrations_save_data()}
-				</p>{/if}
-		</section>
-
-		<section class="as-section" aria-labelledby="ap-adult">
-			<h2 id="ap-adult" class="as-h2">{m.appearance_adult()}</h2>
-			<p class="as-text">{m.appearance_adult_help()}</p>
+		<section class="panel">
+			<h2>{m.appearance_adult()}</h2>
+			<p class="muted">{m.appearance_adult_help()}</p>
 			{#if adultState === 'failed'}<Banner kind="error">{m.appearance_adult_failed()}</Banner>{/if}
-			{#if adultLock}<p class="as-text">
-					{m.appearance_adult_locked({ variable: adultLock })}
-				</p>{/if}
+			{#if adultLock}<p class="muted">{m.appearance_adult_locked({ variable: adultLock })}</p>{/if}
 			{#if adultState !== 'unknown'}
 				{#key adultKey}
-					<Toggle
-						label={m.appearance_adult_label()}
-						checked={adult}
-						disabled={!!adultLock}
-						onchange={(e) => void toggleAdult(e.currentTarget.checked)}
-					/>
+					<label class="check-row"
+						><input
+							type="checkbox"
+							checked={adult}
+							disabled={!!adultLock}
+							onchange={(e) => void toggleAdult(e.currentTarget.checked)}
+						/>
+						{m.appearance_adult_label()}</label
+					>
 				{/key}
 			{/if}
 			{#if adultFlow}<adultFlow.flow.AdultConfirmDialog confirm={adultFlow.confirm} />{/if}

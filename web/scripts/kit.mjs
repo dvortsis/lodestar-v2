@@ -32,7 +32,7 @@ export const SKINS = ['modern', 'retro-90s', 'minimalistic', 'retro-futuristic',
 const SHEETS = [
 	['frame', ['src/lib/shell', 'src/lib/kit/frame', 'src/routes/search', 'src/app.html']],
 	['search', ['src/lib/kit/search', 'src/lib/features/search', 'src/lib/features/detail']],
-	['appearance', ['src/lib/kit/appearance']]
+	['appearance', ['src/lib/kit/appearance', 'src/lib/features/appearance']]
 ];
 
 const walk = (p) =>
@@ -216,7 +216,8 @@ const source = text([
 	'src/lib/shell',
 	'src/routes',
 	'src/lib/features/search',
-	'src/lib/features/detail'
+	'src/lib/features/detail',
+	'src/lib/features/appearance'
 ]);
 /** What the kit's set lacks, drawn the same way. */
 const OURS = [

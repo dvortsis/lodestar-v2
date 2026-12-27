@@ -196,6 +196,7 @@
 				beside={mode === 'beside'}
 				onwidth={saveWidth}
 				onclose={back}
+				onleave={() => focusTarget()?.focus()}
 			>
 				<!-- Under the title, in the DOM as well as on screen: the title, then the actions. -->
 				<div class="inspector-actions" data-testid="detail-actions">

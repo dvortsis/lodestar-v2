@@ -113,9 +113,11 @@
 	{m.detail_copy_magnet()}
 </button>
 {#if magnet}
-	<button type="button" data-testid="detail-open-magnet" onclick={() => (location.href = magnet)}
-		>{m.detail_open_magnet()}</button
+	<!-- eslint-disable svelte/no-navigation-without-resolve -- a magnet URI, checked by isMagnet -->
+	<a class="pill look-link" href={magnet} data-testid="detail-open-magnet"
+		>{m.detail_open_magnet()}</a
 	>
+	<!-- eslint-enable svelte/no-navigation-without-resolve -->
 {/if}
 <!-- Shown once there is a torrent, never disabled first: an outline button fading from its
      disabled colours reads as low contrast mid-transition (axe, rose-pine-dark). -->

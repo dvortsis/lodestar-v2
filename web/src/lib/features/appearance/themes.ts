@@ -1,7 +1,7 @@
 // Themes at run time (§10.18): `themes.json` is fetched the first time Appearance needs it, and a
 // theme is applied as custom properties on <html>. The choice is cached in `lodestar.theme`, which
 // the pre-paint script (src/lib/theme/prepaint.js) reads before first paint.
-import { prefersDark, familyFor, type Appearance } from './prefs';
+import { prefersDark, familyFor, idFor, type Appearance } from './prefs';
 
 export interface ThemeEntry {
 	id: string;
@@ -9,7 +9,9 @@ export interface ThemeEntry {
 	family: string;
 	group: string;
 	mode: 'light' | 'dark';
-	contrast: 'AA' | 'AAA';
+	contrast: 'AA' | 'AAA' | 'below';
+	/** A palette with one scheme: light or dark whatever the mode. */
+	fixed?: true;
 	license?: string;
 	source?: string;
 	values: string[];
@@ -135,17 +137,25 @@ export async function applyTheme(p: Appearance): Promise<{ missing: string[] }> 
 	const pool = [...(all?.themes ?? []), ...readCustom()].filter((x) => usable(x, all?.keys ?? []));
 	const keys = all?.keys ?? [];
 	for (const mode of MODES) {
-		const id = `${familyFor(p, mode === 'dark')}-${mode}`;
+		const id = idFor(p, mode === 'dark');
 		const t = pool.find((x) => x.id === id);
 		if (!t && !id.startsWith('riverstone-')) missing.push(id);
-		cache[mode] = t && !id.startsWith('riverstone-') ? { id, vars: vars(keys, t) } : { id };
+		cache[mode] =
+			t && !id.startsWith('riverstone-')
+				? { id, vars: vars(keys, t), ...(t.fixed && { scheme: t.mode }) }
+				: { id };
 	}
-	const mine = cache[dark ? 'dark' : 'light'] as { id: string; vars?: Record<string, string> };
+	const mine = cache[dark ? 'dark' : 'light'] as {
+		id: string;
+		vars?: Record<string, string>;
+		scheme?: 'light' | 'dark';
+	};
 	const prev = root.getAttribute('style') ?? '';
-	for (const k of prev.match(/--(?!duration-)[a-z0-9-]+(?=:)/g) ?? []) root.style.removeProperty(k);
+	for (const k of prev.match(/--(?!duration-|font-scale)[a-z0-9-]+(?=:)/g) ?? [])
+		root.style.removeProperty(k);
 	const ok = mine.vars !== undefined;
 	root.dataset.theme = ok ? mine.id : `riverstone-${dark ? 'dark' : 'light'}`;
-	root.style.colorScheme = dark ? 'dark' : 'light';
+	root.dataset.scheme = root.style.colorScheme = mine.scheme ?? (dark ? 'dark' : 'light');
 	if (ok) for (const [k, v] of Object.entries(mine.vars!)) root.style.setProperty(k, v);
 	try {
 		localStorage.setItem(THEME_CACHE, JSON.stringify(cache));

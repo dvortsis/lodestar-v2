@@ -1,0 +1,82 @@
+/* The Appearance page's own rules beside the kit's (UI-look). */
+.look-stack {
+	max-width: 72rem;
+}
+.look-stack .panel > p {
+	margin: 0 0 var(--space-3);
+}
+.look-stack .panel h3 {
+	margin: var(--space-6) 0 var(--space-2);
+	font-weight: 650;
+}
+.look-stack .segmented-control {
+	width: fit-content;
+}
+.look-error {
+	color: var(--danger);
+}
+.look-find {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	max-width: 24rem;
+	margin-block: var(--space-3);
+	color: var(--muted);
+}
+.look-find input {
+	flex: 1;
+}
+/* A swatch sets the theme's own tokens on itself, so it names its colours again from those. */
+.theme-swatch {
+	min-height: 64px;
+	justify-content: center;
+	border-color: var(--color-field-border);
+	background: var(--color-base-100);
+	color: var(--color-base-content);
+}
+.theme-swatch small {
+	color: var(--color-muted-text);
+	font-size: 0.75rem;
+}
+/* One line for each setting: what it is and does at the left, its control at the right. */
+.look-rows {
+	display: grid;
+}
+.look-rows > div {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2) var(--space-6);
+	padding-block: var(--space-3);
+	border-block-end: 1px solid var(--border-soft);
+}
+.look-rows > div:last-child {
+	border: 0;
+}
+.look-rows p {
+	margin: 0;
+}
+.look-rows strong {
+	font-weight: 600;
+}
+.look-status {
+	min-height: 28px;
+	margin: 0;
+	color: var(--muted);
+}
+.look-back {
+	display: inline-grid;
+	place-items: center;
+	border: 1px solid var(--control-border);
+	border-radius: var(--control-radius);
+	background: var(--surface);
+	color: var(--text);
+}
+.look-editor-box {
+	margin-block-start: var(--space-4);
+}
+.look-editor-box > summary {
+	cursor: pointer;
+	font-weight: 600;
+}

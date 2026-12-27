@@ -5,7 +5,7 @@
 import { latest } from '$lib/api/client';
 import { events } from '$lib/state/events.svelte';
 import { onceLive } from '$lib/features/shortcuts/follow.svelte';
-import { applyLook, familyFor, load, prefersDark, type Appearance } from './prefs';
+import { applyLook, idFor, load, prefersDark, type Appearance } from './prefs';
 import { THEME_CACHE, applyTheme, savePending, themeGeneration, whenSaved } from './themes';
 
 const FALLBACK_MS = 10_000;
@@ -30,11 +30,10 @@ function themeShown(p: Appearance): boolean {
 			dark?: { id?: string };
 		} | null;
 		return (
-			document.documentElement.dataset.theme ===
-				`${familyFor(p, dark)}-${dark ? 'dark' : 'light'}` &&
+			document.documentElement.dataset.theme === idFor(p, dark) &&
 			c?.mode === p.mode &&
-			c.light?.id === `${familyFor(p, false)}-light` &&
-			c.dark?.id === `${familyFor(p, true)}-dark`
+			c.light?.id === idFor(p, false) &&
+			c.dark?.id === idFor(p, true)
 		);
 	} catch {
 		return false;

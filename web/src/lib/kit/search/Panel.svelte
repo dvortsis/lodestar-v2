@@ -8,14 +8,17 @@
 		title: string;
 		closeLabel: string;
 		resizeLabel: string;
-		/** Beside the page it's part of it: Esc leaves it open (kit, behavior.md). */
+		/** Beside the page it's part of it: Esc leaves it open (kit, behavior.md) and goes back to the row. */
 		beside: boolean;
 		/** Its width in px can be dragged, and is the caller's to keep. */
 		onwidth: (width: number) => void;
 		onclose: () => void;
+		/** Focus goes back to where the panel was opened from. */
+		onleave: () => void;
 		children: Snippet;
 	}
-	let { title, closeLabel, resizeLabel, beside, onwidth, onclose, children }: Props = $props();
+	let { title, closeLabel, resizeLabel, beside, onwidth, onclose, onleave, children }: Props =
+		$props();
 	const id = $props.id();
 	const MIN = 300;
 	const MAX = 720;
@@ -26,11 +29,12 @@
 
 	const set = (w: number) => onwidth(Math.round(Math.min(MAX, Math.max(MIN, w))));
 	function onkeydown(e: KeyboardEvent) {
-		if (e.key !== 'Escape' || e.defaultPrevented || beside) return;
+		if (e.key !== 'Escape' || e.defaultPrevented) return;
 		// Esc belongs to a menu or popover opened from inside the panel first.
 		if ((e.target as Element).matches('[aria-haspopup][aria-expanded="true"]')) return;
 		e.preventDefault();
-		onclose();
+		if (beside) onleave();
+		else onclose();
 	}
 	function handleKey(e: KeyboardEvent) {
 		const by = { ArrowLeft: 16, ArrowRight: -16, Home: MAX, End: -MAX }[e.key];

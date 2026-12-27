@@ -2,6 +2,18 @@
    panel, the list of records and the details panel in a page that scrolls. After the results' own
    sheets, so it wins over them. Colours come from the kit's names alone. */
 
+/* A link that stands among buttons. */
+.look-link {
+	display: inline-flex;
+	align-items: center;
+	padding-inline: 12px;
+	font-weight: 600;
+	text-decoration: none;
+}
+.look-link:hover {
+	border-color: var(--accent);
+}
+
 /* ---- The page bar ---- */
 .look-contents,
 .query-controls > :is(#type-slot, #tools-slot) {

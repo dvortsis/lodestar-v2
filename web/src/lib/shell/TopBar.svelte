@@ -5,15 +5,15 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import Icon from '$lib/kit/Icon.svelte';
-	import { isMacPlatform } from '$lib/keys/combo';
-	import { formatCombo } from '$lib/keys/display';
 	import { m } from '$lib/paraglide/messages.js';
 	import Compass from './Compass.svelte';
 	import { withDensity, type Route } from './nav';
 	import { shell } from './shell-state.svelte';
 	import { statusRef } from './status-ref.svelte';
 
-	const keys = formatCombo('mod+k');
+	// As lib/keys formats it; that chunk is the whole registry, and this bar is on the first load.
+	const mac = /mac|iphone|ipad/i.test(navigator.platform);
+	const keys = mac ? '⌘K' : 'Ctrl+K';
 	const onSearch = $derived(page.url.pathname === '/search' || 'detail' in page.state);
 	let words = $state('');
 
@@ -53,8 +53,8 @@
 			<button
 				type="button"
 				class="kbd-chip"
-				aria-label={m.shell_palette_open()}
-				aria-keyshortcuts={isMacPlatform() ? 'Meta+K' : 'Control+K'}
+				aria-label="{m.shell_palette_open()} {keys}"
+				aria-keyshortcuts={mac ? 'Meta+K' : 'Control+K'}
 				data-testid="palette-button"
 				onclick={() => (shell.paletteOpen = true)}><kbd>{keys}</kbd></button
 			>
@@ -81,8 +81,8 @@
 			<button
 				type="button"
 				class="kbd-chip"
-				aria-label={m.shell_palette_open()}
-				aria-keyshortcuts={isMacPlatform() ? 'Meta+K' : 'Control+K'}
+				aria-label="{m.shell_palette_open()} {keys}"
+				aria-keyshortcuts={mac ? 'Meta+K' : 'Control+K'}
 				data-testid="palette-button"
 				onclick={() => (shell.paletteOpen = true)}><kbd>{keys}</kbd></button
 			>

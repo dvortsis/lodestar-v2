@@ -31,6 +31,14 @@ export function registerResultsCommands(
 			section: () => m.search_page_title(),
 			scope: SEARCH_SCOPE,
 			run: move.select
+		}),
+		keys.register({
+			id: 'results.details',
+			title: () => m.look_details(),
+			section: () => m.search_page_title(),
+			scope: SEARCH_SCOPE,
+			keys: ['i'],
+			run: () => void dispatchEvent(new Event('look-details'))
 		})
 	];
 	return () => offs.forEach((off) => off());
