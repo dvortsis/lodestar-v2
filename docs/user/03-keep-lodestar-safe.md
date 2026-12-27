@@ -1061,7 +1061,7 @@ v0.6.0 can't open the library once v0.6.1 has started on it. Before it changed y
 What going back costs:
 
 - **Torrents found since the update are lost.** Ones you deleted stay deleted.
-- **Most settings go back** to what they were before the update. The VPN interface and each source's network setting stay as they are now.
+- **Most settings go back** to what they were before the update. The VPN interface and each source's network setting stay as they are now. A rollback done by a newer version keeps your settings ([section 4.8](04-install-on-windows-and-linux.md#what-a-rollback-brings-back)).
 - **The search index is rebuilt.** At 10 million torrents, that took over an hour in a test. A small server takes longer. Results fill in while it runs.
 - **Disk space.** The copy from before the update and the database you leave are both kept for 90 days. Each is about the size of `lodestar.db`.
 
