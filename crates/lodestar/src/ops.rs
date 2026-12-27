@@ -844,7 +844,8 @@ impl OpsApi for Ops {
                 .await
                 .map(|v| self.source(v))
                 .map_err(source_error);
-            if moved && saved.is_ok() {
+            // Whatever came after: an error can follow a save that landed.
+            if moved {
                 self.tell_saved().await;
             }
             saved
@@ -987,9 +988,8 @@ impl OpsApi for Ops {
                 .finish_purge(source)
                 .await
                 .map_err(source_error);
-            if purged.is_ok() {
-                self.tell_saved().await;
-            }
+            // Also when a step after the purge itself failed.
+            self.tell_saved().await;
             purged
         })
     }
