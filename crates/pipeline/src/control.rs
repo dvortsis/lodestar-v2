@@ -541,6 +541,9 @@ pub struct SourceView {
     /// The version an acknowledgement must name ([`consent::version`]);
     /// empty for a class that's never acknowledged.
     pub consent_version: String,
+    /// What it contacts: its manifest's addresses, or those its saved
+    /// settings name, which the next start uses.
+    pub addresses: Vec<String>,
     /// The names of its stored credentials. Never their values.
     pub credentials: Vec<String>,
     /// The names the change that gave this view removed, because its route
@@ -630,13 +633,26 @@ pub const CONSENT_GATE_REASON: &str = "this source asks for your consent before 
      on, and this version of Lodestar can't show you an approved consent text yet, so it stays \
      off. It can be turned on in a later version";
 
+/// Why enabling a source is refused while no address is saved for it to
+/// contact ([`lodestar_sources::SourcePlugin::saved_addresses`]): its
+/// dialog names the address its credentials are sent to.
+pub const NO_ADDRESS_REASON: &str =
+    "this source has no address yet: save its address in its settings, then turn it on";
+
+/// Why turning an Account source on is refused without the addresses the
+/// user was shown ([`SourceChange::shown`]): they say where its
+/// credentials go, and nothing else in the request does.
+pub const NOT_SHOWN_REASON: &str =
+    "turning this source on needs the addresses you were shown: send its endpoints with it";
+
 /// Whether this build ships the owner-approved dialog for `class`
 /// (§2.49), so a source of that class may be turned on through
 /// [`Control::update_source`] and kept on at a start. Passing it opens
 /// nothing by itself: the class's own condition ([`consent::need_with`])
 /// still has to hold, which for External, Restricted and Overlay is an
 /// accepted acknowledgement of exactly the current text version
-/// ([`consent::text_version`]) and address list, and for Restricted and
+/// ([`consent::text_version`]) and address list, for Account its stored
+/// credentials and a saved address, and for Account, Restricted and
 /// Overlay the admin password on every enable as well.
 ///
 /// - **None:** shows no dialog.
@@ -645,17 +661,16 @@ pub const CONSENT_GATE_REASON: &str = "this source asks for your consent before 
 /// - **External:** refused. The Legal Notice says the torrent cache can't
 ///   be turned on in this version; it opens in X-consent-gate-lift-external
 ///   once the owner approves the notice's new wording.
-/// - **Account:** refused. Its credentials dialog (SRC-15c) and its
-///   condition are X-consent-gate-lift r2's
-///   (`docs/decisions/2026-11-12-X-consent-gate-lift.md`).
+/// - **Account:** SRC-15c's credentials dialog shows its approved text and
+///   asks for the admin password (X-consent-gate-lift-account).
 ///
 /// A class this build doesn't know can't reach here: [`Consent`] is
 /// closed, and a stored record naming an unknown class doesn't decode
 /// ([`Ack::decode`]), so it counts as no acknowledgement.
 pub const fn consent_text_approved(class: Consent) -> bool {
     match class {
-        Consent::None | Consent::Restricted | Consent::Overlay => true,
-        Consent::External | Consent::Account => false,
+        Consent::None | Consent::Account | Consent::Restricted | Consent::Overlay => true,
+        Consent::External => false,
     }
 }
 
@@ -677,7 +692,7 @@ pub const REASON_CREDENTIALS_REMOVED: &str = "credentials_removed";
 /// from when it held only the class check), and logs `pipeline.source_state_changed` with
 /// the reason:
 /// - [`REASON_TEXT_UNAPPROVED`]: this build doesn't ship its class's
-///   approved dialog ([`consent_text_approved`]: External and Account today), so one
+///   approved dialog ([`consent_text_approved`]: External today), so one
 ///   turned on by an earlier build (a nightly, or a backup restored from
 ///   one) doesn't run. Its stored acknowledgement is left as it is: once
 ///   the dialog ships, `consent::need_in_with` decides whether it covers
@@ -749,17 +764,21 @@ fn off_reason(approved: bool, need: Option<Need>) -> Option<&'static str> {
 /// 1. `approved` ([`consent_text_approved`] for its class): else the gate's
 ///    refusal, before anything else is looked at.
 /// 2. No purge under way (`purge_pending`, SRC-14b).
-/// 3. Its class condition ([`consent::need_with`] against `spec`, the
+/// 3. An address to contact, for a plugin whose settings name it
+///    (`no_address`): else its dialog would name none.
+/// 4. Its class condition ([`consent::need_with`] against `spec`, the
 ///    plugin's declared credentials): Account's credentials stored, and
 ///    left by this change ([`Held`]), or for
 ///    External, Restricted and Overlay an accepted acknowledgement that
 ///    covers the current text version and addresses, either `stored` or
 ///    named exactly by `change`.
-/// 4. Account, Restricted and Overlay: the admin password, every time
+/// 5. Account, Restricted and Overlay: the admin password, every time
 ///    ([`consent::needs_password`]).
+#[allow(clippy::too_many_arguments)]
 fn enable_decision(
     approved: bool,
     purge_pending: bool,
+    no_address: bool,
     manifest: &lodestar_sources::Manifest,
     spec: &[consent::CredentialSpec],
     stored: Option<&Ack>,
@@ -778,6 +797,12 @@ fn enable_decision(
             reason: "a purge of this source didn't finish: purge it again to finish, then \
                      enable it"
                 .into(),
+        });
+    }
+    if no_address {
+        return Err(SourceError::Invalid {
+            field: "enabled",
+            reason: NO_ADDRESS_REASON.into(),
         });
     }
     let mut ack = None;
@@ -837,6 +862,10 @@ pub struct SourceChange {
     pub consent: Option<Consent>,
     /// ...and the version of what they were shown ([`consent::version`]).
     pub consent_version: Option<String>,
+    /// The addresses the user was shown ([`SourceView::addresses`]), if
+    /// they were shown any: refused whole when they aren't the source's now.
+    /// Turning an Account source on needs them ([`NOT_SHOWN_REASON`]).
+    pub shown: Option<Vec<String>>,
     /// The caller checked the admin password for this change. Enabling an
     /// Account, Restricted or Overlay source needs it, every time (Q13,
     /// [`consent::needs_password`]), and so does any egress change.
@@ -860,6 +889,8 @@ impl std::fmt::Debug for SourceChange {
                 "consent_version",
                 &self.consent_version.as_ref().map(|_| "…"),
             )
+            // Addresses can be per-user ones.
+            .field("shown", &self.shown.as_ref().map(|_| "…"))
             .field("password_confirmed", &self.password_confirmed)
             .field("egress", &self.egress)
             .field("schedule", &self.schedule)
@@ -884,6 +915,8 @@ pub enum SourceError {
     PasswordRequired,
     /// Enabling needs the source's credentials stored first.
     CredentialsRequired,
+    /// The source's addresses aren't the ones the user was shown.
+    AddressesChanged,
     /// A credential change was refused.
     Credential(CredentialRefusal),
     /// The credentials couldn't be sealed (the key file couldn't be
@@ -907,6 +940,7 @@ impl std::fmt::Debug for SourceError {
                 .finish_non_exhaustive(),
             SourceError::PasswordRequired => f.write_str("PasswordRequired"),
             SourceError::CredentialsRequired => f.write_str("CredentialsRequired"),
+            SourceError::AddressesChanged => f.write_str("AddressesChanged"),
             SourceError::Credential(r) => f.debug_tuple("Credential").field(r).finish(),
             SourceError::Sealing => f.write_str("Sealing"),
             SourceError::Invalid { field, reason } => f
@@ -1497,6 +1531,11 @@ impl Control {
                     last_run: status.enabled.then_some(started_at),
                     need,
                     consent_version: consent::version(&status.manifest),
+                    addresses: self
+                        .inner
+                        .monitor
+                        .saved_addresses(status.id, saved_config.as_deref())
+                        .unwrap_or_else(|| consent::addresses(&status.manifest)),
                     credentials,
                     credentials_removed: Vec::new(),
                     settings,
@@ -1530,10 +1569,14 @@ impl Control {
     ///   and Overlay also need `change.password_confirmed`, every time
     ///   they're enabled.
     /// - Account needs its declared required credentials stored
-    ///   ([`Control::update_credentials`], [`consent::need_with`]).
+    ///   ([`Control::update_credentials`], [`consent::need_with`]) and
+    ///   `change.password_confirmed`, every time.
+    ///
+    /// A source whose settings name its address needs one saved, or sent
+    /// with the enable ([`NO_ADDRESS_REASON`]).
     ///
     /// A class whose approved dialog this build doesn't ship
-    /// ([`consent_text_approved`]: External and Account today) is refused before
+    /// ([`consent_text_approved`]: External today) is refused before
     /// anything else is checked, credentials included, as an invalid
     /// `enabled` naming [`CONSENT_GATE_REASON`].
     pub async fn update_source(
@@ -1578,6 +1621,7 @@ impl Control {
                 .find(|r| r.id == id)
                 .ok_or(SourceError::Unknown)?
                 .state;
+            this.check_shown(&store, &manifest, id, change.shown.as_deref())?;
             let names = store.source_secret_names(manifest.id)?;
             let dropped =
                 this.outdated_credentials(&store, &manifest, id, &change, config.as_deref())?;
@@ -1592,15 +1636,28 @@ impl Control {
                         .source_consent(manifest.id)?
                         .as_deref()
                         .and_then(Ack::decode);
+                    // Settings sent with the enable are the ones saved.
+                    let saved = match &config {
+                        Some(json) => Some(json.clone()),
+                        None => store.source_setting(manifest.id, SourceSetting::Config)?,
+                    };
+                    let addresses = this.inner.monitor.saved_addresses(id, saved.as_deref());
                     ack = enable_decision(
                         consent_text_approved(manifest.consent),
                         store.source_purge_started(manifest.id)?.is_some(),
+                        addresses.is_some_and(|a| a.is_empty()),
                         &manifest,
                         this.policy(id)?.credentials,
                         stored.as_ref(),
                         held,
                         &change,
                     )?;
+                    if manifest.consent == Consent::Account && change.shown.is_none() {
+                        return Err(SourceError::Invalid {
+                            field: "endpoints",
+                            reason: NOT_SHOWN_REASON.into(),
+                        });
+                    }
                     Some(SourceState::Enabled)
                 }
                 Some(false) if current == SourceState::Enabled => Some(SourceState::Disabled),
@@ -1848,6 +1905,21 @@ impl Control {
         sealer: &SourceCredentials,
         changes: Vec<CredentialChange>,
     ) -> Result<SourceView, SourceError> {
+        self.update_credentials_shown(id, sealer, changes, None)
+            .await
+    }
+
+    /// [`update_credentials`](Self::update_credentials), by someone who was
+    /// shown the source's addresses as `shown`: nothing is stored when
+    /// they've changed since ([`SourceError::AddressesChanged`]), so a
+    /// credential never lands beside an address it wasn't meant for.
+    pub async fn update_credentials_shown(
+        &self,
+        id: SourceId,
+        sealer: &SourceCredentials,
+        changes: Vec<CredentialChange>,
+        shown: Option<Vec<String>>,
+    ) -> Result<SourceView, SourceError> {
         let manifest = self.manifest(id)?;
         let spec = self.policy(id)?.credentials;
         for (name, value) in &changes {
@@ -1879,6 +1951,7 @@ impl Control {
                 }
             }
             let mut store = this.inner.store.lock().expect("store lock");
+            this.check_shown(&store, &manifest, id, shown.as_deref())?;
             let mut names: std::collections::BTreeSet<String> = store
                 .source_secret_names(manifest.id)?
                 .into_iter()
@@ -1923,6 +1996,29 @@ impl Control {
             let _ = stop.await;
         }
         self.view(id).await
+    }
+
+    /// Whether `shown`, if given, is what [`SourceView::addresses`] says
+    /// now, read under the lock the change is written under.
+    fn check_shown(
+        &self,
+        store: &Store,
+        manifest: &lodestar_sources::Manifest,
+        id: SourceId,
+        shown: Option<&[String]>,
+    ) -> Result<(), SourceError> {
+        let Some(shown) = shown else { return Ok(()) };
+        let saved = store.source_setting(manifest.id, SourceSetting::Config)?;
+        let now = self
+            .inner
+            .monitor
+            .saved_addresses(id, saved.as_deref())
+            .unwrap_or_else(|| consent::addresses(manifest));
+        if now == shown {
+            Ok(())
+        } else {
+            Err(SourceError::AddressesChanged)
+        }
     }
 
     /// Stops source `id`'s plugin now that it's Disabled, as
@@ -2221,29 +2317,35 @@ mod tests {
     }
 
     #[test]
-    fn the_gate_passes_none_and_the_three_acknowledged_classes_only() {
+    fn the_gate_passes_every_class_but_external() {
         for (class, allowed) in [
             (Consent::None, true),
             (Consent::Restricted, true),
             (Consent::Overlay, true),
             // The Legal Notice says it can't be turned on yet.
             (Consent::External, false),
-            // Its credentials dialog is r2's (§2.49).
-            (Consent::Account, false),
+            (Consent::Account, true),
         ] {
             assert_eq!(consent_text_approved(class), allowed, "{class:?}");
         }
-        // Every class the gate passes that shows a dialog is one whose
-        // acceptance is an acknowledgement of a versioned text.
+        // Every class the gate passes that shows a dialog asks for the
+        // password each time, and either stores credentials or has an
+        // acknowledgement of a versioned text.
         for class in ALL {
             if consent_text_approved(class) && class != Consent::None {
+                assert!(consent::needs_password(class), "{class:?}");
+                if consent::needs_credentials(class) {
+                    continue;
+                }
                 assert!(consent::needs_ack(class), "{class:?}");
                 assert!(consent::text_version(class) > 0, "{class:?}");
             }
         }
         // The message names no address and no version.
         assert!(!CONSENT_GATE_REASON.contains("://"));
-        assert!(!CONSENT_GATE_REASON.ends_with('.'), "the API adds the stop");
+        for reason in [CONSENT_GATE_REASON, NO_ADDRESS_REASON, NOT_SHOWN_REASON] {
+            assert!(!reason.ends_with('.'), "the API adds the stop");
+        }
     }
 
     const ALL: [Consent; 5] = [
@@ -2353,7 +2455,9 @@ mod tests {
                     for sent in ACKED {
                         for password in [false, true] {
                             for names in creds {
-                                for purge in [false, true] {
+                                for (purge, no_address) in
+                                    [(false, false), (true, false), (false, true), (true, true)]
+                                {
                                     cases += 1;
                                     let stored_ack = ack_of(&m, stored);
                                     let sent_ack = ack_of(&m, sent);
@@ -2374,6 +2478,7 @@ mod tests {
                                     let got = enable_decision(
                                         approved,
                                         purge,
+                                        no_address,
                                         &m,
                                         SPEC,
                                         stored_ack.as_ref(),
@@ -2388,6 +2493,7 @@ mod tests {
                                         || matches!(sent, Acked::Current);
                                     let allowed = approved
                                         && !purge
+                                        && !no_address
                                         && match class {
                                             Consent::None => true,
                                             Consent::External => acked,
@@ -2401,7 +2507,8 @@ mod tests {
                                     let case = format!(
                                         "{class:?} approved={approved} stored={stored:?} \
                                          sent={sent:?} password={password} \
-                                         creds={names:?} purge={purge}: {got:?}"
+                                         creds={names:?} purge={purge} \
+                                         no_address={no_address}: {got:?}"
                                     );
                                     if allowed {
                                         allowed_count += 1;
@@ -2436,16 +2543,18 @@ mod tests {
                 }
             }
         }
-        assert_eq!(cases, 5 * 2 * 5 * 5 * 2 * 4 * 2);
+        assert_eq!(cases, 5 * 2 * 5 * 5 * 2 * 4 * 4);
         assert!(allowed_count > 0);
-        // With this build's gate, External and Account are never let
-        // through, whatever is stored or sent.
-        for class in [Consent::External, Consent::Account] {
+        // With this build's gate, External is never let through, whatever
+        // is stored or sent.
+        {
+            let class = Consent::External;
             let m = matrix_manifest(class);
             for names in creds {
                 let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
                 let r = enable_decision(
                     consent_text_approved(class),
+                    false,
                     false,
                     &m,
                     SPEC,
@@ -2491,7 +2600,7 @@ mod tests {
                 names: &names,
                 dropped,
             };
-            let r = enable_decision(true, false, &m, &[], None, held, &change);
+            let r = enable_decision(true, false, false, &m, &[], None, held, &change);
             match on {
                 true => assert!(matches!(r, Ok(None)), "{r:?}"),
                 false => assert!(matches!(r, Err(SourceError::CredentialsRequired)), "{r:?}"),
@@ -2512,7 +2621,7 @@ mod tests {
                 password_confirmed: true,
                 ..SourceChange::default()
             };
-            let r = enable_decision(true, false, &m, &[], Some(&old), NOTHING, &bare);
+            let r = enable_decision(true, false, false, &m, &[], Some(&old), NOTHING, &bare);
             assert!(
                 matches!(&r, Err(SourceError::ConsentRequired { class: c, version }) if *c == class && *version == consent::version(&m)),
                 "{class:?}: {r:?}"
@@ -2520,6 +2629,7 @@ mod tests {
             // Sending the old version doesn't do either.
             let r = enable_decision(
                 true,
+                false,
                 false,
                 &m,
                 &[],
@@ -2537,6 +2647,7 @@ mod tests {
             );
             let r = enable_decision(
                 true,
+                false,
                 false,
                 &m,
                 &[],

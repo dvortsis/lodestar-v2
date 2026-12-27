@@ -424,9 +424,9 @@ It never scans a range or a subnet. A probe never sends a password.
 
 Lodestar also makes the qBittorrent it installed your managed download client, in **Settings → Integrations**. It hands the Prowlarr it installed to the Prowlarr source. The source's address and API key, under **Settings → Sources → Prowlarr**, become the companion's.
 
-- The source doesn't turn on by itself, and this version can't turn it on yet **(planned)**. It's an account source, and its consent step isn't in the app yet.
+- The source doesn't turn on by itself. Turn it on in **Settings → Sources**: read what its dialog says, then confirm with your admin password. Lodestar has filled in the address and the API key. Restart Lodestar afterwards.
 - Lodestar never replaces your own Prowlarr. If the source is set to your own Prowlarr, Lodestar's Prowlarr can't be installed, updated or restarted into it. The app says **The Prowlarr source uses your own Prowlarr**. Keep using your own Prowlarr.
-- Removing Lodestar's Prowlarr takes its API key out of the source, which turns the source off. Your own address and key are never taken out. To use the source again, enter your own Prowlarr's address and key once the source can be turned on **(planned)**.
+- Removing Lodestar's Prowlarr takes its API key out of the source, which turns the source off. Your own address and key are never taken out. To use the source again, enter your own Prowlarr's address and key, then turn it on again.
 - The terminal `remove` command can't change sources, so it refuses to remove a Prowlarr the source still uses. Remove it in the app instead, with Lodestar running.
 
 For a companion you run yourself, the app today records its address and checks whether something answers there. Configuring it for you (replacing its password and making it your download client) is not in the app yet **(planned)**. Set those in the companion, and add it as a download client by hand in **Settings → Integrations**.
@@ -534,7 +534,7 @@ If the file itself is damaged, the row says how to rename it, and Prowlarr then 
 Use this for a qBittorrent you started yourself (section 8.3, 8.4 or the Windows installer), or one you run on another computer. The app records where it is and checks every 30 seconds whether something answers there.
 
 > [!IMPORTANT]
-> Today only qBittorrent can be added here. Prowlarr and gluetun answer **This can't be done yet.** **(planned)**. To use Prowlarr, add it as a source in **Settings → Sources** instead ([Chapter 7](07-connect-other-apps.md) covers the other direction).
+> Today only qBittorrent can be added here. Prowlarr and gluetun answer **This can't be done yet.** **(planned)**. To use Prowlarr, [add it as a source](#connect-your-own-prowlarr-or-jackett) instead ([Chapter 7](07-connect-other-apps.md) covers the other direction).
 
 1. Open **Settings → Companions** and scroll to **Companions you already run**.
 2. Select **Look for companions**.
@@ -564,6 +564,15 @@ On Windows, the qBittorrent row also has **Passwords and keys**. Open it, paste 
 > Only add an address you trust. Lodestar refuses addresses it can't use safely, with **That address can't be used.**
 
 If Lodestar installed qBittorrent for you, you don't need this section. Lodestar says **Lodestar installed this one itself, so this isn't needed.**
+
+### Connect your own Prowlarr or Jackett
+<!-- index: Prowlarr; Jackett; indexer manager; API key, of Prowlarr or Jackett -->
+
+1. In **Settings → Sources**, open the row **Prowlarr / Jackett** and select **Settings…**. Enter its **Address**, such as `http://192.168.1.20:9696`, choose the **Indexer manager** and enter your Lodestar password. Then select **Save settings**.
+2. On the same row, turn on **Use this source**. Read what the dialog says, then enter the API key and your Lodestar password. Select **Save and turn on**.
+   In Prowlarr, the key is under **Settings → General**. In Jackett, it's at the top of the dashboard.
+3. Restart Lodestar.
+   **Result:** The row says **Running**.
 
 
 ## 8.8 Fix a problem

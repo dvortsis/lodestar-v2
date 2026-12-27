@@ -112,20 +112,29 @@ export const needsPassword = (cls: ConsentClass): boolean =>
 /**
  * A refusal of an enable, in §10.14 form (what happened, then what to do). The X-consent-gate-052
  * refusal is shown plainly with the server's own reason; so is any other refusal of `enabled`.
+ * `unchanged` is false when details sent with it were stored, or may have been: then nothing here
+ * says that nothing was changed.
  */
-export function enableRefusal(e: unknown): { text: string; stale: boolean; password: boolean } {
+export function enableRefusal(
+	e: unknown,
+	unchanged = true
+): { text: string; stale: boolean; password: boolean } {
 	const out = (text: string, extra: { stale?: boolean; password?: boolean } = {}) => ({
 		text,
 		stale: extra.stale ?? false,
 		password: extra.password ?? false
 	});
-	if (!(e instanceof ApiError) || e.status === 0) return out(m.sources_error_network());
+	if (!(e instanceof ApiError) || e.status === 0)
+		return out(unchanged ? m.sources_error_network() : m.sources_cx_unsure());
 	if (e.code === 'bad_password') return out(m.sources_cx_wrong_password(), { password: true });
 	if (e.code === 'confirm_required') return out(m.sources_cx_password_needed(), { password: true });
-	if (e.code === 'consent_required') return out(m.sources_cx_stale(), { stale: true });
-	if (e.code === 'purge_running') return out(m.sources_error_purge_running());
+	if (e.code === 'consent_required' || e.code === 'addresses_changed')
+		return out(m.sources_cx_stale(), { stale: true });
+	if (e.code === 'purge_running')
+		return out(unchanged ? m.sources_error_purge_running() : m.sources_cx_purging());
 	// The server's own sentence says what happened and what to do (the consent gate's, "purge it
 	// again", ...); it never repeats a secret.
+	if (!unchanged) return out(e.message || m.sources_cx_refused({ code: e.code }));
 	return out(
 		e.message ? m.sources_cx_gate({ reason: e.message }) : m.sources_error_code({ code: e.code })
 	);

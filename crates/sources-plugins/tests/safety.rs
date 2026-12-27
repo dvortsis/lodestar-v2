@@ -615,10 +615,12 @@ impl SourcePlugin for Probe {
 /// an earlier build or a restored backup left Enabled is switched off at
 /// the start before it runs, and no `PATCH` turns it on unless its class
 /// needs no consent, or its class's approved dialog ships in this build
-/// (`consent_text_approved`: Restricted and Overlay) and the request
-/// accepts exactly the current text version and addresses with the admin
-/// password (X-consent-gate-lift). External and Account are refused by the
-/// gate in this version, whatever is sent. No shipped plugin is
+/// (`consent_text_approved`: Account, Restricted and Overlay) and its
+/// condition holds: for Account its credentials, which no request here
+/// stores, and for the others the request accepting exactly the current
+/// text version and addresses, with the admin password
+/// (X-consent-gate-lift). External is refused by the gate in this version,
+/// whatever is sent. No shipped plugin is
 /// Restricted or Overlay yet, so the accepting branch is a guard for the
 /// first one; `control::enable_decision`'s matrix and
 /// `crates/pipeline/tests/control.rs` cover it today. Settings import and the config
@@ -744,14 +746,20 @@ async fn no_enable_path_opens_a_consent_class_in_any_shipped_plugin() {
                             && version.as_deref() == Some(current.as_str())))
                         && password_ok;
                     // This version's answer, pinned here rather than read
-                    // from the gate: External and Account are refused
-                    // whatever is sent (X-consent-gate-lift).
-                    let refused_here = matches!(m.consent, Consent::External | Consent::Account);
+                    // from the gate: External is refused whatever is sent
+                    // (X-consent-gate-lift).
+                    let refused_here = m.consent == Consent::External;
                     assert_eq!(refused_here, !consent_text_approved(m.consent), "{}", m.id);
                     if refused_here {
                         assert!(
                             matches!(&r, Err(SourceError::Invalid { field: "enabled", reason })
                                 if *reason == CONSENT_GATE_REASON),
+                            "{}: {r:?}",
+                            m.id
+                        );
+                    } else if m.consent == Consent::Account {
+                        assert!(
+                            matches!(&r, Err(SourceError::CredentialsRequired)),
                             "{}: {r:?}",
                             m.id
                         );

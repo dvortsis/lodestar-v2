@@ -23,13 +23,14 @@ gates = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gates)
 
 WORKFLOW = (ROOT / ".github/workflows/gates-v1.yml").read_text()
-# A stand-in chaos test: fails or hangs on the seeds it's told to, prints what
-# a real failure would, and logs each call.
+# A stand-in chaos test: fails on the seeds it's told to ($ONCE: only the first
+# time), prints what a real failure would, and logs each call.
 CHAOS = """#!/bin/bash
 echo "$LODESTAR_CHAOS_SEEDS $*" >> "$CALLS"
 echo "PLANTED-OUTPUT"
 seed=${LODESTAR_CHAOS_SEEDS%%..*}
 case " $BAD " in *" $seed "*) echo "PLANTED-OUTPUT" >&2; exit 101;; esac
+case " $ONCE " in *" $seed "*) [ "$(grep -c "^$seed\.\." "$CALLS")" -gt 1 ] || { echo "PLANTED-ONCE"; exit 101; };; esac
 case " $NONE " in *" $seed "*) echo "test result: ok. 0 passed; 0 failed"; exit 0;; esac
 echo "test result: ok. 1 passed; 0 failed"
 """
@@ -56,8 +57,33 @@ class Scratch(unittest.TestCase):
 class Chaos(Scratch):
     TEST = "long_seeds_fleet"
 
-    def run_chaos(self, bad="", none="", seconds=3, binary=None, **least):
-        """One test, whose clock moves a second a look, from week 1."""
+    @classmethod
+    def setUpClass(cls):
+        """A key pair of the test's own, not the one in fuzz/findings.pem."""
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.key, cls.cert = Path(tmp.name) / "key", Path(tmp.name) / "cert"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=test", "-days", "2",
+                        "-keyout", str(cls.key), "-out", str(cls.cert)], check=True, capture_output=True)
+
+    def setUp(self):
+        super().setUp()
+        cert = unittest.mock.patch.object(gates, "CERT", str(self.cert))
+        cert.start()
+        self.addCleanup(cert.stop)
+
+    def opened(self, seed):
+        """What was kept of `seed`'s runs, opened as fuzz/README.md says."""
+        return subprocess.run(["openssl", "cms", "-decrypt", "-binary", "-inform", "PEM", "-inkey", str(self.key),
+                               "-in", str(self.tmp / f"{self.TEST}-{seed}.pem")],
+                              check=True, capture_output=True).stdout.decode()
+
+    def kept(self):
+        return sorted(p.name for p in self.tmp.glob("*.pem"))
+
+    def run_chaos(self, bad="", none="", seconds=3, binary=None, once="", **least):
+        """One test, whose clock moves a second a look, from week 1. A failing
+        seed's own look costs the others one."""
         exe = self.tmp / "exe"
         exe.write_text(CHAOS)
         exe.chmod(0o755)
@@ -66,7 +92,7 @@ class Chaos(Scratch):
         ticks = iter(range(10_000))
         with (unittest.mock.patch.object(gates, "CHAOS", [("chaos_fleet", self.TEST)]),
               unittest.mock.patch.object(gates, "binary", binary or (lambda _: str(exe))),
-              unittest.mock.patch.dict(os.environ, {"CALLS": str(calls), "BAD": bad, "NONE": none})):
+              unittest.mock.patch.dict(os.environ, {"CALLS": str(calls), "BAD": bad, "NONE": none, "ONCE": once})):
             gates.chaos(self.results, seconds=seconds, now=7 * 86400 + 5, clock=lambda: next(ticks),
                         **{"least": 1, **least})
         return self.saved()[f"chaos: {self.TEST}"], calls.read_text().splitlines()
@@ -82,16 +108,60 @@ class Chaos(Scratch):
         try:
             with open(self.tmp / "errors", "w") as f:
                 os.dup2(f.fileno(), 2)
-                got, calls = self.run_chaos(bad="10001")
+                got, calls = self.run_chaos(bad="10001", seconds=4)
         finally:
             os.dup2(kept, 2)
             os.close(kept)
-        self.assertEqual(got, {"state": "failed", "detail": "seeds 10000..10003, failing: 10001", "attempt": 1})
+        self.assertEqual(got, {"state": "failed", "detail": "seeds 10000..10003, failing: 10001 (3 of 3 again)", "attempt": 1})
         self.assertNotIn("PLANTED", self.said() + (self.tmp / "errors").read_text())
+        # Nor in any file the job uploads.
+        self.assertEqual(self.kept(), [f"{self.TEST}-10001.pem"])
+        for path in (self.tmp / "r.json", self.tmp / f"{self.TEST}-10001.pem"):
+            self.assertNotIn("PLANTED", path.read_text())
+        self.assertEqual([c.split("..")[0] for c in calls], ["10000", *["10001"] * 4, "10002"])
+
+    def test_the_key_opens_what_every_run_of_a_failing_seed_printed(self):
+        self.run_chaos(bad="10001", seconds=4)
+        text = self.opened(10001)
+        self.assertEqual(text.count("PLANTED-OUTPUT"), 8)  # both its outputs, four times
+        self.assertIn(f"=== {self.TEST}, seed 10001, the first run ===", text)
+        self.assertIn(f"=== {self.TEST}, seed 10001, run again, 3 of 3 ===", text)
+        self.assertEqual(text.count("(exit 101)"), 4)
+
+    def test_a_seed_that_passes_when_run_again_has_still_failed(self):
+        got, calls = self.run_chaos(once="10001", seconds=4)
+        self.assertEqual(got, {"state": "failed", "detail": "seeds 10000..10003, failing: 10001 (0 of 3 again)", "attempt": 1})
+        self.assertEqual(self.opened(10001).count("PLANTED-ONCE"), 1)
+
+    def test_running_seeds_again_has_a_time_of_its_own(self):
+        """It takes none of the other seeds', and seeds that hang can't take the job's."""
+        seeds = " ".join(str(s) for s in range(10_000, 10_100))
+        with unittest.mock.patch.object(gates, "AGAIN_SECONDS", 7):
+            got, calls = self.run_chaos(bad=seeds, seconds=50)
+        self.assertEqual(got["detail"], "seeds 10000..10005, failing: 10000 (3 of 3 again), 10001 (2 of 2 again), "
+                         "10002 (no time to run it again), 10003 (no time to run it again), 10004 (no time to run it again)")
+        self.assertEqual((len(calls), len(self.kept())), (10, gates.MAX_FAILING))
+        minutes = int(re.search(r"(?s)\n  checks:.*?timeout-minutes: (\d+)", WORKFLOW).group(1))
+        # Half an hour for the builds, the relevance sets and a last seed that hangs.
+        self.assertGreaterEqual(minutes, (len(gates.CHAOS) * gates.CHAOS_SECONDS + gates.AGAIN_SECONDS) // 60 + 30)
+
+    def test_what_cant_be_encrypted_is_kept_nowhere(self):
+        partial = self.tmp / "openssl"  # ends early and says it's fine, as on a full disk
+        partial.write_text("#!/bin/bash\ncat > /dev/null; echo '-----BEGIN CMS-----'\n")
+        partial.chmod(0o755)
+        for env, cert in (({}, str(self.tmp / "none")), ({"PATH": f"{self.tmp}:{os.environ['PATH']}"}, str(self.cert)),
+                          ({"PATH": "/nonexistent"}, str(self.cert))):
+            with unittest.mock.patch.dict(os.environ, env), unittest.mock.patch.object(gates, "CERT", cert):
+                self.assertEqual(gates.failed_seed("/bin/false", self.TEST, 7, b"PLANTED", self.tmp, lambda: 1),
+                                 "7 (3 of 3 again)")
+            self.assertEqual(self.kept(), [])
+        said = self.said()
+        self.assertEqual(said.count(f"::error::The output of {self.TEST} on seed 7 couldn't be encrypted"), 3)
+        self.assertNotIn("PLANTED", said)
 
     def test_it_stops_after_enough_failing_seeds(self):
         got, calls = self.run_chaos(bad=" ".join(str(s) for s in range(10_000, 10_100)), seconds=50)
-        self.assertEqual((got["state"], len(calls)), ("failed", gates.MAX_FAILING))
+        self.assertEqual((got["state"], len(calls)), ("failed", gates.MAX_FAILING * (1 + gates.AGAIN)))
 
     def test_too_few_seeds_dont_pass(self):
         got, calls = self.run_chaos(least=4)
@@ -106,10 +176,12 @@ class Chaos(Scratch):
         self.assertEqual(self.run_chaos(none="10000")[0]["state"], "failed")
         self.assertEqual(self.run_chaos(binary=lambda _: None)[0]["state"], "failed")
         slow = self.tmp / "slow"
-        slow.write_text("#!/bin/bash\nexec sleep 60\n")
+        slow.write_text("#!/bin/bash\necho PLANTED\nexec sleep 60\n")
         slow.chmod(0o755)
-        with unittest.mock.patch.object(gates, "SEED_TIMEOUT", 0.2):
-            self.assertFalse(gates.seed_passes(str(slow), self.TEST, 1))
+        with unittest.mock.patch.object(gates, "SEED_TIMEOUT", 2):
+            ok, output = gates.run_seed(str(slow), self.TEST, 1)
+        self.assertFalse(ok)
+        self.assertEqual(output, b"PLANTED\n\n(stopped: it ran out of time)\n")
 
     def test_no_week_repeats_anothers_seeds(self):
         week = 7 * 86400
