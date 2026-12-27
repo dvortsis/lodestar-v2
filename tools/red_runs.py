@@ -2,13 +2,16 @@
 """Sorts red CI runs by cause, for notes/ci-lessons.md.
 
 Usage: python3 -I tools/red_runs.py HOURS
-Reads GitHub only (gh api). Prints, for ci.yml, web.yml and e2e.yml: runs that tested nothing
+Reads GitHub only (gh api). Prints, for each workflow in FILES: runs that tested nothing
 (no jobs, only a summary job, a stalled checkout), then each real red job with its first error lines.
 """
 import datetime, json, re, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 
 REPO = "repos/dvortsis/lodestar-v2/actions"
+FILES = ("ci.yml", "web.yml", "e2e.yml", "release.yml", "companions-smoke.yml", "gates-v1.yml", "status-connector.yml",
+         "runner-guard.yml", "macos-nightly.yml", "bench-10m.yml", "companions-real-smoke.yml", "companion-pins.yml",
+         "fuzz-nightly.yml", "soak-screen.yml", "systemd-unit.yml", "freshness.yml")
 SUMMARY = {"ci-ok", "web-ok", "e2e-ok"}
 HINT = re.compile(r"^ +\d+\) |FAILED|panicked at|exceeded by|^(ERROR|FAIL|AssertionError|error(\[|:))|##\[error\]|Expected: e2e/")
 NOISE = re.compile(r"exit code|error: test failed|\d+ targets? failed")
@@ -29,7 +32,7 @@ def main():
     since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=float(sys.argv[1]))
     stamp = since.strftime("%Y-%m-%dT%H:%M:%SZ")
     runs, unread = {}, 0
-    for wf in ("ci.yml", "web.yml", "e2e.yml"):
+    for wf in FILES:
         # A run that is red on its first attempt and green on its second counts as well.
         for page in (1, 2, 3):
             got = gh(f"workflows/{wf}/runs?created=>={stamp}&per_page=100&page={page}")

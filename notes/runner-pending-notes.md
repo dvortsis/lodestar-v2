@@ -1313,3 +1313,10 @@ Answering the runner's four questions from the audit, each with its recommendati
 - 2026-12-27T05:56Z: X-sec-SD-15's second read at 045b76b3: nothing blocking, two small fixes, then the PR.
 - 2026-12-27T06:10Z: G-cr-qual-2 at 12 h: active, no failure, Lodestar 475 MiB with swap, 337 GiB free; next message at the end (about 19:10Z).
 - 2026-12-27T06:29Z: the testerbox sheets' part 2 (candidate mode, setup's VPN answer) ready locally with slot 3; PR after G-cr-qual-2's end. Run entries for builds from main say Legal Notice version 7 from now on.
+- 2026-12-27T07:19Z: X-sec-SD-15 is #1832 at bff08eda; the reviewer reads the last small difference while CI runs.
+- 2026-12-27T07:36Z: #1832's update smoke expected the old behaviour of a rollback (a changed setting goes back); corrected at b1e94e9a. ci-lessons: a change to what an update or a rollback keeps searches packaging/smoke too, not only the crates' tests.
+- 2026-12-27T08:18Z: #1832 X-sec-SD-15 merged (b804cfa5): a rollback brings back the library and keeps the later choices. Register row SD-15: fixed (r66).
+- 2026-12-27T08:31Z: r66 written locally (f8b0cda3, branch runner/records-r66); goes up with G-cr-qual's result, so its lines on that run are updated first.
+- 2026-12-27T08:31Z: X-sec-PURGE-H4 started (slot 6). M8-PERF-2b started (slot 5).
+- 2026-12-27T08:51Z: #1833 X-rollback-guide merged.
+- 2026-12-27T09:34Z: #1834 M8-PERF-2b merged. After G-cr-qual-2's end: Bench 10M on main with smoke_only (bench loop unpaused first).

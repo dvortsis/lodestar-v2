@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-27T06:39:53Z",
+  "updated_at": "2026-12-27T09:41:53Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-27T06:39:53Z",
+  "last_heartbeat": "2026-12-27T09:41:53Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -9534,11 +9534,11 @@
         "status": "watch; act if it repeats in CI"
       }
     ],
-    "last_heartbeat_note": "Main green at 42174d89; 2b0f1ea7 (#1829) running. Merged since the last note: #1831, #1829. The rollback fix comes next, then the two filter changes. The long run's chaos and relevance part passed; its fuzz part runs. The 24-hour crawl is past half without a failure.",
+    "last_heartbeat_note": "Main green at b804cfa5; 91f226ef (#1833) and 6f121c59 (#1834) running. Merged since the last note: #1832, #1833, #1834. Next: the two filter changes, then the last held fixes. The records round 66 is written and goes up with the crawl's result. The 24-hour crawl ends about 19:10Z.",
     "last_green": {
-      "commit": "42174d89de713c30b8d53d5e9a5cfbba77a2e5bc",
-      "at": "2026-12-27T06:39Z",
-      "note": "#1831; every workflow green"
+      "commit": "b804cfa58708a8dd403a147fdad2a9d2d7180b56",
+      "at": "2026-12-27T09:41Z",
+      "note": "#1832; every workflow green"
     }
   },
   "ops": [
@@ -11940,14 +11940,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-27T06:39:53Z",
+    "updated": "2026-12-27T09:41:53Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-filter17-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "FILTER-17's fix and the review's note on a held text; both written, waiting for the rollback fix",
+        "doing": "FILTER-17's fix on the new main; then the review's note on a held text",
         "since": "2026-12-26T21:55:32Z",
         "status": "active",
         "owner": "runner",
@@ -11988,25 +11988,25 @@
       },
       {
         "slot": 5,
-        "slice": "M8-DOC-3b",
+        "slice": "X-store02-pipe02-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "The health check is merged; rests until the guide's last piece at the candidate",
-        "since": "2026-12-27T06:39:53Z",
+        "doing": "STORE-02 and PIPE-02: building; the benchmark's gate is merged",
+        "since": "2026-12-27T09:41:53Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAUYRtDGSa1h77KTLN"
       },
       {
         "slot": 6,
-        "slice": "X-sec-SD-15",
+        "slice": "X-sec-PURGE-H4",
         "role": "build",
         "agent": "claude",
-        "doing": "A rollback puts back the library, not the choices: last two small fixes, then the PR",
+        "doing": "PURGE-H4: being tested locally",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
-        "since": "2026-12-26T21:55:32Z"
+        "since": "2026-12-27T09:41:53Z"
       },
       {
         "slot": 7,
@@ -12016,18 +12016,18 @@
         "doing": "Merged; rests until there is work 1.0 needs",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
-        "since": "2026-12-27T06:39:53Z",
+        "since": "2026-12-27T09:41:53Z",
         "status": "idle"
       },
       {
         "slot": 8,
-        "slice": "X-rollback-guide",
+        "slice": "M8-DOC-3a-3",
         "role": "build",
         "agent": "claude",
-        "doing": "The guide's part on rollbacks; ready, waits for the rollback fix",
+        "doing": "The guide's part on rollbacks is merged; rests until just before the cut",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
-        "since": "2026-12-27T06:39:53Z",
+        "since": "2026-12-27T09:41:53Z",
         "status": "active"
       }
     ]
@@ -12170,7 +12170,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-27T06:39:53Z",
+  "heartbeat": "2026-12-27T09:41:53Z",
   "updated": "2026-12-24T05:39:52Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
@@ -13308,5 +13308,5 @@
     "state": "handed back to the runner at 2026-12-13T04:48:40Z; Duet builds paused on the owner's word (2026-12-13T02:54Z)",
     "at": "2026-12-13T04:32Z"
   },
-  "last_heartbeat_note": "Main green at 42174d89; 2b0f1ea7 (#1829) running. Merged since the last note: #1831, #1829. The rollback fix comes next, then the two filter changes. The long run's chaos and relevance part passed; its fuzz part runs. The 24-hour crawl is past half without a failure."
+  "last_heartbeat_note": "Main green at b804cfa5; 91f226ef (#1833) and 6f121c59 (#1834) running. Merged since the last note: #1832, #1833, #1834. Next: the two filter changes, then the last held fixes. The records round 66 is written and goes up with the crawl's result. The 24-hour crawl ends about 19:10Z."
 }

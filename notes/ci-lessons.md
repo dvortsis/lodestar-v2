@@ -1,6 +1,12 @@
 # What red checks taught us
 The runner's running list: one line per cause, newest first, with the rule that prevents a repeat. A cause that comes back a second time gets a fix in the tests or the workflow, not another re-run.
 
+## 2026-12-27T07:40Z to 2026-12-27T09:45Z
+- No red run. **`tools/red_runs.py` read only the CI, Web and E2E workflows,** so the red update smoke below wasn't in its list. It reads the package, companions, gates, fuzz and nightly workflows too now. Two days read again with it: nothing new but one Windows package job whose machine was lost before its log was kept; the next push's was green.
+
+## 2026-12-27T03:40Z to 2026-12-27T07:40Z
+- **The update smoke still expected what a rollback used to do** (a setting changed after an update went back). The change was meant, and the check was right to say so; the session's own tests don't run the smokes in `packaging/smoke/`. Rule: a change to what an update, a rollback or a first start does searches `packaging/smoke/` and `docs/operations/` for the old expectation before the push.
+
 ## 2026-12-27T02:00Z to 2026-12-27T03:40Z
 - **A file that wasn't formatted got pushed, because the session's own filter hid the warning.** The approved sentence was shorter, so the formatter wanted one line instead of three; the session searched the check's output for errors only. Rule: judge a check by its exit code, and read its output unfiltered when the code isn't 0.
 - **A new first page met three browser tests that build a server of their own** (`web/e2e/session.fixture.test.ts`). The shared fixture had been given the answer to the new question; these three hadn't, so they landed on the question. Rule: a change that puts a page in front of others searches the tests for every place that answers for the server itself, not only the shared fixture.
