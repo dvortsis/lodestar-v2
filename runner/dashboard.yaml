@@ -497,6 +497,7 @@ placement:
   - X-flake-notify-dispatch
   - X-healthz-store-writes
   - X-healthz-sources
+  - X-source-says-listener
   - X-macos-local-login-tests
   - X-plugin-panic-status
   - X-flake-insights-vpn-pill

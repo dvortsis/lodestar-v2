@@ -607,12 +607,14 @@ const eventNamesLimits = {
 	// X-cmp-first-start (runner grant, 2026-12-25): 1,164 → 1,254 B, measured 1,242 B: a start that failed.
 	companions: '1350 B',
 	// runner §2.26, X-tls-root-load-event: measured 1220 B with the two root-load events, + 300 B.
-	integrations: '1520 B',
+	// X-source-says-listener (runner grant, 2026-12-27: measured + 100 B): 1,520 → 1,653 B, measured 1,553 B: the held-back source event.
+	integrations: '1653 B',
 	// runner §2.26, X-healthz-count-async: measured 3432 B with the torrents-counted event and the
 	// have_fill_failed stage wording, rounded up to 64 B.
 	// runner §2.26, X-sec-S8-29-31: measured 3500 B with the file-list event, + 10%, rounded up to 64 B.
-	// runner's grant, X-sec-PURGE-H4 (2026-12-27): 3,960 → 4,100 B, measured 4,001 B with the pair-records event.
-	pipeline: '4100 B',
+	// runner §2.26, X-store02-pipe02-fix: measured 4460 B with four more events, + 100 B.
+	// runner's grant, X-sec-PURGE-H4 (2026-12-27): measured 4587 B with the pair-records event, + 100 B.
+	pipeline: '4690 B',
 	fetch: '680 B'
 };
 for (const c of Object.keys(eventNamesLimits)) {
@@ -691,7 +693,15 @@ const sourcesConfig = [/features\/sources\/ConfigDialog\.svelte$/];
 // The companion chip (CMP-9b) loads only for a source that waits for a companion, and the install
 // flow behind its Set up only when it's pressed: neither is in the first view.
 const sourcesCompanion = [/features\/companions\/(?:NeedChip|SetupFlow)\.svelte$/];
-const sourcesAllLater = [...sourcesLater, ...sourcesConfig, ...sourcesCompanion];
+// Who listens where a source is refused, and its approval (X-source-says-listener), load only for a
+// source that's refused, or once its row is opened.
+const sourcesListener = [/features\/sources\/ListenerNote\.svelte$/];
+const sourcesAllLater = [
+	...sourcesLater,
+	...sourcesConfig,
+	...sourcesCompanion,
+	...sourcesListener
+];
 const sourcesBody = /features\/sources\/SourcesScreen\.svelte$/;
 // Workers (WK-16): a worker's drawer (with its budget form) and the dialogs load on first use, so
 // the screen's first view stops at them. They share modules with the screen, which the bundler keeps
@@ -1132,7 +1142,7 @@ const filtersPackPanelsLazy = filtersLazy({
 const sourcesDialogsLazy = filtersLazy({
 	name: 'Sources dialogs (on demand)',
 	keys: sourcesLater,
-	stop: [...sourcesConfig, ...sourcesCompanion]
+	stop: [...sourcesConfig, ...sourcesCompanion, ...sourcesListener]
 });
 // What the settings form adds over the Consent and Purge dialogs: the shared field and dialog
 // modules are theirs (the one cost of opening either first), so only the rest is counted here.
@@ -1141,13 +1151,18 @@ const sourcesConfigLazy = (() => {
 	return filtersLazy({
 		name: 'Sources config dialog (on demand)',
 		keys: sourcesConfig,
-		stop: [...sourcesLater, ...sourcesCompanion]
+		stop: [...sourcesLater, ...sourcesCompanion, ...sourcesListener]
 	}).filter((f) => !already.has(f));
 })();
 const sourcesCompanionLazy = filtersLazy({
 	name: 'Sources companion chip and setup (on demand)',
 	keys: sourcesCompanion,
-	stop: [...sourcesLater, ...sourcesConfig, ...companionsWords]
+	stop: [...sourcesLater, ...sourcesConfig, ...sourcesListener, ...companionsWords]
+});
+const sourcesListenerLazy = filtersLazy({
+	name: 'Sources listener and approval (on demand)',
+	keys: sourcesListener,
+	stop: [...sourcesLater, ...sourcesConfig, ...sourcesCompanion]
 });
 const filtersPackImpactLazy = filtersLazy({
 	name: 'Filters pack impact (on demand)',
@@ -1848,7 +1863,8 @@ export default [
 	// + what to do when a mail test is refused, in both languages (X-sec-SD-26, runner grant,
 	// 2026-12-24): 18,672 → 19,181 B, measured 19,181 B.
 	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 19,181 → 19,341 B, measured 19,329 B (+162 B): what to do when a part can't load.
-	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '19341 B'),
+	// X-source-says-listener: 19,341 → 17,490 B, measured 17.39 kB: the listener steps moved to a chunk shared with Sources, counted with the approval below.
+	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '17490 B'),
 	// The listener approval step (X-sec-S6-18b), beyond a section's first view and the connection
 	// screens' parts.
 	entry(
@@ -1862,7 +1878,8 @@ export default [
 				[...settingsSectionView, ...settingsConnectionsLazy]
 			)
 		),
-		'2.97 KB' // measured 2.72 kB
+		// X-source-says-listener (runner grant, 2026-12-27: measured + 100 B): 2.97 KB → 5,518 B, measured 5,418 B: with the listener steps' chunk, from the connection screens above.
+		'5518 B'
 	),
 	// Security's password dialog, lock-out banner and navigation icon: measured + 10%.
 	entry('Settings security parts (on demand)', settingsSecurityLazy, '26 KB'),
@@ -2095,7 +2112,8 @@ export default [
 									// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the scrolling list → 36,280 B, measured 36,268 B.
 									// X-va-settings-b (runner §2.26, 2026-12-25): 36,280 → 36,334 B, measured 36,322 B.
 									// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 36,317 → 36,332 B, measured 36,320 B (+15 B): what to do when a part can't load.
-									'36430 B'
+									// X-source-says-listener (runner grant, 2026-12-27: measured + 100 B): 36,430 → 36,647 B, measured 36,547 B: loading who listens where a source is refused.
+									'36647 B'
 								: name === 'NotificationsScreen'
 									? // X-notify-dispatch-b (runner §2.26, 2026-12-19): 46.51 KB → 46,548 B, measured
 										// 46,548 B (+38 B): the form engine's own control for a server-made secret.
@@ -2195,7 +2213,8 @@ export default [
 	// X-crfix-sources-b (runner §2.26): 41.8 → 43.18 KB, measured 42.75 kB: the same messages, in the shared chunk.
 	// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 43,180 → 43,229 B, measured 43,217 B: as Sources config dialog.
 	// X-consent-gate-lift-account (runner grant, 2026-12-27: measured + 100 B): 43,320 → 43,726 B, measured 43,626 B: the way from the Account dialog to a missing address, and refusals that don't say nothing was changed after a save.
-	entry('Sources dialogs (on demand)', sourcesDialogsLazy, '43726 B'),
+	// X-source-says-listener (runner grant, 2026-12-27: measured + 100 B): 43,726 → 43,958 B, measured 43,858 B: the screen's own chunk, as in its first view.
+	entry('Sources dialogs (on demand)', sourcesDialogsLazy, '43958 B'),
 	// X-sec-SD-12 (runner §2.26): 6 → 6.2 KB, measured 6.17 kB: what a changed address does to the
 	// saved credentials and the source, before and after the save.
 	// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 6,200 → 6,573 B, measured 6,561 B: 38 texts that were in English on the Chinese page.
@@ -2219,6 +2238,8 @@ export default [
 	// why a start failed once it's closed.
 	// X-cmp-service-folder (runner grant, 2026-12-25): 31,972 → 32,083 B, measured 32,071 B: the same dialog.
 	// 32,083 → 32,265 B, measured 32,253 B: its line when it can't load.
+	// X-source-says-listener: limit = measured 19,801 B + 100 B. It counts the screen's own chunk.
+	entry('Sources listener and approval (on demand)', sourcesListenerLazy, '19901 B'),
 	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '32265 B'),
 	// S-filters-2c: the flows' one door, `flows-door.ts`: the root's preload list (~0.5 KB), fetched
 	// before the flows on the first change from Filters, a result's menu, the drawer or /t, as Save
@@ -2775,7 +2796,8 @@ export default [
 	// two codes for programs that can't run.
 	// X-cmp-service-folder (runner grant, 2026-12-26): 64,726 → 64,901 B, measured 64,889 B: the notice, and its line when it can't load.
 	// X-setup-vpn-first (runner grant, 2026-12-27: measured + 100 B): 65,000 → 65,251 B, measured 65,151 B: the Network step says that its check waits.
-	entry('Wizard steps (on demand)', wizardLazy, '65251 B'),
+	// X-source-says-listener (runner grant, 2026-12-27: measured + 100 B): 65,251 → 65,938 B, measured 65,838 B: the listener steps are a chunk of their own, shared with Sources.
+	entry('Wizard steps (on demand)', wizardLazy, '65938 B'),
 	// X-setup-vpn-first: the question, the restart its answer can need, and why the VPN holds the crawl.
 	// Limit: measured 10,799 B + 100 B, of which 5,218 B are the question's own chunk; the rest is shared.
 	entry('First-crawl question (on demand)', vpnQuestionLazy, '10899 B'),

@@ -537,7 +537,9 @@ fn approvals(config: &Config, store: &Store) -> Outcome<Approved> {
     let companions = lodestar_companions::builtin()
         .map(|c| crate::companion_wiring::kept_approvals(store, c, runtime))
         .unwrap_or_default();
-    let ports = crate::settings::listeners::saved_ports(&saved);
+    let source = crate::settings::listeners::source_config(store)
+        .map_err(failed("reading the saved sources"))?;
+    let ports = crate::settings::listeners::saved_ports(&saved, source.as_deref());
     Ok(crate::settings::listeners::saved_approvals(
         store, companions, &ports,
     ))

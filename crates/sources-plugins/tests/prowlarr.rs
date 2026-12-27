@@ -7,10 +7,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use lodestar_integrations::net::ListenerRefusal;
 use lodestar_metainfo::InfoHash;
+use lodestar_sources::health::{Failure, Pacing};
 use lodestar_sources::testing::{FakeCtx, Replayer, wait_for};
 use lodestar_sources::{
-    Consent, Discovery, Distribution, ExternalId, SourcePlugin, UserLimits, floors,
+    BoxFuture, Consent, Discovery, Distribution, ExternalId, Fetch, HttpError, Request, Response,
+    SourcePlugin, UserLimits, floors,
 };
 use lodestar_sources_feeds::torznab::{Hashes, Item, Kind};
 use lodestar_sources_plugins::prowlarr::{
@@ -967,4 +970,65 @@ async fn a_restart_does_not_poll_early() {
     // The wall clock may tick a second or two meanwhile.
     assert!(waited >= POLL - Duration::from_secs(62), "{waited:?}");
     running.stop_within().await.unwrap();
+}
+
+/// Prowlarr on this computer under an account of its own, until `open`:
+/// then it lists no indexers. Counts the requests.
+#[derive(Default)]
+struct OwnAccount {
+    open: std::sync::atomic::AtomicBool,
+    asked: std::sync::Mutex<Vec<tokio::time::Instant>>,
+}
+
+impl OwnAccount {
+    fn asked(&self) -> usize {
+        self.asked.lock().unwrap().len()
+    }
+}
+
+impl Fetch for OwnAccount {
+    fn fetch<'a>(&'a self, _: &'a Request) -> BoxFuture<'a, Result<Response, HttpError>> {
+        self.asked.lock().unwrap().push(tokio::time::Instant::now());
+        let open = self.open.load(std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            if open {
+                Ok(Response {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: b"[]".to_vec(),
+                })
+            } else {
+                Err(HttpError::Listener(ListenerRefusal::Untrusted))
+            }
+        })
+    }
+}
+
+/// X-source-says-listener: a refused listener shows from the first request.
+/// The plugin keeps running and asks again at each poll, no sooner and
+/// with no growing wait, and an answer ends it, even a list with no
+/// indexers.
+#[tokio::test(start_paused = true)]
+async fn a_refused_listener_shows_at_once_and_ends_with_an_answer() {
+    let p = plugin("http://127.0.0.1:9696", Manager::Prowlarr);
+    let fetch = Arc::new(OwnAccount::default());
+    let mut ctx = FakeCtx::with_fetch(&*p, SourceId::new(5).unwrap(), fetch.clone());
+    let probe = ctx.probe();
+    let running = ctx.start(p.clone());
+    wait_for("the first request", || fetch.asked() == 1).await;
+    wait_for("the refusal shown", || {
+        probe.health().last_failure == Some(Failure::ListenerUntrusted)
+    })
+    .await;
+    wait_for("later polls", || fetch.asked() == 5).await;
+    assert_eq!(probe.health().pacing, Pacing::Ready);
+    fetch.open.store(true, std::sync::atomic::Ordering::SeqCst);
+    wait_for("an answer", || probe.health().last_failure.is_none()).await;
+    assert!(!running.is_finished(), "the plugin ended on its own");
+    running.stop_within().await.unwrap();
+    let asked = fetch.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 6);
+    for w in asked.windows(2) {
+        assert!(w[1] - w[0] >= POLL && w[1] - w[0] < POLL * 2, "{w:?}");
+    }
 }

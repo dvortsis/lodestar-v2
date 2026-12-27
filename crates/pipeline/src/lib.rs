@@ -20,6 +20,7 @@
 
 pub mod adult_enrich;
 mod books;
+mod caught;
 pub mod change_scan;
 pub mod control;
 mod coordinator;
@@ -76,7 +77,7 @@ use lodestar_store::{
 };
 use lodestar_tracker_scrape::TrackerUrl;
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::coordinator::Coordinator;
 use crate::health::{HealthConfig, HealthHandle};
@@ -617,6 +618,64 @@ pub struct Monitor {
     /// Asks the verify feeder for an opened torrent, while it runs
     /// (X-verify-opened-first).
     verify_opened: Option<verify_feed::Opened>,
+    /// The stages every torrent goes through ([`Monitor::stopped_stages`]).
+    stages: Arc<Stages>,
+}
+
+/// The stages every torrent goes through, watched while the pipeline runs.
+#[derive(Debug)]
+struct Stages {
+    tasks: [(&'static str, AbortHandle); 4],
+    /// The intake ran out of work and returned: both its emitters' channels
+    /// closed, as they do when no source is on. That's no fault.
+    intake_done: Arc<AtomicBool>,
+    /// The pipeline is stopping them.
+    stopping: AtomicBool,
+}
+
+impl Stages {
+    /// Those that ended by themselves.
+    fn stopped(&self) -> Vec<&'static str> {
+        let ended: Vec<&'static str> = (self.tasks.iter())
+            .filter(|(_, task)| task.is_finished())
+            .map(|(name, _)| *name)
+            .filter(|name| *name != "intake" || !self.intake_done.load(Ordering::Acquire))
+            .collect();
+        // Read after the tasks: a stop says so before it ends any of them.
+        if self.stopping.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        ended
+    }
+}
+
+/// How often [`watch_stages`] looks.
+const WATCH_STAGES_EVERY: Duration = Duration::from_secs(1);
+
+/// Logs, once, each stage that ends while nothing is stopping it (a panic,
+/// or a bug that ended its loop). It isn't started again: its channels and
+/// what it held ended with it. Nor does the process end, so search and the
+/// web UI stay up, and `/healthz` says what stopped.
+async fn watch_stages(stages: Arc<Stages>) {
+    let mut said: Vec<&'static str> = Vec::new();
+    loop {
+        for stage in stages.stopped() {
+            if !said.contains(&stage) {
+                said.push(stage);
+                lodestar_log::log_event!(log_events::STAGE_STOPPED, stage = stage);
+            }
+        }
+        tokio::time::sleep(WATCH_STAGES_EVERY).await;
+    }
+}
+
+/// [`watch_stages`]' task, which ends with the pipeline.
+struct StageWatch(JoinHandle<()>);
+
+impl Drop for StageWatch {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 impl std::fmt::Debug for Monitor {
@@ -664,6 +723,14 @@ impl Monitor {
             }
         }
         self.pool.drop_source(id).await
+    }
+
+    /// The stages that ended by themselves (a bug): `intake`, `pool`,
+    /// `prepare` or `writer`. An intake with no source left to read isn't
+    /// one. Nothing new is stored then until a restart.
+    /// Empty while they run, and once the pipeline is stopping.
+    pub fn stopped_stages(&self) -> Vec<&'static str> {
+        self.stages.stopped()
     }
 
     pub fn pool_stats(&self) -> &PoolStats {
@@ -864,6 +931,7 @@ impl Monitor {
 
 pub struct Pipeline {
     monitor: Monitor,
+    _stage_watch: StageWatch,
     tasks: Vec<JoinHandle<Result<(), PluginError>>>,
     /// The egress monitors (`egress::watch`).
     egress_tasks: Vec<JoinHandle<()>>,
@@ -1467,7 +1535,9 @@ impl Pipeline {
         gate.watch_backlog(pool.stats().backlog_timeline.clone());
 
         let intake_stats = Arc::new(IntakeStats::default());
-        let intake = tokio::spawn(intake(
+        let intake_done = Arc::new(AtomicBool::new(false));
+        let done = intake_done.clone();
+        let intake = intake(
             Intake {
                 emitted: emit_rx,
                 charged: charged_rx,
@@ -1487,7 +1557,11 @@ impl Pipeline {
                 enrichers,
             },
             intake_shutdown,
-        ));
+        );
+        let intake = tokio::spawn(async move {
+            intake.await;
+            done.store(true, Ordering::Release);
+        });
 
         // The verify feeder (X-import-verify-refetch), on its own
         // connection, through the first enabled peer finder. A store that
@@ -1687,6 +1761,7 @@ impl Pipeline {
             enrichers,
             enricher_consent,
             backfill_after: 0,
+            backfill_skipped: Default::default(),
             backfill_done: false,
             backfill_backoff: Default::default(),
             reenrich: config.reenrich.clone(),
@@ -1721,6 +1796,7 @@ impl Pipeline {
             hold_retry: Default::default(),
             retained: None,
             ingest_backoff: Default::default(),
+            upkeep: Default::default(),
             stopping: false,
             sweep: Default::default(),
             gate_claims: Default::default(),
@@ -1755,8 +1831,22 @@ impl Pipeline {
             stop: writer_stop,
         }));
 
+        let stages = Arc::new(Stages {
+            tasks: [
+                ("intake", intake.abort_handle()),
+                ("pool", pool_task.abort_handle()),
+                ("prepare", prepare.abort_handle()),
+                ("writer", writer.abort_handle()),
+            ],
+            intake_done,
+            stopping: AtomicBool::new(false),
+        });
+        let stage_watch = StageWatch(tokio::spawn(watch_stages(stages.clone())));
+
         Ok(Pipeline {
+            _stage_watch: stage_watch,
             monitor: Monitor {
+                stages,
                 pool,
                 intake: intake_stats,
                 writer: writer_stats,
@@ -1908,6 +1998,7 @@ impl Pipeline {
     /// The stop: each plugin and egress monitor gets `wait` of its own, or,
     /// `shared`, all of them one deadline `wait` from when they're told.
     async fn stop_waiting(mut self, wait: Duration, shared: bool) -> Result<Stopped, Error> {
+        self.monitor.stages.stopping.store(true, Ordering::Release);
         let mut failed = Vec::new();
         // The writer first: a batch it holds back while the store fails
         // gets one last try, and it reads again, so nothing upstream stays
@@ -2950,6 +3041,54 @@ mod tests {
             }])
             .unwrap();
         info.v1.unwrap()
+    }
+
+    /// A stage that ends by itself is named within a second or so, and none
+    /// is once the pipeline is stopping.
+    #[tokio::test]
+    async fn a_stage_that_ends_is_named() {
+        let store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let pipeline = Pipeline::start(PipelineConfig::default(), store, Vec::new())
+            .await
+            .unwrap();
+        let monitor = pipeline.monitor();
+        // Without a source the intake has nothing to wait for: it returns,
+        // and isn't named.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !monitor.stages.tasks[0].1.is_finished() {
+            assert!(tokio::time::Instant::now() < deadline, "still reading");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(monitor.stopped_stages(), Vec::<&str>::new());
+        // One that didn't return is.
+        monitor.stages.intake_done.store(false, Ordering::Release);
+        assert_eq!(monitor.stopped_stages(), ["intake"]);
+        monitor.stages.intake_done.store(true, Ordering::Release);
+        let (name, writer) = &monitor.stages.tasks[3];
+        assert_eq!(*name, "writer");
+        writer.abort();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !monitor.stopped_stages().contains(&"writer") {
+            assert!(tokio::time::Instant::now() < deadline, "never named");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        monitor.stages.stopping.store(true, Ordering::Release);
+        assert_eq!(monitor.stopped_stages(), Vec::<&str>::new());
+    }
+
+    /// An orderly stop ends every stage, and names none.
+    #[tokio::test]
+    async fn a_stop_names_no_stage() {
+        let store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let pipeline = Pipeline::start(PipelineConfig::default(), store, Vec::new())
+            .await
+            .unwrap();
+        let monitor = pipeline.monitor();
+        pipeline.stop().await.unwrap();
+        for (name, task) in &monitor.stages.tasks {
+            assert!(task.is_finished(), "{name}");
+        }
+        assert_eq!(monitor.stopped_stages(), Vec::<&str>::new());
     }
 
     fn reopen(db: &Path) -> impl Fn() -> Result<Store, lodestar_store::Error> + '_ {

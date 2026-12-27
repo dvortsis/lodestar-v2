@@ -47,6 +47,7 @@ use lodestar_store::unverified::{PurgeCursor, PurgeStep};
 
 use crate::ApiState;
 use crate::auth;
+use crate::dto::error::ErrorEnvelope;
 use crate::dto::jobs::{BackgroundJob, PurgeJob, PurgePreview, PurgeRequest, PurgeStage};
 pub use crate::dto::ops::{
     CompanionNeed, CompanionNeedState, ConsentClass, CrawlAnswer, CrawlStart, CrawlerIntensity,
@@ -54,8 +55,8 @@ pub use crate::dto::ops::{
     CredentialsPatch, DhtStatus, EgressCounts, EgressLive, EgressRoute, EgressSetting, EgressState,
     ExternalAddress, FetchStatus, FoundInterface, InterfaceState, NetworkCheck, PortMapping,
     ReachReason, RiskLevel, SamplingBlocked, SocksDns, Source, SourceAgents, SourceAttribution,
-    SourceEgress, SourceHealth, SourceKind, SourceList, SourceNeed, SourcePatch, SourcePriority,
-    SourceSchedule, SourceState, StatsResponse,
+    SourceEgress, SourceHealth, SourceKind, SourceList, SourceListener, SourceNeed, SourcePatch,
+    SourcePriority, SourceSchedule, SourceState, StatsResponse,
 };
 use crate::error::{ApiError, ApiResult, internal};
 use crate::events::EventHub;
@@ -79,6 +80,7 @@ type Hub = Option<Extension<Arc<EventHub>>>;
     resume,
     sources,
     source,
+    source_listener,
     patch_source,
     patch_source_credentials,
     purge_source,
@@ -369,6 +371,7 @@ pub fn routes() -> Router<ApiState> {
             .route("/crawler/resume", post(resume))
             .route("/sources", get(sources))
             .route("/sources/{id}", get(source).patch(patch_source))
+            .route("/sources/{id}/listener", post(source_listener))
             .route(
                 "/sources/{id}/credentials",
                 axum::routing::patch(patch_source_credentials),
@@ -737,6 +740,57 @@ pub(crate) async fn source(
         .find(|s| s.id == id)
         .map(Json)
         .ok_or_else(unknown_source)
+}
+
+/// Names the one listener on this computer that a source was refused at,
+/// so `POST /settings/listener/approve` can approve it for its port, as
+/// after a connection test. Nothing is sent to it, and nothing is taken
+/// from the request: the address is the source's saved one. `listener` is
+/// left out while the source's last check wasn't refused as
+/// `listener_untrusted`, while its settings wait for a restart, and when
+/// there isn't one listener there to name.
+#[utoipa::path(
+    operation_id = "nameSourceListener",
+    post,
+    path = "/sources/{id}/listener",
+    tag = "crawler",
+    params(("id" = u8, Path, description = "The source's id, as `GET /sources` lists it.")),
+    responses(
+        (status = 200, body = SourceListener),
+        (status = 403, body = ErrorEnvelope, description = "`cross_origin`."),
+        (status = 404, body = ErrorEnvelope, description = "`unknown_source`."),
+        (status = 415, body = ErrorEnvelope, description = "`unsupported_media_type`: not `application/json`."),
+        (status = 429, body = ErrorEnvelope, description = "`tests_busy`: four connection tests are running already; try again shortly."),
+    )
+)]
+pub(crate) async fn source_listener(
+    State(s): State<ApiState>,
+    headers: HeaderMap,
+    Path(id): Path<u8>,
+) -> ApiResult<Json<SourceListener>> {
+    same_origin_json(&headers)?;
+    let _permit = crate::settings::test_permit()?;
+    let source = ops(&s)?
+        .sources()
+        .await?
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or_else(unknown_source)?;
+    let untrusted = lodestar_integrations::net::ListenerRefusal::Untrusted.code();
+    let refused = source.health.running
+        && !source.restart_required
+        && source.health.last_failure.as_deref() == Some(untrusted);
+    // One saved address: with several, which one was refused isn't known.
+    let listener = match (refused, source.endpoints.as_slice()) {
+        (true, [url]) => {
+            let (api, url) = (registry(&s)?, url.clone());
+            tokio::task::spawn_blocking(move || api.listener_named(&url))
+                .await
+                .map_err(internal)?
+        }
+        _ => None,
+    };
+    Ok(Json(SourceListener { listener }))
 }
 
 /// Most windows a source's schedule holds.

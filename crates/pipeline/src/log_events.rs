@@ -351,6 +351,45 @@ lodestar_log::catalogue! {
         message: "Lodestar failed on one torrent and skipped it",
         fields: { key: Hash },
     }
+    /// Judging something panicked (a bug): what it was (`claims`,
+    /// `candidate`, `stored`, `commit`), never its text. It's refused,
+    /// held or left as it's stored, and the next one is judged.
+    JUDGE_CRASHED {
+        id: "pipeline.judge_crashed",
+        component: Pipeline,
+        level: Warn,
+        message: "Lodestar failed to check an item, and saved nothing new from it",
+        fields: { what: Label },
+    }
+    /// Most of what a background pass (`backfill`, `candidates`,
+    /// `library_scan`) read couldn't be judged, and what it does `next`:
+    /// `try_again` after a wait, `go_on` past the batch and come back to it,
+    /// or wait for a `rules_change_or_restart`.
+    PASS_STALLED {
+        id: "pipeline.pass_stalled",
+        component: Pipeline,
+        level: Warn,
+        message: "A background check failed on most of what it read",
+        fields: { pass: Label, next: Label },
+    }
+    /// A step of the store's writer panicked (a bug). The step is lost or
+    /// tried again later, and the writer goes on.
+    WRITER_STEP_CRASHED {
+        id: "pipeline.writer_step_crashed",
+        component: Pipeline,
+        level: Error,
+        message: "A step of saving to the database failed unexpectedly; saving goes on",
+        fields: { step: Label },
+    }
+    /// A stage of the pipeline ended by itself (a bug): nothing new is
+    /// stored until a restart, and `/healthz` names it.
+    STAGE_STOPPED {
+        id: "pipeline.stage_stopped",
+        component: Pipeline,
+        level: Error,
+        message: "Part of the crawler stopped unexpectedly; restart Lodestar to store new torrents again",
+        fields: { stage: Label },
+    }
     /// The WAL checkpoint at shutdown failed (SQLite checkpoints at the
     /// next open).
     CHECKPOINT_FAILED {
@@ -524,8 +563,14 @@ pub fn store_error(e: &lodestar_store::Error) -> LogError<'static> {
         E::TooManySources => "too_many_sources",
         E::Invalid(_) => "invalid",
         E::NotFound(_) => "not_found",
+        E::Panicked => "panic",
         _ => "store",
     })
+}
+
+/// Logs [`PASS_STALLED`].
+pub(crate) fn stalled(pass: &'static str, next: &'static str) {
+    lodestar_log::log_event!(PASS_STALLED, pass = pass, next = next);
 }
 
 /// The pipeline's error by its kind.

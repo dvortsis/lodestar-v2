@@ -9018,6 +9018,88 @@
         ]
       }
     },
+    "/sources/{id}/listener": {
+      "post": {
+        "tags": [
+          "crawler"
+        ],
+        "summary": "Names the one listener on this computer that a source was refused at,\nso `POST /settings/listener/approve` can approve it for its port, as\nafter a connection test. Nothing is sent to it, and nothing is taken\nfrom the request: the address is the source's saved one. `listener` is\nleft out while the source's last check wasn't refused as\n`listener_untrusted`, while its settings wait for a restart, and when\nthere isn't one listener there to name.",
+        "operationId": "nameSourceListener",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The source's id, as `GET /sources` lists it.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceListener"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`cross_origin`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_source`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: not `application/json`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`tests_busy`: four connection tests are running already; try again shortly.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/sources/{id}/purge": {
       "post": {
         "tags": [
@@ -27420,7 +27502,7 @@
               "string",
               "null"
             ],
-            "description": "Why its last poll gave nothing, as a code; null when it was fine or\nit hasn't polled. `http_status`: an answer other than a page.\n`blocked`: the source refused it (401, 403, or a `Retry-After`), so\nnothing was sent. `transport`: no answer. `egress`: its egress is\ndown. `setup`: nothing was sent because it can't reach the source\nyet (an address it can't use, a companion not ready). `no_items`: a\npage whose every item was skipped. `not_a_feed`: an answer that\nisn't a feed (an HTML challenge or login page, a body cut short).\n`api_error`:\nthe service answered with an error. `state_unsaved`: its poll times\ncan't be saved, so a restart may poll early."
+            "description": "Why its last poll gave nothing, as a code; null when it was fine or\nit hasn't polled. `http_status`: an answer other than a page.\n`blocked`: the source refused it (401, 403, or a `Retry-After`), so\nnothing was sent. `transport`: no answer. `egress`: its egress is\ndown. `setup`: nothing was sent because it can't reach the source\nyet (an address it can't use, a companion not ready).\n`listener_untrusted`: nothing was sent, because another account on\nthis computer, or a companion Lodestar runs, listens at its address\n(`POST /sources/{id}/listener` names it). `listener_unverified`: the\nsame, where who listens can't be told. `no_items`: a\npage whose every item was skipped. `not_a_feed`: an answer that\nisn't a feed (an HTML challenge or login page, a body cut short).\n`api_error`:\nthe service answered with an error. `state_unsaved`: its poll times\ncan't be saved, so a restart may poll early."
           },
           "last_parse": {
             "oneOf": [
@@ -27659,6 +27741,16 @@
               "version": "0.0.0"
             }
           ]
+        }
+      },
+      "SourceListener": {
+        "type": "object",
+        "description": "`POST /sources/{id}/listener`: who listens where the source was refused.",
+        "properties": {
+          "listener": {
+            "$ref": "#/components/schemas/CompanionListener",
+            "description": "The one listener on this computer at the source's address that\nisn't trusted, which `POST /settings/listener/approve` can approve\nfor its port. Absent when there's none to name."
+          }
         }
       },
       "SourcePatch": {

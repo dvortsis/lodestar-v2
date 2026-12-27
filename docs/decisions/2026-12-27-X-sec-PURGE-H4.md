@@ -15,4 +15,4 @@ Fix for the important finding PURGE-H4 (store file). Its detail is held (`docs/s
 - **A snapshot's own deletion journal follows the live store's** (runner): an entry goes once the live store has let go of it, which it does when every snapshot has lost what the entry names. A restored copy keeps its entries, with the live store's.
 - **One log line says how the pass over an existing store ended:** `pipeline.pair_records_checked`, with `done`, `stopped` or `unreadable`.
 - **A pair is known** once the torrent's info dict is fetched and verified here.
-- **Size budget** (runner's grant): the on-demand chunk "Settings logging event names, pipeline" goes from 3,960 to 4,100 B for the new log line's name and help, en and zh.
+- **Size budget** (runner's grant): the on-demand chunk "Settings logging event names, pipeline" goes from 4,560 to 4,690 B for the new log line's name and help, en and zh.

@@ -2362,18 +2362,26 @@ impl Store {
     /// made on any connection. The shutdown checkpoint truncates it too.
     /// A no-op for an in-memory store.
     pub(crate) fn scrub_wal(&mut self) {
+        // Nor does a panic in it (a bug) fail what already committed.
+        let scrub = std::panic::AssertUnwindSafe(|| self.try_scrub_wal());
+        let done = std::panic::catch_unwind(scrub).unwrap_or(false);
+        let _ = self.conn.busy_timeout(crate::schema::BUSY_TIMEOUT);
+        self.scrub_pending = !done;
+    }
+
+    /// Whether nothing is left in the WAL.
+    fn try_scrub_wal(&self) -> bool {
+        #[cfg(test)]
+        crate::tests::panic_where("scrub");
         let _ = self
             .conn
             .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
         let _ = self.conn.busy_timeout(SCRUB_WAIT);
-        let done = self
-            .conn
+        self.conn
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
                 r.get::<_, i64>(0)
             })
-            .is_ok_and(|busy| busy == 0);
-        let _ = self.conn.busy_timeout(crate::schema::BUSY_TIMEOUT);
-        self.scrub_pending = !done;
+            .is_ok_and(|busy| busy == 0)
     }
 
     /// [`release`](Store::release) for many hashes in one transaction,

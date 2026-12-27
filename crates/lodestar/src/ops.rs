@@ -5,6 +5,7 @@
 //! Every number is read from the counters `/metrics` and the status page
 //! read (`metrics::render`): nothing is counted a second time.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -101,6 +102,9 @@ pub struct Ops {
     dht: Option<DhtReport>,
     /// The per-source credential store, over the install's key file.
     pub credentials: SourceCredentials,
+    /// Told each time a source's settings were saved or dropped
+    /// ([`Ops::on_source_saved`]).
+    source_saved: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl std::fmt::Debug for Ops {
@@ -135,7 +139,35 @@ impl Ops {
             data_dir,
             size: Arc::default(),
             dht: None,
+            source_saved: None,
         }
+    }
+
+    /// Where a saved or dropped source's settings are told: the listeners
+    /// approved for its port. It may block.
+    pub fn on_source_saved(mut self, told: impl Fn() + Send + Sync + 'static) -> Ops {
+        self.source_saved = Some(Arc::new(told));
+        self
+    }
+
+    /// Runs `save` and then tells [`Ops::on_source_saved`], in a task of
+    /// their own: a caller that goes away during the save (a browser that
+    /// disconnects) stops neither. Told whatever came of it, as an error
+    /// can follow a save that landed.
+    async fn saving<T: Send + 'static>(
+        &self,
+        save: impl Future<Output = Result<T, OpsError>> + Send + 'static,
+    ) -> Result<T, OpsError> {
+        let told = self.source_saved.clone();
+        tokio::spawn(async move {
+            let saved = save.await;
+            if let Some(told) = told {
+                let _ = tokio::task::spawn_blocking(move || told()).await;
+            }
+            saved
+        })
+        .await
+        .map_err(internal)?
     }
 
     /// The DHT's reports, for `sampling_blocked`.
@@ -819,11 +851,14 @@ impl OpsApi for Ops {
                 agents: patch.agents,
                 config: patch.config.map(|v| v.to_string()),
             };
-            self.control
-                .update_source(id, change)
-                .await
-                .map(|v| self.source(v))
-                .map_err(source_error)
+            let control = self.control.clone();
+            let save = async move {
+                control
+                    .update_source(id, change)
+                    .await
+                    .map_err(source_error)
+            };
+            self.saving(save).await.map(|v| self.source(v))
         })
     }
 
@@ -853,10 +888,14 @@ impl OpsApi for Ops {
     ) -> BoxFuture<'_, Result<bool, OpsError>> {
         Box::pin(async move {
             let id = SourceId::new(id).ok_or(OpsError::UnknownSource)?;
-            self.control
-                .hand_over_source(id, &self.credentials, expected, config, credential, row)
-                .await
-                .map_err(source_error)
+            let (control, credentials) = (self.control.clone(), self.credentials.clone());
+            self.saving(async move {
+                control
+                    .hand_over_source(id, &credentials, expected, config, credential, row)
+                    .await
+                    .map_err(source_error)
+            })
+            .await
         })
     }
 
@@ -953,10 +992,9 @@ impl OpsApi for Ops {
     fn finish_purge(&self, id: u8) -> BoxFuture<'_, Result<(u64, u64), OpsError>> {
         Box::pin(async move {
             let source = SourceId::new(id).ok_or(OpsError::UnknownSource)?;
-            self.control
-                .finish_purge(source)
+            let control = self.control.clone();
+            self.saving(async move { control.finish_purge(source).await.map_err(source_error) })
                 .await
-                .map_err(source_error)
         })
     }
 
