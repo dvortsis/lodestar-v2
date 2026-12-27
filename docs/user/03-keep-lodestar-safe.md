@@ -608,7 +608,7 @@ There's nothing to check for leaks in this route: all traffic uses your home IP 
 <details>
 <summary>Why a busy crawler can slow your home router</summary>
 
-The crawler opens hundreds of short outbound connections at once: about 400 at `balanced`, about 1000 at `aggressive`. Consumer routers track every connection in a small table. When it fills, the whole household slows or drops. Start at `low`, raise the intensity step by step and watch the router's connection count. A VPN avoids this because the tunnel carries the load.
+The crawler opens hundreds of short outbound connections at once: about 400 at `balanced`, about 1000 at `aggressive`. It also sends short questions to other BitTorrent users. That's up to 50 a second at `low`, 250 at `balanced` (200 up to v0.6.1) and 1000 at `aggressive`. Consumer routers track every connection and every address asked in a small table. When it fills, the whole household slows or drops. Start at `low`, raise the intensity step by step and watch the router's connection count. A VPN avoids this because the tunnel carries the load.
 
 </details>
 

@@ -2,6 +2,7 @@
 
 | Version | Date | Change |
 |---|---|---|
+| 4.22 | 2026-12-27T21:20:00Z | Sections 3.3, 5.1, 6.1 and 9.7: at Balanced, Lodestar asks up to 250 questions a second, what that means for a home router, and how long checking an import takes. |
 | 4.21 | 2026-12-27T15:00:00Z | Section 8.7: how to approve a Prowlarr or Jackett that runs on the same computer under its own account. Section 8.8: the message its source shows until then. |
 | 4.20 | 2026-12-27T06:05:00Z | Section 4.8: what a rollback brings back and what it keeps, newer than v0.6.1: your library goes back, and your settings, sources, companions, workers and filter rules stay as they are now. Section 6.1: `cluster.enabled:` after going back to v0.6. |
 | 4.19 | 2026-12-26T23:30:00Z | Newer than v0.6.1: a new Lodestar asks **Do you use a VPN?** right after the admin password, and crawls only once you answer. Sections 2.4, 2.5 (new Figures 2.5 and 2.6), 3.3 and 6.1, and the start of chapter 5. |

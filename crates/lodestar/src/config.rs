@@ -3130,11 +3130,11 @@ mod tests {
         let on = Config::load(None, env).unwrap();
         assert!(on.dht_config().preset_slots);
         // The pool's permits are the DHT's slots, for the start preset.
-        assert_eq!(on.dht_config().peer_slots(), 80);
-        assert_eq!(finders(&on), 80);
+        assert_eq!(on.dht_config().peer_slots(), 128);
+        assert_eq!(finders(&on), 128);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        for (name, slots) in [("low", 32), ("balanced", 80), ("aggressive", 256)] {
+        for (name, slots) in [("low", 32), ("balanced", 128), ("aggressive", 256)] {
             std::fs::write(
                 &path,
                 format!("[dht]\npreset_slots = true\nintensity = \"{name}\"\n"),

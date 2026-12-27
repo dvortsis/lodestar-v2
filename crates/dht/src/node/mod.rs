@@ -69,7 +69,7 @@ impl Intensity {
     pub fn queries_per_sec(self) -> u32 {
         match self {
             Intensity::Low => 50,
-            Intensity::Balanced => 200,
+            Intensity::Balanced => 250,
             Intensity::Aggressive => 1000,
         }
     }
@@ -85,16 +85,19 @@ impl Intensity {
     }
 
     /// CR-1c (`dht.preset_slots`): owned peer requests the actor runs or
-    /// queues at once with the switch on, sized so the preset's query rate
-    /// binds before the slots do: `ceil(rate · W / q_all)`, with `W` =
-    /// 16.2 s and `q_all` = 43 queries per lookup (CR-LOOKUP-END's screen,
-    /// on), at least [`PEER_REQUEST_CAPACITY`], at most [`MAX_PEER_SLOTS`]
-    /// (the pool's `max_lookups`), rounded up to a multiple of 16. See
-    /// `docs/decisions/2026-11-21-CR-1c.md`.
+    /// queues at once with the switch on. Low and Aggressive are sized so
+    /// the query rate binds before the slots do: `ceil(rate · W / q_all)`,
+    /// with `W` = 16.2 s and `q_all` = 43 queries per lookup
+    /// (CR-LOOKUP-END's screen, on), at least [`PEER_REQUEST_CAPACITY`], at
+    /// most [`MAX_PEER_SLOTS`] (the pool's `max_lookups`), rounded up to a
+    /// multiple of 16 (`docs/decisions/2026-11-21-CR-1c.md`). Balanced has
+    /// what its rate feeds once sampling steps back for the lookups
+    /// (`Actor::lookups_busy`), from a 24 h run and a screen
+    /// (`docs/decisions/2026-12-27-X-cr-balanced-rate.md`).
     pub fn peer_slots(self) -> usize {
         match self {
             Intensity::Low => 32,
-            Intensity::Balanced => 80,
+            Intensity::Balanced => 128,
             Intensity::Aggressive => MAX_PEER_SLOTS,
         }
     }

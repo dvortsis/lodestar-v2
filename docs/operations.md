@@ -305,9 +305,13 @@ network.
 
 ### 4.5 Home routers and connection tracking
 The crawler opens hundreds of short outbound TCP connections at once
-(about 400 at `balanced`, about 1000 at `aggressive`). Consumer routers have
-small connection-tracking tables. When one fills, the whole household's
-network gets slow or drops connections. Start at `low`, raise the intensity
+(about 400 at `balanced`, about 1000 at `aggressive`). It also asks other
+BitTorrent users questions over UDP: up to 50 a second at `low`, 250 at
+`balanced` (200 up to v0.6.1) and 1000 at `aggressive`, most of them to a
+different address. A router often remembers each address for 30 seconds or
+more, so that can be several thousand entries at `balanced`. Consumer
+routers have small connection-tracking tables. When one fills, the whole
+household's network gets slow or drops connections. Start at `low`, raise the intensity
 step by step, and watch the router's connection count. The VPN variant avoids
 this on the home side because the tunnel carries the load.
 
@@ -489,7 +493,7 @@ lodestar import resume 1 --source magnetico --path /import/database.sqlite3
 - **Ctrl-C pauses the job at the last saved batch.** A second Ctrl-C quits at once. Either way, `resume` carries on from the last saved batch, with the same source flags. Nothing is imported twice.
 - **`resume` checks the source is the same database** the job started on. If it changed, the job is blocked and says why. Start a new job for the new database.
 - **Start Lodestar again afterwards.** It indexes the imported torrents. Search shows them as imported, not verified, until Lodestar has fetched each one's info dict from other BitTorrent users and checked it against the torrent's hash.
-- **Verifying takes time, and needs nothing from you.** Lodestar fetches the info dicts in the background. It gives the work an eighth of its peer lookups, and up to a quarter while nothing new is waiting, so finding new torrents keeps most of its capacity. An imported torrent you open goes next, then the ones the crawler sees again, with one place in four kept for the rest. Those follow in order, slowly: beside a busy crawl about three weeks for each million at the Balanced intensity, sometimes much longer. A torrent no one shares any more can't be verified: it stays imported, and Lodestar tries again about a month after each full pass. A torrent marked private is never looked up, nor is one that only a private source reported; for one whose source doesn't say, Lodestar can't know (see **Leave out private torrents that aren't marked**, above). To follow the progress, see `verify_feed_cursor` and `verify_feed_upgraded_total` in [docs/metrics.md](metrics.md#verify-feeder-x-import-verify-refetch-2026-12-18).
+- **Verifying takes time, and needs nothing from you.** Lodestar fetches the info dicts in the background. It gives the work an eighth of its peer lookups, and up to a quarter while nothing new is waiting, so finding new torrents keeps most of its capacity. An imported torrent you open goes next, then the ones the crawler sees again, with one place in four kept for the rest. Those follow in order, slowly: beside a busy crawl about two weeks for each million at the Balanced intensity, sometimes much longer. A torrent no one shares any more can't be verified: it stays imported, and Lodestar tries again about a month after each full pass. A torrent marked private is never looked up, nor is one that only a private source reported; for one whose source doesn't say, Lodestar can't know (see **Leave out private torrents that aren't marked**, above). To follow the progress, see `verify_feed_cursor` and `verify_feed_upgraded_total` in [docs/metrics.md](metrics.md#verify-feeder-x-import-verify-refetch-2026-12-18).
 - **Every imported torrent goes through your content filters,** as found torrents do. A torrent the filters removed earlier is never brought back.
 - Add `--json` to `inspect`, `start`, `resume`, `status` and `remove` for output a script can read.
 
