@@ -737,7 +737,8 @@ async fn the_first_crawl_waits_for_its_answer() {
 /// crawl runs without it.
 #[tokio::test]
 async fn an_answer_whose_client_left_still_ends_before_the_next() {
-    for round in 0..60 {
+    // How far the first one gets before it's dropped, from not at all to done.
+    for round in 0..150 {
         let f = fixture();
         let cookie = new_instance(&f).await;
         let start = |body: &str| {
