@@ -715,6 +715,7 @@ async fn an_account_source_needs_credentials_and_losing_them_disables_it() {
         // Neither an acknowledgement of any class nor the password stands
         // in for them.
         consent: Some(Consent::Account),
+        shown: Some(control.sources().unwrap()[0].addresses.clone()),
         password_confirmed: true,
         ..SourceChange::default()
     };
