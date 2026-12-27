@@ -13,12 +13,15 @@
 #![cfg(unix)]
 
 use std::io::{BufRead, Read, Write};
-use std::net::{TcpListener, TcpStream};
+#[cfg(target_os = "linux")]
+use std::net::TcpListener;
+use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
 use lodestar_store::unverified::Network;
 use lodestar_store::{Store, StoreConfig};
 use serde_json::Value;
@@ -315,11 +318,16 @@ fn a_source_that_needs_consent_cant_be_turned_on_and_one_that_doesnt_can() {
 
 /// A stand-in indexer manager on 127.0.0.1: answers with Prowlarr's
 /// recorded pages and keeps the head of every request it gets.
+///
+/// For Linux only: Lodestar sends a key to a program on this computer only
+/// when it can tell which one is listening, and macOS doesn't say.
+#[cfg(target_os = "linux")]
 struct Manager {
     origin: String,
     heads: Arc<Mutex<Vec<String>>>,
 }
 
+#[cfg(target_os = "linux")]
 impl Manager {
     fn start() -> Manager {
         let page = |name: &str| {
@@ -369,6 +377,7 @@ impl Manager {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn error_code(r: &str) -> String {
     let v: Value = serde_json::from_str(body(r)).unwrap();
     v["error"]["code"].as_str().unwrap_or_default().to_owned()
@@ -380,6 +389,7 @@ fn error_code(r: &str) -> String {
 /// only the saved address, with the key, and what a private indexer
 /// reported is private. Its key is never echoed or logged, and removing it
 /// turns the source off at once.
+#[cfg(target_os = "linux")] // see `Manager`
 #[test]
 fn prowlarr_is_turned_on_with_an_address_a_key_and_the_password() {
     const KEY: &str = "0123456789abcdef0123456789abcdef";
@@ -609,6 +619,7 @@ fn prowlarr_is_turned_on_with_an_address_a_key_and_the_password() {
 /// needs (X-healthz-sources): an indexer manager with a wrong path, an
 /// address changed while it was on and a source turned off leave them green.
 /// The update's check asks the same `/healthz`.
+#[cfg(target_os = "linux")] // see `Manager`
 #[test]
 fn a_sources_trouble_leaves_the_health_check_green() {
     let manager = Manager::start();
