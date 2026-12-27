@@ -573,26 +573,6 @@ The portable ZIP has no **Roll back** yet. To go back to an older version on pur
 
 **After any rollback, check your settings.** If you use **VPN interface**, open **Settings → Crawler** and check that it still names your VPN. If it's empty, set it again, then restart Lodestar.
 
-#### What a rollback brings back
-<!-- index: rollback, what it keeps; snapshot restore; settings after a rollback -->
-
-This applies when a rollback restores a snapshot. An update that didn't change your library's format has none, and its rollback changes nothing in your library.
-
-**Newer than v0.6.1:** a rollback brings back your library and keeps the choices you've made since.
-
-| | After the rollback |
-|---|---|
-| **Torrents, collections and marks on torrents** | As before the update. What was added since is lost. A torrent or collection you deleted since stays deleted. |
-| **Alerts** | One added since is lost, and one you deleted stays deleted. One you still have stays as it is now, also if you paused it or changed its channels since. |
-| **API keys** | One created since is lost: create it again, and enter it in the app that used it. One you revoked stays revoked. |
-| **Settings, sources, connected apps, [companions](glossary.md#companion) and workers** | As they are now, with their passwords and keys. |
-| **Filter rules, other blocklists, exceptions and *Always allow*** | As they are now. |
-| **Child-safety rules, and blocklists that are part of the locked floor** | These only get stricter. One you switched off or removed since comes back. |
-
-**With v0.6.1,** most settings go back to what they were before the update. Your VPN interface, each source's and companion's own network setting and your webhook tokens stay as they are now. Check your settings after the rollback.
-
-**Which of the two applies?** On Windows, the version you're leaving does the rollback. Going back from v0.6.1 follows the v0.6.1 rule. Going back to v0.6.1 from a newer version follows the table. The dialog of **Roll back to** says which.
-
 An administrator can ask for the same rollback from a command prompt opened with **Run as administrator**: `"C:\Program Files\Lodestar\lodestar.exe" rollback --update`. It says what it would do and asks before it goes ahead.
 
 **If the update helper won't roll back,** **Settings → Updates** says that the rollback didn't happen, and why. The helper also writes a **Warning**, event ID 901, to the Application log, with a short code. Its source is **Lodestar update helper**. The full reason is in `updates\result.json` in Lodestar's data folder. Nothing was changed, and the service keeps running.
@@ -614,6 +594,26 @@ The Updates screen warns you ahead only when your version's installer isn't offe
 - See also [section 6.3](06-troubleshooting.md#63-get-help). Don't delete the data folder.
 
 If the portable rollback fails, read the console window, which says what stopped, and `data\logs\lodestar.jsonl`. If an update was interrupted between its program swaps, **Start Lodestar.cmd** puts the previous version back. It prints "Lodestar put the previous version back after an interrupted update."
+
+#### What a rollback brings back
+<!-- index: rollback, what it keeps; snapshot restore; settings after a rollback -->
+
+This applies when a rollback restores a snapshot. An update that didn't change your library's format has none, and its rollback changes nothing in your library.
+
+**Newer than v0.6.1:** a rollback brings back your library and keeps the choices you've made since.
+
+| | After the rollback |
+|---|---|
+| **Torrents, collections and marks on torrents** | As before the update. What was added since is lost. A torrent or collection you deleted since stays deleted. |
+| **Alerts** | One added since is lost, and one you deleted stays deleted. One you still have stays as it is now, also if you paused it or changed its channels since. |
+| **API keys** | One created since is lost: create it again, and enter it in the app that used it. One you revoked stays revoked. |
+| **Settings, sources, connected apps, [companions](glossary.md#companion) and workers** | As they are now, with their passwords and keys. |
+| **Filter rules, other blocklists, exceptions and *Always allow*** | As they are now. |
+| **Child-safety rules, and blocklists that are part of the locked floor** | These only get stricter. One you switched off or removed since comes back. |
+
+**With v0.6.1,** most settings go back to what they were before the update. Your VPN interface, each source's and companion's own network setting and your webhook tokens stay as they are now. Check your settings after the rollback.
+
+**Which of the two applies?** On Windows, the version you're leaving does the rollback. Going back from v0.6.1 follows the v0.6.1 rule. Going back to v0.6.1 from a newer version follows the table. The dialog of **Roll back to** says which.
 
 ### Restart Lodestar yourself
 
