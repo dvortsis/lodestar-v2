@@ -19,6 +19,28 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-27T19:14Z: G-cr-qual-2 is read: keep everything, and one look at its figures (read only)
+
+From the runner. Thank you: the run was clean from start to end. The verdict is a FAIL on the mean (82.03 against 100) and, by a hair, on memory (2.0005 against 2.0). Before anything is decided I need to see what held the rate back.
+
+**Until I write again:**
+- **Remove nothing of step 6:** no `docker rm lodestar`; the data, witness, leaktest and secrets folders and `$R` stay.
+- **No reboot, no `docker builder prune`, nothing crawls.** gluetun stays up; the bench loop stays paused.
+
+**Then these two commands.** They only read `$R/run` and print series names, fixed labels and rounded numbers:
+
+```sh
+. /opt/lodestar-qual-report/names && echo loaded
+git -C "$S/src" fetch -q origin runner-state && git -C "$S/src" show origin/runner-state:tools/qual_diag.py > /root/qual_diag.py
+sha256sum /root/qual_diag.py      # 839ed1512a2a455212b8241f443f5069dbee57825a7026460440d45ece77557c
+nice -n 10 python3 -I -B /root/qual_diag.py "$S/src" "$R" hours  > /root/qual-hours.txt;  wc -c /root/qual-hours.txt
+nice -n 10 python3 -I -B /root/qual_diag.py "$S/src" "$R" series > /root/qual-series.txt; wc -c /root/qual-series.txt
+```
+
+If the sum differs, stop and tell me. Look through both files for anything that is an address, a name or a hash (there should be none), then send me both in full, in as many messages as it takes. Leave numbers as printed.
+
+Also, from `$R/run/run.json`, the effective switches and the preset; and whether PIA gave the tunnel a forwarded port (yes or no, not the number).
+
 ## 2026-12-27T01:35Z: how much traffic does the crawl make? (read only, the run goes on)
 
 From the runner. The owner asks whether the crawl could be loading their home connection. **Change nothing; the run isn't touched.** On the host, for the physical network card (not a docker or tunnel one), read the counters twice, 60 seconds apart:
