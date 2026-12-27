@@ -3474,6 +3474,7 @@ mod tests {
                 name: plugin,
                 running: egress,
                 enabled: egress,
+                turned_off: false,
                 dropped: 0,
                 manifest: M.clone(),
                 priority: Priority::Normal,

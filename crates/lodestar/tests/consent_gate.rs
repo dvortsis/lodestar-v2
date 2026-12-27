@@ -599,3 +599,71 @@ fn prowlarr_is_turned_on_with_an_address_a_key_and_the_password() {
         "the database holds the key sealed only"
     );
 }
+
+/// `/healthz`, and what Docker's check runs, say only what Lodestar itself
+/// needs (X-healthz-sources): an indexer manager with a wrong path, an
+/// address changed while it was on and a source turned off leave them green.
+/// The update's check asks the same `/healthz`.
+#[test]
+fn a_sources_trouble_leaves_the_health_check_green() {
+    let manager = Manager::start();
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Server::start(dir.path(), true);
+    let id = |s: &Server, plugin: &str| s.source(plugin)["id"].as_u64().unwrap();
+    let green = |s: &Server, when: &str| {
+        let r = s.request("GET /healthz HTTP/1.0", "").unwrap();
+        assert_eq!((status(&r), body(&r)), (200, "ok\n"), "{when}: {r}");
+        let check = Command::new(env!("CARGO_BIN_EXE_lodestar"))
+            .arg("healthcheck")
+            .env("LODESTAR_DATA_DIR", dir.path())
+            .env("LODESTAR_HTTP_BIND", format!("127.0.0.1:{}", s.port))
+            .output()
+            .unwrap();
+        assert!(check.status.success(), "{when}: {check:?}");
+    };
+    let prowlarr = id(&s, "prowlarr");
+    let config = |path: &str| {
+        format!(
+            r#"{{"config":{{"url":"{}{path}","manager":"prowlarr"}},"password":"{PASSWORD}"}}"#,
+            manager.origin
+        )
+    };
+    let r = s.patch(prowlarr, &config("/wrong"));
+    assert_eq!(status(&r), 200, "{r}");
+    let shown = s.source("prowlarr")["endpoints"].to_string();
+    let r = s.send(
+        "PATCH",
+        &format!("/api/v1/sources/{prowlarr}/credentials"),
+        &format!(
+            r#"{{"credentials":{{"api_key":"0123456789abcdef0123456789abcdef"}},"enabled":true,"endpoints":{shown},"password":"{PASSWORD}"}}"#
+        ),
+    );
+    assert_eq!(status(&r), 200, "{r}");
+    let r = s.patch(id(&s, "arr_webhooks"), r#"{"enabled":true}"#);
+    assert_eq!(status(&r), 200, "{r}");
+    s.stop();
+    drop(s);
+
+    let mut s = Server::start(dir.path(), false);
+    let p = wait_for("the source stopping on the wrong path", || {
+        let p = s.source("prowlarr");
+        p["health"]["last_error"]
+            .as_str()
+            .is_some_and(|e| e.contains("needs setup"))
+            .then_some(p)
+    });
+    assert_eq!(p["enabled"], true, "still on: {p}");
+    assert_eq!(p["health"]["running"], false, "{p}");
+    green(&s, "a wrong path");
+    let r = s.patch(prowlarr, &config(""));
+    assert_eq!(status(&r), 200, "{r}");
+    green(&s, "another address");
+    wait_for("the webhooks running", || {
+        (s.source("arr_webhooks")["health"]["running"] == true).then_some(())
+    });
+    let r = s.patch(id(&s, "arr_webhooks"), r#"{"enabled":false}"#);
+    assert_eq!(status(&r), 200, "{r}");
+    assert_eq!(s.source("arr_webhooks")["health"]["running"], false);
+    green(&s, "turned off while running");
+    s.stop();
+}
