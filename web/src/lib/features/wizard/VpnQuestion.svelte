@@ -79,6 +79,15 @@
 			if (picked && !next.interfaces.some((i) => i.name === picked)) picked = undefined;
 			looked = true;
 		});
+	// After an answer from elsewhere: it may wait for its own restart.
+	const goOn = () =>
+		run('again', async () => {
+			const next = await api.get('/crawler/start');
+			if (!next.restart_required) return started();
+			late = false;
+			await toRestart(next);
+			await canRestart();
+		});
 	async function restart() {
 		reason = '';
 		try {
@@ -221,7 +230,9 @@
 
 	<div class="flex flex-wrap items-center gap-3">
 		{#if late}
-			<Button onclick={started} data-testid="vpn-on">{m.wizard_continue()}</Button>
+			<Button loading={busy === 'again'} onclick={goOn} data-testid="vpn-on"
+				>{m.wizard_continue()}</Button
+			>
 		{:else if start.restart_required}
 			{#if !byHand}
 				<Button

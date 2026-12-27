@@ -46,7 +46,7 @@ function show(start: typeof START, at: Record<string, Answer>) {
 	const started = vi.fn();
 	const later = vi.fn();
 	render(VpnQuestion, { start, started, later });
-	return { sent, bodies, started, later };
+	return { at, sent, bodies, started, later };
 }
 const button = (name: string) => screen.getByRole('button', { name });
 afterEach(() => vi.unstubAllGlobals());
@@ -93,8 +93,12 @@ describe('VpnQuestion', () => {
 		expect(screen.getByRole('link', { name: /Settings/ }).getAttribute('href')).toBe(
 			'/settings/crawler'
 		);
+		// The other answer may wait for a restart of its own: said, not passed over.
+		t.at['GET /crawler/start'] = { body: HELD };
+		t.at['GET /system'] = { body: system(true) };
 		await fireEvent.click(button('Continue'));
-		expect(t.started).toHaveBeenCalledOnce();
+		await screen.findByRole('button', { name: 'Restart now' });
+		expect(t.started).not.toHaveBeenCalled();
 	});
 
 	it('offers the VPN connections first, and picks none for the person', async () => {

@@ -149,7 +149,7 @@ for (const width of [390, 1366]) {
 				...overview,
 				kpi: { ...overview.kpi, health: { state: 'paused' as const, reason: 'paused' } }
 			});
-			mock.on('getCrawler', crawlerFixture({ state: 'waiting' }));
+			mock.on('getCrawler', crawlerFixture({ state: 'waiting', waiting: 'answer' }));
 			await go('/insights');
 			await engage(page);
 			const line = page.getByTestId('insights-waiting');
@@ -162,6 +162,30 @@ for (const width of [390, 1366]) {
 		});
 	});
 }
+
+test('while the answer waits for a restart, each screen says that', async ({ page, go, mock }) => {
+	mock.on('getAuthStatus', signedIn);
+	mock.on('getStats', stats);
+	await liveEvents(page, { ...waits, waiting: 'restart' });
+	const words = 'It starts when Lodestar restarts.';
+	const how = page.locator('main').getByRole('link', { name: 'How to restart' });
+	await go('/search');
+	await engage(page);
+	await expect(page.getByTestId('home-health')).toContainText(words);
+	await expect(how).toHaveAttribute('href', '/welcome?next=/search');
+	mock.on('getDiscover', discoverResponse({ newest: newest({ hits: [], total: 0 }) }));
+	await go('/discover');
+	await engage(page);
+	await expect(page.locator('main')).toContainText(words);
+	await expect(how).toHaveAttribute('href', '/welcome?next=/discover');
+	mock.on('getInsightsOverview', overviewFixture());
+	mock.on('getCrawler', crawlerFixture({ state: 'waiting', waiting: 'restart' }));
+	await go('/insights');
+	await engage(page);
+	await expect(page.getByTestId('insights-waiting')).toContainText(words);
+	await expect(how).toHaveAttribute('href', '/welcome?next=/insights');
+	await expect(page.getByTestId('insights-pause')).toHaveCount(0);
+});
 
 const stats = {
 	data_bytes: 1,

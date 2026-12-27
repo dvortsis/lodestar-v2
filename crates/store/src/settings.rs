@@ -151,10 +151,23 @@ mod tests {
                 .unwrap()
         };
         let before = mode(&s);
+        // The write, as it runs, sees its commit set to sync.
+        s.conn
+            .execute_batch(
+                "CREATE TEMP TABLE seen (sync INTEGER);
+                 CREATE TEMP TRIGGER t AFTER INSERT ON main.settings
+                     BEGIN INSERT INTO seen SELECT synchronous FROM pragma_synchronous; END;",
+            )
+            .unwrap();
         s.update_settings_text_durably(&[("a.b", "1")], &[])
             .unwrap();
         assert_eq!(s.setting_text("a.b").unwrap().as_deref(), Some("1"));
         assert_eq!(mode(&s), before);
+        let seen: i64 = s
+            .conn
+            .query_row("SELECT sync FROM seen", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(seen, 2, "FULL");
     }
 
     #[test]
