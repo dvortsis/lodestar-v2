@@ -8,15 +8,14 @@
 	import { formatDateFull } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { m } from '$lib/paraglide/messages.js';
-	import { healthWords } from '../overview/health';
-	import type { Overview } from '../overview/model';
+	import { healthWords, type HealthNow } from '../overview/health';
 	import './print.css';
 
 	interface Props {
 		rangeText: string;
 		compare: boolean;
 		tz: string;
-		health: Overview['kpi']['health'];
+		health: HealthNow;
 	}
 	let { rangeText, compare, tz, health }: Props = $props();
 

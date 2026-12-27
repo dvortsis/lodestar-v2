@@ -376,5 +376,11 @@
 	"insights_overview_tile_time_p95": "第 95 百分位",
 	"insights_overview_tile_new": "所选时间范围内新增",
 	"insights_overview_kpi_yield": "端到端转化率",
-	"insights_overview_tile_goto": "转到{section}"
+	"insights_overview_tile_goto": "转到{section}",
+	"insights_overview_waiting": "爬取尚未开始。Lodestar 在等你回答：你使用 VPN 吗？",
+	"insights_overview_waiting_answer": "回答",
+	"insights_overview_waiting_restart": "爬取尚未开始。Lodestar 重启后才会开始。",
+	"insights_overview_health_waiting": "尚未开始",
+	"insights_health_waiting": "开始爬取后才会有统计。",
+	"insights_overview_waiting_how": "如何重启"
 }

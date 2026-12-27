@@ -61,6 +61,15 @@ describe('Search home', () => {
 		expect(loadRecent()).toEqual([]);
 	});
 
+	it('says that crawling waits for the answer, with the way to it', async () => {
+		render(Home, { ...props, count: 0 });
+		setPill('waiting');
+		const line = screen.getByTestId('home-health');
+		await waitFor(() => expect(line.textContent).toContain("Crawling hasn't started"));
+		expect(line.querySelector('a')!.getAttribute('href')).toBe('/welcome?next=/search');
+		expect(line.textContent).toContain('do you use a VPN?');
+	});
+
 	it('keeps a line for the health sentence in every state, and fills it by status', async () => {
 		render(Home, props);
 		const line = screen.getByTestId('home-health');

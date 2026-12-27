@@ -77,5 +77,8 @@
 	"shell_stale_unsaved": "Save or discard your changes first.",
 	"shell_stale_reload": "Reload",
 	"shell_status_restart": "Restart needed",
-	"shell_status_restart_help": "Saved settings apply after a restart. Open Settings to review them and restart."
+	"shell_status_restart_help": "Saved settings apply after a restart. Open Settings to review them and restart.",
+	"shell_status_waiting": "Waiting for you",
+	"shell_status_waiting_help": "Crawling hasn't started. Lodestar waits for your answer: do you use a VPN?",
+	"shell_status_waiting_restart_help": "Crawling hasn't started. It starts when Lodestar restarts."
 }

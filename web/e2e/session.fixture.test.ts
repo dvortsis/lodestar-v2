@@ -75,6 +75,18 @@ const test = base.extend<{ lodestar: Lodestar }>({
 				body: JSON.stringify({ token, password: PASSWORD, notice_version: notice.version })
 			});
 			expect(set.status, seen()).toBe(200);
+			// Answered here, so a sign-in goes where it was going, not to "Do you use a VPN?".
+			const { page_value } = (await set.json()) as { page_value: string };
+			const answered = await fetch(`${url}/api/v1/crawler/start`, {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					Cookie: set.headers.get('set-cookie')!.split(';')[0]!,
+					'X-Lodestar-Page': page_value
+				},
+				body: JSON.stringify({ vpn: false })
+			});
+			expect(answered.status).toBe(200);
 			await use({ url });
 		} finally {
 			const gone = new Promise((r) => child.once('exit', r));

@@ -541,7 +541,12 @@ impl Services {
                 &config.data_dir.join("auth.json"),
                 config.http.secure_cookies,
             )
-            .map(|a| a.on_port(port))
+            .map(|a| {
+                a.on_port(port)
+                    // Written by a DHT node that ran: this folder has
+                    // crawled, so a new password asks nothing.
+                    .crawled_before(config.data_dir.join("dht-state.bin").exists())
+            })
             .map_err(ReadAuth)
         ));
         // The way back in after a proxy change locks you out (§12).
@@ -631,11 +636,12 @@ impl Services {
                 .reading_states_from(Arc::new(Mutex::new(states))),
             )))
         };
-        // The setup hold (LEGAL-2): until someone sets the instance up,
-        // no source starts (the DHT doesn't even bind), no tracker is
-        // scraped and nothing is fetched. An instance with a password
-        // starts as before; one without waits for `POST /setup`.
-        pipeline_config.setup_done = Some(auth.watch_set_up());
+        // The setup hold (LEGAL-2): until someone sets the instance up and
+        // answers whether they use a VPN, no source starts (the DHT
+        // doesn't even bind), no tracker is scraped and nothing is fetched.
+        // An instance that was never asked starts as before; a new one
+        // waits for `POST /setup`, then `POST /crawler/start`.
+        pipeline_config.setup_done = Some(auth.watch_may_crawl());
         // Late results need the queue this run starts from (plan Q7).
         pipeline_config.remote_workers = config.cluster.enabled;
         let pipeline = before_pipeline!(Pipeline::start(pipeline_config, store, plugins).await);
@@ -919,6 +925,7 @@ impl Services {
             // The serving index, as `/stats` counts `searchable_torrents`.
             let index = http.search.as_ref().map(|s| s.index.clone());
             let control = paused_now;
+            let auth = api.auth.clone();
             move || {
                 let get = |a: &std::sync::atomic::AtomicU64| a.load(Ordering::Relaxed);
                 let p = monitor.pool_stats();
@@ -940,6 +947,7 @@ impl Services {
                     // X-vpn-bind-ui: the reason only, never the name.
                     // An unknown code still reads as down (`down`).
                     vpn_down: st.vpn.and_then(|v| v.down).map(vpn_reason),
+                    waiting: auth.crawl_wait(),
                 }
             }
         };

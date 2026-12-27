@@ -117,12 +117,15 @@ case "$1" in
   rm) [ "$*" = "rm -f lodestar-docker-proxy" ] && : > "$STUB/proxy_removed"; exit 0 ;;
   run)
     case "$*" in
-      "run --rm -i --network container:gluetun --cap-drop ALL nicolaka/netshoot@sha256:"*" curl -s -m 20 "*)
+      "run --rm -i --log-driver none --network container:gluetun --cap-drop ALL nicolaka/netshoot@sha256:"*" curl -s -m 20 "*)
         case "$*" in
           *"/healthz") [ -n "$API_DOWN" ] && echo 000 || echo 200 ;;
           *"/api/v1/legal/notice") echo "{\"version\":${NOTICE:-1},\"text\":\"...\"}" ;;
           *"-H Content-Type: application/json --data-binary @- http://127.0.0.1:8090/api/v1/setup")
-            cat > "$STUB/setup.json"; echo "${SETUP_CODE:-200}" ;;
+            cat > "$STUB/setup.json"
+            printf 'HTTP/1.1 %s X\r\nset-cookie: lodestar_session=c00kie; HttpOnly\r\n\r\n{"page_value":"pv"}' "${SETUP_CODE:-200}" ;;
+          *"-K - -H Content-Type: application/json -d {\"vpn\":false} http://127.0.0.1:8090/api/v1/crawler/start")
+            cat > "$STUB/crawl-start"; echo "${CRAWL_CODE:-200}" ;;
           *) bad "$*" ;;
         esac ;;
       "run -d --name lodestar-collector-"*)
@@ -586,6 +589,10 @@ class StartBlock(Base):
         self.assertEqual((self.block / "password").stat().st_mode & 0o777, 0o600)
         self.assertNotIn(pw, raw + self.log())  # never in argv or output
         self.assertNotIn("ABCD-0123-4567-89EF", raw + self.log())  # nor the setup token
+        # "Do you use a VPN?": the session goes in on standard input only.
+        self.assertEqual((self.stub / "crawl-start").read_text(),
+                         'header = "Cookie: lodestar_session=c00kie"\nheader = "X-Lodestar-Page: pv"\n')
+        self.assertNotIn("c00kie", raw + self.log())
         args = (self.stub / "collector-lodestar-collector-1.args").read_text()
         for part in ("--network container:gluetun", "--oom-score-adj -500", "--cap-drop ALL", "--read-only",
                      "--security-opt no-new-privileges:true", f"{self.stack}/witness:/witness:ro",
@@ -642,6 +649,11 @@ class StartBlock(Base):
         self.assertEqual((rc, lines), (1, ["ok args_valid", "fail evidence_copied", "fail start_block"]))
         self.assertTrue((self.block / "evidence" / "seg-4" / "result.json").exists())
         self.assertEqual(self.log().count("compose"), 0)
+
+    def test_a_version_that_doesnt_ask_about_a_vpn_starts_too(self):
+        self.args()
+        rc, lines, raw = self.run_script("start-block.sh", CRAWL_CODE=404)
+        self.assertEqual((rc, lines[-1]), (0, "ok start_block"), raw)
 
     def test_a_failed_start_stops_lodestar_and_copy_off_ends_the_block(self):
         self.args()
@@ -726,6 +738,7 @@ class StartBlock(Base):
         cases = {"a changed Legal Notice": ({"NOTICE": 2}, "notice_version"),
                  "no setup token": ({"TOKEN": "none", "TOKEN_WAIT": 0}, "setup_token"),
                  "setup refused": ({"SETUP_CODE": 401}, "setup_done"),
+                 "crawl not started": ({"CRAWL_CODE": 401}, "crawl_started"),
                  "the image won't pull": ({"PULL_FAIL": 1}, "lodestar_image"),
                  "Lodestar outside gluetun's namespace": ({"PARENT": "other"}, "network_parent"),
                  "the API never answers": ({"API_DOWN": 1, "API_WAIT": 0}, "api_up"),

@@ -31,6 +31,8 @@ export interface HealthInput {
 	rangeText: string;
 	/** The VPN guard holds the crawl (`GET /crawler` `vpn_down`): "paused" says why. */
 	vpnDown?: boolean;
+	/** The first crawl waits for the person's answer (`GET /crawler` `waiting`), so does "paused". */
+	waiting?: boolean;
 	locale: string;
 }
 
@@ -79,7 +81,13 @@ export function healthSentence(input: HealthInput): { kind: HealthKind; text: st
 		case 'paused':
 			return {
 				kind,
-				text: `${input.vpnDown ? m.insights_health_vpn_down() : m.insights_health_paused()} ${attention(count, locale)}`
+				text: `${
+					input.waiting
+						? m.insights_health_waiting()
+						: input.vpnDown
+							? m.insights_health_vpn_down()
+							: m.insights_health_paused()
+				} ${attention(count, locale)}`
 			};
 		case 'unknown':
 			return { kind, text: m.insights_health_unknown({ range: rangeText }) };
@@ -110,6 +118,9 @@ const REASONS: Record<string, () => string> = {
 	index_lag: m.insights_overview_health_reason_index_lag
 };
 
+/** The overview's Health, or `waiting`: the first crawl hasn't started. */
+export type HealthNow = Overview['kpi']['health'] | { state: 'waiting'; reason: null };
+
 /**
  * The state beside Pause. The button follows `GET /crawler` and Health the overview, two answers that
  * can come one after the other, so the crawler's decides whether it's paused (the VPN's hold counts).
@@ -117,19 +128,21 @@ const REASONS: Record<string, () => string> = {
 export function healthNow(
 	health: Overview['kpi']['health'],
 	crawler: Pick<CrawlerStatus, 'paused' | 'state'> | undefined
-): Overview['kpi']['health'] {
+): HealthNow {
 	if (!crawler) return health;
+	if (crawler.state === 'waiting') return { state: 'waiting', reason: null };
 	const held = crawler.paused || crawler.state === 'vpn_down';
 	if (held === (health.state === 'paused')) return health;
 	return { state: held ? 'paused' : 'running', reason: null };
 }
 
 /** The process's state and its reason, in words (§10.9.2): beside Pause, and on the printed page. */
-export const healthWords = ({ state, reason }: Overview['kpi']['health']) => ({
+export const healthWords = ({ state, reason }: HealthNow) => ({
 	state: {
 		running: m.insights_overview_health_running,
 		paused: m.insights_overview_health_paused,
-		degraded: m.insights_overview_health_degraded
+		degraded: m.insights_overview_health_degraded,
+		waiting: m.insights_overview_health_waiting
 	}[state](),
 	// "Paused" needs no "The crawler is paused." after it.
 	reason: reason && reason !== 'paused' ? (REASONS[reason]?.() ?? reason) : undefined

@@ -726,6 +726,36 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/crawler/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The question before the first crawl: whether it waits for an answer,
+         *     and what the page that asks it shows. A new instance contacts no DHT
+         *     node, peer or tracker until it's answered.
+         */
+        get: operations["getCrawlStart"];
+        put?: never;
+        /**
+         * Answers the question and starts the first crawl. One call is enough for
+         *     a setup without a browser: `{"vpn": false}` after `POST /setup`. With
+         *     `interface` the crawl is limited to it, which takes a restart:
+         *     `restart_required` is then true, and nothing crawls before. Answered
+         *     already, or never asked: it changes nothing, and `409
+         *     already_answered` says so for an `interface` the crawl isn't limited to.
+         *     Stopping the crawl later is `POST /crawler/pause`.
+         */
+        post: operations["answerCrawlStart"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/digest/preview": {
         parameters: {
             query?: never;
@@ -5048,6 +5078,59 @@ export interface components {
             type: string;
         };
         /**
+         * @description `POST /crawler/start`: the answer. It starts the first crawl.
+         * @example {
+         *       "vpn": false
+         *     }
+         */
+        CrawlAnswer: {
+            /**
+             * @description With `vpn`: the interface to limit the crawl to, saved as
+             *     `crawler.interface`. Without it the crawl uses the usual route, as
+             *     in a container that goes through a VPN container.
+             */
+            interface?: string | null;
+            vpn: boolean;
+        };
+        /**
+         * @description `GET /crawler/start`: the question before the first crawl, "Do you use
+         *     a VPN?", and what helps to answer it.
+         * @example {
+         *       "container": false,
+         *       "interfaces": [],
+         *       "restart_required": false,
+         *       "waiting": false
+         *     }
+         */
+        CrawlStart: {
+            /** @description Lodestar runs in a container. */
+            container: boolean;
+            /**
+             * @description The network interfaces that are up and have an address, likely
+             *     VPNs first. Empty unless `waiting`.
+             */
+            interfaces: {
+                address: string | null;
+                name: string;
+                /**
+                 * @description It looks like a VPN's: a tunnel, not a network card. A guess, to
+                 *     sort by.
+                 */
+                vpn: boolean;
+            }[];
+            /**
+             * @description Answered, and the crawl starts when Lodestar restarts: the answer
+             *     chose an interface, which only a start applies.
+             */
+            restart_required: boolean;
+            /**
+             * @description The question is open: nothing crawls until `POST /crawler/start`
+             *     answers it. False once answered, and on an instance that was never
+             *     asked.
+             */
+            waiting: boolean;
+        };
+        /**
          * @description `event: crawler`: the same counters as the status page and
          *     `/metrics`, sent every 5 s while anyone subscribes.
          * @example {
@@ -5126,6 +5209,11 @@ export interface components {
              *     pill's "VPN down". Never the interface's name.
              */
             vpn_down?: null | ("missing" | "down" | "no_address" | "bind_failed" | "unsupported" | "weak_host_send" | "forwarding" | "host_model_unreadable");
+            /**
+             * @description What the first crawl waits for (`GET /crawler/start`), so nothing
+             *     crawls (`paused` is then true too); absent otherwise.
+             */
+            waiting?: null | ("answer" | "restart");
         };
         /**
          * @description X-vpn-bind: the network interface the crawl is limited to
@@ -5207,7 +5295,12 @@ export interface components {
              */
             since: number;
             /** @enum {string} */
-            state: "running" | "paused" | "vpn_down";
+            state: "running" | "paused" | "vpn_down" | "waiting";
+            /**
+             * @description With `waiting`: whether it's for the answer or for the restart that
+             *     applies it; absent otherwise.
+             */
+            waiting?: null | ("answer" | "restart");
         };
         /** @description `POST /keys`. `Debug` redacts the password. */
         CreateKeyRequest: {
@@ -15064,6 +15157,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CrawlerStatus"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getCrawlStart: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CrawlStart"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    answerCrawlStart: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CrawlAnswer"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CrawlStart"];
                 };
             };
             default: components["responses"]["Error"];

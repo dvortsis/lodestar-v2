@@ -49,13 +49,13 @@ use crate::ApiState;
 use crate::auth;
 use crate::dto::jobs::{BackgroundJob, PurgeJob, PurgePreview, PurgeRequest, PurgeStage};
 pub use crate::dto::ops::{
-    CompanionNeed, CompanionNeedState, ConsentClass, CrawlerIntensity, CrawlerInterface,
-    CrawlerPatch, CrawlerState, CrawlerStatus, CredentialField, CredentialKind, CredentialsPatch,
-    DhtStatus, EgressCounts, EgressLive, EgressRoute, EgressSetting, EgressState, ExternalAddress,
-    FetchStatus, InterfaceState, NetworkCheck, PortMapping, ReachReason, RiskLevel,
-    SamplingBlocked, SocksDns, Source, SourceAgents, SourceAttribution, SourceEgress, SourceHealth,
-    SourceKind, SourceList, SourceNeed, SourcePatch, SourcePriority, SourceSchedule, SourceState,
-    StatsResponse,
+    CompanionNeed, CompanionNeedState, ConsentClass, CrawlAnswer, CrawlStart, CrawlerIntensity,
+    CrawlerInterface, CrawlerPatch, CrawlerState, CrawlerStatus, CredentialField, CredentialKind,
+    CredentialsPatch, DhtStatus, EgressCounts, EgressLive, EgressRoute, EgressSetting, EgressState,
+    ExternalAddress, FetchStatus, FoundInterface, InterfaceState, NetworkCheck, PortMapping,
+    ReachReason, RiskLevel, SamplingBlocked, SocksDns, Source, SourceAgents, SourceAttribution,
+    SourceEgress, SourceHealth, SourceKind, SourceList, SourceNeed, SourcePatch, SourcePriority,
+    SourceSchedule, SourceState, StatsResponse,
 };
 use crate::error::{ApiError, ApiResult, internal};
 use crate::events::EventHub;
@@ -73,6 +73,8 @@ type Hub = Option<Extension<Arc<EventHub>>>;
     stats,
     crawler,
     patch_crawler,
+    crawl_start,
+    answer_crawl_start,
     pause,
     resume,
     sources,
@@ -103,6 +105,12 @@ pub trait OpsApi: Send + Sync + fmt::Debug {
     /// `None` (the default) for any route.
     fn crawler_interface(&self) -> Option<CrawlerInterface> {
         None
+    }
+    /// Whether this process runs in a container, and the network
+    /// interfaces the crawl could be limited to, for the first crawl's
+    /// question. Reads the system, so it's called off the async threads.
+    fn network_here(&self) -> (bool, Vec<FoundInterface>) {
+        (false, Vec::new())
     }
     /// Torrents in the store, from the count the process keeps (as
     /// `/stats`'s `stored_torrents`): no store read. `None` (the default)
@@ -356,6 +364,7 @@ pub fn routes() -> Router<ApiState> {
         Router::new()
             .route("/stats", get(stats))
             .route("/crawler", get(crawler).patch(patch_crawler))
+            .route("/crawler/start", get(crawl_start).post(answer_crawl_start))
             .route("/crawler/pause", post(pause))
             .route("/crawler/resume", post(resume))
             .route("/sources", get(sources))
@@ -411,6 +420,7 @@ async fn status(s: &ApiState) -> ApiResult<CrawlerStatus> {
     let vpn_down = interface
         .as_ref()
         .is_some_and(|i| i.state == InterfaceState::Down);
+    let waiting = s.auth.crawl_wait();
     Ok(CrawlerStatus {
         dht: rt.dht,
         fetch: rt.fetch,
@@ -419,7 +429,10 @@ async fn status(s: &ApiState) -> ApiResult<CrawlerStatus> {
         intensity_env,
         paused,
         since: rt.since,
-        state: if vpn_down {
+        waiting,
+        state: if waiting.is_some() {
+            CrawlerState::Waiting
+        } else if vpn_down {
             CrawlerState::VpnDown
         } else if paused {
             CrawlerState::Paused
@@ -505,6 +518,142 @@ pub(crate) async fn patch_crawler(
     save(&s, hub, "intensity", value).await?;
     ops.sync_crawler().await;
     status(&s).await.map(Json)
+}
+
+/// The question before the first crawl: whether it waits for an answer,
+/// and what the page that asks it shows. A new instance contacts no DHT
+/// node, peer or tracker until it's answered.
+#[utoipa::path(
+    operation_id = "getCrawlStart",
+    get,
+    path = "/crawler/start",
+    tag = "crawler",
+    responses((status = 200, body = CrawlStart))
+)]
+pub(crate) async fn crawl_start(State(s): State<ApiState>) -> ApiResult<Json<CrawlStart>> {
+    // An answer being given ends first: a page whose reply got lost asks
+    // here what holds.
+    let _turn = s.auth.answering.lock().await;
+    start_view(&s).await.map(Json)
+}
+
+async fn start_view(s: &ApiState) -> ApiResult<CrawlStart> {
+    let ops = ops(s)?;
+    let waiting = s.auth.crawl_question_open();
+    let (container, mut interfaces) = tokio::task::spawn_blocking(move || ops.network_here())
+        .await
+        .map_err(internal)?;
+    if !waiting {
+        interfaces.clear();
+    }
+    interfaces.sort_by(|a, b| (!a.vpn, &a.name).cmp(&(!b.vpn, &b.name)));
+    Ok(CrawlStart {
+        waiting,
+        restart_required: s.auth.crawl_waits_for_restart(),
+        container,
+        interfaces,
+    })
+}
+
+/// Answers the question and starts the first crawl. One call is enough for
+/// a setup without a browser: `{"vpn": false}` after `POST /setup`. With
+/// `interface` the crawl is limited to it, which takes a restart:
+/// `restart_required` is then true, and nothing crawls before. Answered
+/// already, or never asked: it changes nothing, and `409
+/// already_answered` says so for an `interface` the crawl isn't limited to.
+/// Stopping the crawl later is `POST /crawler/pause`.
+#[utoipa::path(
+    operation_id = "answerCrawlStart",
+    post,
+    path = "/crawler/start",
+    tag = "crawler",
+    request_body = CrawlAnswer,
+    responses((status = 200, body = CrawlStart))
+)]
+pub(crate) async fn answer_crawl_start(
+    State(s): State<ApiState>,
+    hub: Hub,
+    headers: HeaderMap,
+    JsonBody(body): JsonBody<CrawlAnswer>,
+) -> ApiResult<Json<CrawlStart>> {
+    same_origin_json(&headers)?;
+    let ops = ops(&s)?;
+    let chosen = body.interface.filter(|i| !i.is_empty());
+    if chosen.is_some() && !body.vpn {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "interface_without_vpn",
+            "An interface goes with \"vpn\": true. Leave it out to crawl over any connection.",
+        ));
+    }
+    // In a task of its own, so a client that goes away can't leave an
+    // answer half given: it runs to its end and keeps its turn until then.
+    tokio::spawn(answer(s, hub, ops, body.vpn, chosen))
+        .await
+        .map_err(internal)?
+        .map(Json)
+}
+
+async fn answer(
+    s: ApiState,
+    hub: Hub,
+    ops: Arc<dyn OpsApi>,
+    vpn: bool,
+    chosen: Option<String>,
+) -> ApiResult<CrawlStart> {
+    // One answer at a time: another's interface mustn't be saved between
+    // this one's look at it and its release of the crawl.
+    let _turn = s.auth.answering.lock().await;
+    let running = ops.crawler_interface().map(|i| i.interface);
+    let mut mine = false;
+    if s.auth.crawl_question_open() {
+        // The interface first: an answer without it could crawl over the
+        // usual route.
+        if let Some(name) = &chosen {
+            save(&s, hub, "interface", Value::String(name.clone())).await?;
+        }
+        // One saved now, or in Settings before the answer, applies at the
+        // next start: until then this process would crawl without it.
+        let now = saved_interface(&s).await? == running;
+        let auth = s.auth.clone();
+        mine = tokio::task::spawn_blocking(move || auth.answer_first_crawl(vpn, now))
+            .await
+            .map_err(internal)?
+            .map_err(|e| auth::auth_error(e, "vpn"))?;
+        ops.sync_crawler().await;
+    }
+    if !mine && chosen.is_some() {
+        // Answered before. Never a success for an interface the crawl isn't
+        // limited to, now or from the restart it waits for.
+        let limited = if s.auth.crawl_waits_for_restart() {
+            saved_interface(&s).await?
+        } else {
+            running
+        };
+        if limited != chosen {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "already_answered",
+                "This was answered before, and the crawl isn't limited to that interface. Choose \
+                 it in Settings, under Crawler, then restart Lodestar.",
+            ));
+        }
+    }
+    start_view(&s).await
+}
+
+/// The registry's `crawler.interface`; `None` for any route.
+async fn saved_interface(s: &ApiState) -> ApiResult<Option<String>> {
+    let settings = registry(s)?;
+    let values = tokio::task::spawn_blocking(move || settings.section("crawler"))
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| internal("settings: no crawler section"))?;
+    let value = values
+        .fields
+        .get("interface")
+        .and_then(|f| f.value.as_str().map(str::to_owned));
+    Ok(value.filter(|i| !i.is_empty()))
 }
 
 async fn set_paused(

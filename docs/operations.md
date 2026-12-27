@@ -211,8 +211,25 @@ steps, and `packaging/windows/README.md` for every option.
 4. The token is generated fresh at each start while no admin exists, and is
    not stored. Once the admin password is set, no token is printed or needed.
 
-The crawler starts once setup is done. There is no wait after a start: sampling begins once the DHT has found its first nodes, and the index still grows over days and weeks.
-Search remains available. The development behavior that waits for setup before starting the crawler is not in this release.
+5. Answer **Do you use a VPN?** (newer than v0.6.1). Until then Lodestar contacts no DHT node, peer or tracker. v0.6.1 doesn't ask, and starts crawling once the password is set.
+
+There is no wait after that: sampling begins once the DHT has found its first nodes, and the index still grows over days and weeks. An installation from before the question never gets it, and keeps crawling after the update.
+
+**Setting up without a browser** takes one more call (newer than v0.6.1). After `POST /api/v1/setup`, send its session cookie, and its `page_value` in the `X-Lodestar-Page` header, with:
+
+```sh
+printf 'header = "Cookie: %s"\nheader = "X-Lodestar-Page: %s"\n' "$COOKIE" "$PAGE_VALUE" |
+  curl -K - -H 'Content-Type: application/json' -d '{"vpn": false}' http://127.0.0.1:8090/api/v1/crawler/start
+```
+
+The session goes in on standard input, so other users of the computer can't read it in the list of running programs.
+
+- `{"vpn": false}` starts crawling over the usual route.
+- `{"vpn": true}` does too: use it when the whole container or computer goes through a VPN.
+- `{"vpn": true, "interface": "wg0"}` limits the crawl to that interface. The answer has `"restart_required": true`: restart Lodestar, and crawling starts then.
+- `GET /api/v1/crawler/start` says whether Lodestar still waits, and lists the interfaces it found.
+- Once it's answered, the call changes nothing. For an interface that the crawl isn't limited to, it answers `409` (`already_answered`): change **VPN interface** in **Settings → Crawler** instead.
+- A version up to v0.6.1 answers `404`, and crawls without the call.
 
 ## 4. Networking
 

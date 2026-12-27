@@ -140,6 +140,11 @@ impl Server {
         };
         assert!(r.starts_with("HTTP/1.0 200"), "{r}");
         s.cookie = session::of(&r);
+        if first {
+            // No source runs before this answer.
+            let r = s.post("/api/v1/crawler/start", r#"{"vpn":false}"#);
+            assert!(r.starts_with("HTTP/1.0 200"), "{r}");
+        }
         s
     }
 
