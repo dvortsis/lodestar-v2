@@ -75,10 +75,12 @@ use crate::{InfoHash, Store};
 pub mod backups;
 pub mod claims;
 mod follow;
+mod imports;
 pub(crate) use follow::Raw;
 pub use follow::unreadable_choices;
 mod purges;
 
+pub(crate) use imports::{JobKey, record_removal};
 pub(crate) use purges::{PURGED_NETWORK_KEY, PURGED_WORKER_KEY, record_purge};
 
 /// Snapshots are kept this many days after they were taken.
@@ -1108,14 +1110,16 @@ impl Store {
             ));
         }
         // A purge older than every snapshot it could match is done with.
-        let old_purges = format!("{}%", crate::sources::PURGED_KEY);
-        if let Err(e) = self.conn.execute(
-            "DELETE FROM settings WHERE key LIKE ?1 AND typeof(value) = 'integer' AND value < ?2",
-            params![old_purges, now.saturating_sub(JOURNAL_SECS)],
-        ) {
-            report
-                .warnings
-                .push(format!("dropping old source purge records failed: {e}"));
+        for prefix in [crate::sources::PURGED_KEY, imports::REMOVED_KEY] {
+            if let Err(e) = self.conn.execute(
+                "DELETE FROM settings
+                 WHERE key LIKE ?1 AND typeof(value) = 'integer' AND value < ?2",
+                params![format!("{prefix}%"), now.saturating_sub(JOURNAL_SECS)],
+            ) {
+                report
+                    .warnings
+                    .push(format!("dropping old purge records failed: {e}"));
+            }
         }
         // A walk left for a snapshot that's gone, or replaced, is dropped.
         if let Some((path, taken_at, _)) = &self.snapshot_marks.3
@@ -2050,7 +2054,13 @@ fn purge_one(
     let raise = carry.is_some() && due.iter().any(claims::Due::mark_behind);
     // Source, tier and worker purges it has no done marker for ([`purges`]):
     // a rollback's copy, whose time isn't known, every one.
-    let purges_due = purges::due(&conn, &live.purged_sources, &live.records, snap.taken_at)?;
+    let purges_due = purges::due(
+        &conn,
+        store,
+        &live.purged_sources,
+        &live.records,
+        snap.taken_at,
+    )?;
     let carry_records =
         carry.is_some() && (live.records.next_floor.is_some() || !live.records.begun.is_empty());
     // Pair records in the plain form (V19 to V25): trimmed only against

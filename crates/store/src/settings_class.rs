@@ -105,6 +105,7 @@ const KEYS: &[(&str, Class)] = &[
     // Which of your rules couldn't be read, by the rules' own ids.
     ("filter.stand_ins", choice(V0_6_0, Nothing)),
     // `purges` carries these.
+    ("imports.removed.", Carried),
     ("networks.purged.", Carried),
     ("sources.purged.", Carried),
     ("sources.purging.", Carried),

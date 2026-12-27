@@ -38,6 +38,7 @@ todo = "warn"
 chunks_exact_to_as_chunks = "allow"
 
 [dev-dependencies]
+rusqlite = { version = "0.41.1", features = ["hooks"] }
 encoding_rs = "0.8.35"
 lodestar-bencode.workspace = true
 proptest = "1.11.0"

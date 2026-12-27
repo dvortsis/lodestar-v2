@@ -234,6 +234,23 @@ fn job(config: &Config, id: i64) -> ImportJob {
         .unwrap()
 }
 
+/// A removal that fails says that it isn't finished and what to do.
+#[test]
+fn a_failed_removal_says_to_run_it_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("lodestar.db"), Default::default()).unwrap();
+    match remove_all(&mut store, 1) {
+        Err(Failure::Failed(m)) => assert!(
+            m.starts_with("job 1: ")
+                && m.ends_with(
+                    ". The removal isn't finished. Run the same command again to finish it."
+                ),
+            "{m}"
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn a_magnetico_pilot_runs_pauses_resumes_and_is_removed() {
     let dir = tempfile::tempdir().unwrap();

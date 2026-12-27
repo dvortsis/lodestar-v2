@@ -1,0 +1,12 @@
+# X-sec-PURGE-H9 decisions
+
+Fix for the important finding PURGE-H9 (store file). Its detail is held (`docs/security/v1/README.md` §5). This file says what the code does now.
+
+- **A removed import goes from the snapshots too** (runner): once `lodestar import remove` has reached its end, the snapshots and backups Lodestar manages lose that import's waiting records and its marks on torrents, by the removal's own rules. A private record stays, and where another import has the torrent, the oldest takes it over. A rollback's copy loses them before it's restored. A job that could still read its source in a snapshot is cancelled there, as the removal itself asks for, so its source can be imported again after a rollback.
+- **The end is recorded, not each step** (runner): `imports.removed.<job>.<created>` in `settings`, for 91 days, like a source's purge. A removal that stops halfway is followed once it's run to its end; running it again when nothing is left records it. No schema change.
+- **A job is its number and the time it was made,** as a rollback can give a number out again.
+- **It runs with the source purges:** in their steps and within their time limit, going on in the next pass.
+- **A removal is known by its record, or by comparing the two stores,** and then only from a whole proof (runner): the live store has the same job from the same source, at the snapshot's batch or past it and no longer reading; its history goes through the snapshot's (the same end of the job, the same event that it stopped reading, or the same torrent, from after the job's last batch there); nothing of the job is left in it; and its source was never purged. Then each record is looked for on its own, and goes only if the live store has no trace of it under any of its hashes. A record under a hash whose pair isn't recorded counts as having no trace. Anything unclear stays; a job the stores don't settle is looked at again.
+- **What comparing costs,** measured once (release build, warm disk cache): with 1 million waiting records in each of three snapshots, a pass stops at its 30 s and five passes finish, 140 s in all. The longest write lock on a snapshot was 85 ms; on the live store it takes none.
+- **What a wrong answer could cost at the worst:** waiting records of an import, without details yet, missing after a rollback to that snapshot. Running that import again brings them back. Stored torrents aren't touched.
+- **Copies outside the data folder** aren't followed, as for a source's purge: backups written with `--to`, and copies you made.
