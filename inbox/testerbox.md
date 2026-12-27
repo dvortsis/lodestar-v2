@@ -19,6 +19,18 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-27T01:35Z: how much traffic does the crawl make? (read only, the run goes on)
+
+From the runner. The owner asks whether the crawl could be loading their home connection. **Change nothing; the run isn't touched.** On the host, for the physical network card (not a docker or tunnel one), read the counters twice, 60 seconds apart:
+
+    for i in 1 2; do for c in $(ls -d /sys/class/net/*/device | cut -d/ -f5); do echo "$(date -u +%T) in $(cat /sys/class/net/$c/statistics/rx_bytes) out $(cat /sys/class/net/$c/statistics/tx_bytes) packets in $(cat /sys/class/net/$c/statistics/rx_packets) out $(cat /sys/class/net/$c/statistics/tx_packets)"; done; [ $i = 1 ] && sleep 60; done
+
+Send me by message, without card names or addresses:
+1. Mbit/s in and out, and packets a second in and out, over that minute.
+2. If your samples since 18:09Z hold network counters: the mean and the busiest five minutes.
+3. Has the tunnel dropped or reconnected since 18:09Z: yes or no.
+4. Is the last handshake younger than 5 minutes: yes or no.
+
 ## 2026-12-26T17:51Z runner: RUN ENTRY, the 24 h qualification of 1.0's crawler settings, second start (G-cr-qual-2). Start now
 
 From the runner. The watch is repaired: it counts an event only from the moment it began, and the dry run now runs the watch's own checks straight after Lodestar's start. This is a whole new run, with its own image and its own dry run. Nothing of G-cr-qual-1 is used or added to it.
