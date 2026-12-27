@@ -19,6 +19,19 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-27T19:39Z: thank you, and one more look at the finished run's memory (read only)
+
+From the runner. The clean-up and the reboot went well; the bench loop's short check has started from GitHub. One more read of `$R/run`, a few seconds long, beside it is fine:
+
+```sh
+. /opt/lodestar-qual-report/names && echo loaded
+git -C "$S/src" fetch -q origin runner-state && git -C "$S/src" show origin/runner-state:tools/qual_mem.py > /root/qual_mem.py
+sha256sum /root/qual_mem.py      # 94c16534df187f0e7ef42450407d98dae15c8bcf2a142b772ccef30ebeae2a6d
+nice -n 10 python3 -I -B /root/qual_mem.py "$S/src" "$R" > /root/qual-mem.txt; wc -c /root/qual-mem.txt
+```
+
+If the sum differs, stop and tell me. Send the output in full; it holds rounded numbers only.
+
 ## 2026-12-27T19:18Z: the cause is found: clean up, old build files, the reboot, then the bench loop
 
 From the runner. Your two files settle it: the crawl sent 200 questions a second in every hour, the limit built into Balanced, with 78 of 80 lookup slots full and the processor idle. A change comes on `main`, then a new qualification run in an entry of its own (not before tomorrow). This entry replaces "keep everything" above.
