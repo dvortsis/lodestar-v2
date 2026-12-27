@@ -13,6 +13,10 @@ evidence (the leak tests, the watch, the build and the exit) and the order of ju
   4. a line couldn't be measured            NO VERDICT
   5. otherwise                              PASS
 
+The release candidate's run (an entry called G-v1-crawl-<n>) is judged by the same rules and
+lines. It runs as shipped: no crawler setting may come from outside, and the preset and the
+switches it shows must be those of the qualification that passed, which qual.json names.
+
 REPORT_DIR holds:
   qual.json         {schema: 1, kind: "cr_qual_run", entry_id, preset, commit, image_id,
                     tools_commit, notice_version, fresh_folder, written_utc}, written by qual.sh
@@ -51,6 +55,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import analyze_cr  # noqa: E402
 import analyze_cr0  # noqa: E402
 
+collect = analyze_cr.collect
 PASS, FAIL, NO_VERDICT = "PASS", "FAIL", "NO VERDICT"
 EXIT = {PASS: 0, FAIL: 3, NO_VERDICT: 4}
 WITHHELD = 5
@@ -156,6 +161,7 @@ INVALID = {
     "records_dont_match": "the records aren't all of one run",
     "vpn_container_changed": "the VPN container changed, stopped or wasn't recorded during the run",
     "exit_code_unknown": "how Lodestar's process ended isn't known",
+    "settings_from_outside": "a crawler setting was given from outside, so the candidate didn't run as shipped",
     "settings_not_confirmed": "the evidence doesn't show the settings under test were in effect",
     "store_not_shown_fresh": "the first count of torrents is missing, or too high for a new library",
     "wrong_image": "another image ran",
@@ -176,7 +182,7 @@ FINDINGS = {
 }
 # The run wasn't of the candidate, so not even a crash counts against it.
 NOT_THE_CANDIDATE = {"run_record_unusable", "records_dont_match", "wrong_image", "wrong_commit", "rehearsal",
-                     "segment_void", "settings_not_confirmed"}
+                     "segment_void", "settings_not_confirmed", "settings_from_outside"}
 # Each of these must be there and ok before anything counts for or against the candidate.
 SETTINGS_SHOWN = {"declared_preset", "declared_switches", "safe_restart_on"}
 SETTINGS_CHECKS = {"declared_preset", "declared_switches", "safe_restart_on", "preset_stayed_declared",
@@ -196,6 +202,8 @@ NOTES = {
 NEXT = {
     "promote_balanced": "CR-COMB makes the Balanced preset with these switches the default",
     "promote_aggressive": "CR-COMB makes the Aggressive preset with these switches the default",
+    "gates_met": "the runner records it for G-v1-crawler and G-v1-soak-linux",
+    "new_candidate": "a fix, then a new release candidate and a fresh run",
     "runner_confirms": "the runner looks at why Lodestar had to be killed, before this result counts",
     "runner_decides": "the runner decides: a line that a recommendation needs wasn't measured",
     "aggressive_24h": "recommended: Aggressive, alone, for 24 h, as a new entry once the owner has agreed",
@@ -203,6 +211,7 @@ NEXT = {
     "fix_then_qualify": "a fix, then a fresh qualification; Aggressive isn't run",
     "owner_choice": "the owner chooses, with both presets' figures",
     "new_entry": "a new entry from the runner, and a new VPN login; nothing is retried by itself",
+    "new_run": "a new entry from the runner; nothing is retried by itself",
     "runner_diagnosis": "the runner diagnoses the cause; until then there's no verdict",
 }
 LINES = {
@@ -260,6 +269,37 @@ def known_format(doc):
     return type(doc.get("schema")) is int and doc["schema"] == 1  # `true` is no format number
 
 
+CANDIDATE = "G-v1-"
+
+
+def switches_known(value):
+    return isinstance(value, dict) and set(value) == set(collect.SWITCH_ENV) and all(isinstance(v, bool) for v in value.values())
+
+
+def qualified(report):
+    """What the qualification in the folder `report` had in effect, or None unless it passed:
+    {commit, entry_id, preset, switches}, the switches as the running process showed them."""
+    said, qual, run = (read_json(Path(report) / name) for name in ("verdict/verdict.json", "qual.json", "run/run.json"))
+    qual = check_qual(qual)
+    switches = ((run or {}).get("config") or {}).get("effective_switches")
+    if (said is None or qual is None or qual["entry_id"].startswith(CANDIDATE) or said.get("verdict") != PASS
+            or said.get("next") not in (f"promote_{qual['preset']}", "runner_confirms") or not switches_known(switches)
+            or any(said.get(k) != qual[k] for k in ("entry_id", "commit", "image_id", "preset"))
+            or run.get("commit") != qual["commit"] or switches != {**SWITCHES, "safe_restart": True}):
+        return None
+    return {"commit": qual["commit"], "entry_id": qual["entry_id"], "preset": qual["preset"], "switches": switches}
+
+
+def check_qualified(doc):
+    """The candidate's `qualified` field is whole; for a qualification run there must be none."""
+    had = doc.get("qualified")
+    if not str(doc.get("entry_id")).startswith(CANDIDATE):
+        return "qualified" not in doc
+    return (isinstance(had, dict) and had.get("preset") == doc.get("preset") and switches_known(had.get("switches"))
+            and QUALIFICATION.fullmatch(str(had.get("entry_id"))) is not None
+            and re.fullmatch(r"[0-9a-f]{40}", str(had.get("commit"))) is not None)
+
+
 def check_qual(doc):
     """qual.json, or None when any field isn't exactly what qual.sh writes."""
     if (doc is None or not known_format(doc) or doc.get("kind") != "cr_qual_run"
@@ -269,7 +309,8 @@ def check_qual(doc):
             or not isinstance(doc.get("preset"), str) or doc["preset"] not in ARM
             or re.fullmatch(r"[0-9a-f]{40}", str(doc.get("commit"))) is None
             or re.fullmatch(r"sha256:[0-9a-f]{64}", str(doc.get("image_id"))) is None
-            or utc(doc.get("written_utc")) is None or not isinstance(doc.get("fresh_folder"), bool)):
+            or utc(doc.get("written_utc")) is None or not isinstance(doc.get("fresh_folder"), bool)
+            or not check_qualified(doc)):
         return None
     return doc
 
@@ -429,6 +470,13 @@ def settings_as_declared(run, preset):
             and not (run.get("config") or {}).get("unknown_switch_env"))
 
 
+def as_shipped(run):
+    """Whether nothing outside set the preset or a switch: every one is the program's default."""
+    config = run.get("config") or {}
+    return (config.get("env_preset") == "unset" and isinstance(config.get("switch_env"), dict)
+            and set(config["switch_env"]) == set(collect.SWITCH_ENV) and set(config["switch_env"].values()) == {"unset"})
+
+
 def mismatched(evidence, rows):
     """Whether the records can't all be of one run: the entry's id, the process, the times, the
     number of readings and the leak logs' hashes have to agree. A record that's missing or
@@ -484,11 +532,11 @@ def exit_problems(rows, uplink):
     return sorted(out)
 
 
-def arm_entry(preset, digest):
+def arm_entry(preset, digest, switches=None):
     """The declaration entry analyze_cr.py judges the arm against. Its own declaration schema
     needs round 1's 8 vCPUs, comparator and registry digest, so it's built here; the image is
     checked by id in `invalid_reasons`, and `digest` only restates what Docker reported."""
-    return {**PLACEMENT, "arm": ARM[preset], "role": "candidate", "preset": preset, "switches": dict(SWITCHES),
+    return {**PLACEMENT, "arm": ARM[preset], "role": "candidate", "preset": preset, "switches": dict(SWITCHES) if switches is None else {k: v for k, v in switches.items() if k != "safe_restart"},
             "exit": "X", "image_digest": digest}
 
 
@@ -594,11 +642,14 @@ def decide(failed, invalid, lines):
     return PASS, 5
 
 
-def next_step(verdict, preset, failed, invalid, lines):
+def next_step(verdict, preset, failed, invalid, lines, candidate=False):
+    if candidate and verdict != NO_VERDICT:
+        return "gates_met" if verdict == PASS else "new_candidate"
     if verdict == PASS:
         return f"promote_{preset}"
     if verdict == NO_VERDICT:
-        return "runner_diagnosis" if "cause_unclear" in invalid else "new_entry"
+        # A candidate's run keeps the VPN connection, so another needs no login.
+        return "runner_diagnosis" if "cause_unclear" in invalid else "new_run" if candidate else "new_entry"
     if preset == "aggressive":
         return "owner_choice"
     if failed:
@@ -674,6 +725,9 @@ def judge(evidence, diagnosed=None):
         invalid.add("end_record_unusable")
     if evidence["received_nothing"]:
         invalid.add("vpn_silent")
+    candidate = qual is not None and qual["entry_id"].startswith(CANDIDATE)
+    if candidate and not as_shipped(evidence["run"] or {}):
+        invalid.add("settings_from_outside")
     if evidence["settings_as_declared"] is False:
         invalid.add("settings_not_confirmed")
     trouble = evidence["received_nothing"] or bool(watch and pause_stop(watch["pauses"])) or evidence["vpn_container"] is False or bool(
@@ -747,7 +801,7 @@ def judge(evidence, diagnosed=None):
     health = evidence["health"]
     if health and health["failed"]:
         notes.add("health_checks_failed")
-    following = next_step(verdict, preset, failed, invalid, lines)
+    following = next_step(verdict, preset, failed, invalid, lines, candidate)
     if killed and verdict == PASS:
         following = "runner_confirms"
     if lines and step < 3:  # nothing here was judged, so nothing here reads as met or missed
@@ -780,7 +834,8 @@ def judge(evidence, diagnosed=None):
 # ----------------------------------------------------------------- what may leave the machine
 TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?Z")
 CHECK = re.compile(r"[A-Za-z0-9_]{1,64}")
-KEYED = {"entry_id": re.compile(r"G-cr-qual-[0-9]{1,3}"),
+QUALIFICATION = re.compile(r"G-cr-qual-[0-9]{1,3}")
+KEYED = {"entry_id": re.compile(r"G-(cr-qual|v1-crawl)-[0-9]{1,3}"),
          "commit": re.compile(r"[0-9a-f]{40}"), "tools_commit": re.compile(r"[0-9a-f]{40}"), "image_id": re.compile(r"sha256:[0-9a-f]{64}"),
          "window_start_utc": TIME, "window_end_utc": TIME}
 WORDS = (set(EXIT) | set(ARM) | set(INVALID) | set(FINDINGS) | set(NOTES) | set(NEXT) | set(FAILURES)
@@ -861,7 +916,8 @@ def load(root):
         out["health"] = {"readings": len(rows), "failed": failed, "share": failed / len(rows)} if rows else None
         out["exit"] = exit_problems(rows, (run.get("network_identity") or {}).get("uplink_hash"))
         out["segment"] = analyze_cr.analyze_segment(
-            run_dir, None, {"arms": [arm_entry(qual["preset"], run.get("image_digest"))]})
+            run_dir, None, {"arms": [arm_entry(qual["preset"], run.get("image_digest"),
+                                                (qual.get("qualified") or {}).get("switches"))]})
     except Exception:  # noqa: BLE001: malformed evidence of any shape is unreadable, never a verdict
         out["segment"] = None
         return out

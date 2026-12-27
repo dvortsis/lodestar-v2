@@ -207,7 +207,7 @@ systemd-run --collect --unit=cr-qual -p TimeoutStopSec=600 -p ExecStopPost="-/bi
 After about 15 minutes:
 
 ```sh
-cat "$R/qual.log"      # ok preflight, ok leak1, ok guard_held, ok lodestar_healthy, ok setup_done, ok crawling
+cat "$R/qual.log"      # ok preflight, ok leak1, ok guard_held, ok lodestar_healthy, ok setup_done, ok crawler_running, ok crawling
 ```
 
 - **`ExecStopPost`** stops Lodestar even if the script itself is killed.
