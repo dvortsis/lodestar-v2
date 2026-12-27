@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-27T03:40:05Z",
+  "updated_at": "2026-12-27T06:39:53Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-27T03:40:05Z",
+  "last_heartbeat": "2026-12-27T06:39:53Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -9534,11 +9534,11 @@
         "status": "watch; act if it repeats in CI"
       }
     ],
-    "last_heartbeat_note": "Main green at 73c200a0; e697cca3 (#1828) and 0b31917b (#1830) running. In work: first setup's VPN question (#1829), the rollback fix, the health check (#1831). The full long run was started by hand and runs. The 24-hour crawl runs without a failure.",
+    "last_heartbeat_note": "Main green at 42174d89; 2b0f1ea7 (#1829) running. Merged since the last note: #1831, #1829. The rollback fix comes next, then the two filter changes. The long run's chaos and relevance part passed; its fuzz part runs. The 24-hour crawl is past half without a failure.",
     "last_green": {
-      "commit": "73c200a0e055b984aee63de55d4f517544fced68",
-      "at": "2026-12-27T03:40Z",
-      "note": "#1827; every workflow green"
+      "commit": "42174d89de713c30b8d53d5e9a5cfbba77a2e5bc",
+      "at": "2026-12-27T06:39Z",
+      "note": "#1831; every workflow green"
     }
   },
   "ops": [
@@ -11940,14 +11940,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-27T03:40:05Z",
+    "updated": "2026-12-27T06:39:53Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-filter17-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "The owner has answered: FILTER-17's fix, then the review says where a held text came from",
+        "doing": "FILTER-17's fix and the review's note on a held text; both written, waiting for the rollback fix",
         "since": "2026-12-26T21:55:32Z",
         "status": "active",
         "owner": "runner",
@@ -11969,7 +11969,7 @@
         "slice": "X-vs-bitmagnet-testerbox",
         "role": "build",
         "agent": "claude",
-        "doing": "Rests until testerbox's 24-hour result; then the comparison with bitmagnet",
+        "doing": "The candidate's 24-hour test is ready; pushed when testerbox's run has ended",
         "since": "2026-12-27T00:42:15Z",
         "status": "active",
         "owner": "runner",
@@ -11988,11 +11988,11 @@
       },
       {
         "slot": 5,
-        "slice": "X-healthz-sources",
+        "slice": "M8-DOC-3b",
         "role": "build",
         "agent": "claude",
-        "doing": "The health check counts only what Lodestar itself needs; then rests until the guide's last piece",
-        "since": "2026-12-27T03:40:05Z",
+        "doing": "The health check is merged; rests until the guide's last piece at the candidate",
+        "since": "2026-12-27T06:39:53Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAUYRtDGSa1h77KTLN"
@@ -12002,7 +12002,7 @@
         "slice": "X-sec-SD-15",
         "role": "build",
         "agent": "claude",
-        "doing": "A rollback puts back the library, not the choices",
+        "doing": "A rollback puts back the library, not the choices: last two small fixes, then the PR",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
@@ -12016,18 +12016,18 @@
         "doing": "Merged; rests until there is work 1.0 needs",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
-        "since": "2026-12-26T21:55:32Z",
+        "since": "2026-12-27T06:39:53Z",
         "status": "idle"
       },
       {
         "slot": 8,
-        "slice": "X-setup-vpn-first",
+        "slice": "X-rollback-guide",
         "role": "build",
         "agent": "claude",
-        "doing": "First setup asks about a VPN before the first crawl",
+        "doing": "The guide's part on rollbacks; ready, waits for the rollback fix",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
-        "since": "2026-12-26T21:55:32Z",
+        "since": "2026-12-27T06:39:53Z",
         "status": "active"
       }
     ]
@@ -12170,7 +12170,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-27T03:40:05Z",
+  "heartbeat": "2026-12-27T06:39:53Z",
   "updated": "2026-12-24T05:39:52Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
@@ -13308,5 +13308,5 @@
     "state": "handed back to the runner at 2026-12-13T04:48:40Z; Duet builds paused on the owner's word (2026-12-13T02:54Z)",
     "at": "2026-12-13T04:32Z"
   },
-  "last_heartbeat_note": "Main green at 73c200a0; e697cca3 (#1828) and 0b31917b (#1830) running. In work: first setup's VPN question (#1829), the rollback fix, the health check (#1831). The full long run was started by hand and runs. The 24-hour crawl runs without a failure."
+  "last_heartbeat_note": "Main green at 42174d89; 2b0f1ea7 (#1829) running. Merged since the last note: #1831, #1829. The rollback fix comes next, then the two filter changes. The long run's chaos and relevance part passed; its fuzz part runs. The 24-hour crawl is past half without a failure."
 }

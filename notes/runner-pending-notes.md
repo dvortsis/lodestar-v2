@@ -1305,3 +1305,11 @@ Answering the runner's four questions from the audit, each with its recommendati
 - 2026-12-27T03:31Z: #1830 X-gates-keep-cause merged (0b31917b). Full Gates v1 run started by hand on main after it.
 - 2026-12-27T03:31Z: X-sec-SD-15 reviewed fresh at 4d5b8123: nothing blocking; one round more of small points.
 - 2026-12-27T03:32Z: #1831 X-healthz-sources read and approved at eb68a2c6. 1.0 release note: the health check no longer turns red for a source other than the crawler. Crawl's path: only a mark when a source is stopped, and what /healthz reads.
+- 2026-12-27T04:06Z: X-claim-origin-shown written (store V30, stacked on X-filter17-fix), texts approved; size limits granted at CI's figure + 100 B (Filters dialogs, Filters review queue, new Filters drops on a listing).
+- 2026-12-27T04:14Z: #1831 X-healthz-sources merged (42174d89).
+- 2026-12-27T05:07Z: #1829 X-setup-vpn-first read and approved at 825259c6; the question's size entry 10,899 B. Small leftover for X-rollback-guide: a second lost reply after 'the question is closed' should say that it isn't known (VpnQuestion.svelte).
+- 2026-12-27T05:18Z: X-sec-SD-15's second round pushed at 045b76b3; the same reviewer reads the difference.
+- 2026-12-27T05:55Z: #1829 X-setup-vpn-first merged (2b0f1ea7). 1.0 release note: a scripted setup sends the answer (POST /api/v1/crawler/start) or crawling stays stopped.
+- 2026-12-27T05:56Z: X-sec-SD-15's second read at 045b76b3: nothing blocking, two small fixes, then the PR.
+- 2026-12-27T06:10Z: G-cr-qual-2 at 12 h: active, no failure, Lodestar 475 MiB with swap, 337 GiB free; next message at the end (about 19:10Z).
+- 2026-12-27T06:29Z: the testerbox sheets' part 2 (candidate mode, setup's VPN answer) ready locally with slot 3; PR after G-cr-qual-2's end. Run entries for builds from main say Legal Notice version 7 from now on.
