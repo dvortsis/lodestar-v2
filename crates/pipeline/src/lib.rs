@@ -1169,7 +1169,13 @@ impl Pipeline {
                     &gates,
                     || *stop.borrow() || stop.has_changed().is_err(),
                     FILL_RETRY_FIRST,
-                )
+                );
+                let stopped = || *stop.borrow() || stop.has_changed().is_err();
+                // Then the pair records nothing uses go, if that's due: its
+                // reads are the fill's, so it follows it.
+                if !stopped() {
+                    check_pairs(&open, &stopped);
+                }
             });
         }
         let (stop_pool, pool_shutdown) = Shutdown::new();
@@ -2345,6 +2351,35 @@ fn count_logged(store: &Store) -> Result<u64, lodestar_store::Error> {
         ms = began.elapsed().as_millis() as u64
     );
     Ok(stored)
+}
+
+/// Goes over the store's pair records when that's due
+/// ([`Store::sweep_pairs`]), on a connection of its own (blocking).
+fn check_pairs(open: &(PathBuf, StoreConfig), stopped: &dyn Fn() -> bool) {
+    use lodestar_store::pair_use::PairSweep;
+    let began = std::time::Instant::now();
+    let swept = Store::open(&open.0, open.1.clone()).and_then(|mut s| s.sweep_pairs(stopped));
+    let (outcome, rows) = match swept {
+        Ok(PairSweep::NotDue) => return,
+        Ok(PairSweep::Done(rows)) => ("done", rows),
+        Ok(PairSweep::Stopped) => ("stopped", 0),
+        Ok(PairSweep::Unreadable) => ("unreadable", 0),
+        Err(e) => {
+            lodestar_log::log_event!(
+                log_events::HAVE_FILL_FAILED,
+                stage = "pairs",
+                error = log_events::store_error(&e),
+                attempts = 1u64
+            );
+            return;
+        }
+    };
+    lodestar_log::log_event!(
+        log_events::PAIR_RECORDS_CHECKED,
+        outcome = outcome,
+        dropped = rows / 2,
+        ms = began.elapsed().as_millis() as u64
+    );
 }
 
 /// The first wait before a failed fill is tried again; it doubles.

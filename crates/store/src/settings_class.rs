@@ -142,6 +142,7 @@ const KEYS: &[(&str, Class)] = &[
     ("lease_epoch_floor", Data),
     ("notify.", Data),
     ("pairs.key_check", Data),
+    ("pairs.swept", Data),
     ("percolator.promoted.", Data),
     ("reindex_reader:", Data),
     ("saved_verified_rewrite_v1", Data),

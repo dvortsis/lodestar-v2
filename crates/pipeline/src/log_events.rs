@@ -202,6 +202,19 @@ lodestar_log::catalogue! {
         message: "Stored torrents counted",
         fields: { stored: Size, ms: Size },
     }
+    /// The one pass over the store's records of hybrid torrents
+    /// (X-sec-PURGE-H4) ended: `outcome` is `done`, with `dropped` records
+    /// nothing used any more; `stopped`, when Lodestar stopped first; or
+    /// `unreadable`, when a hold, a list or the records' key couldn't be
+    /// read. After the last two nothing is dropped, and the next start
+    /// tries again. `ms` is how long it ran.
+    PAIR_RECORDS_CHECKED {
+        id: "pipeline.pair_records_checked",
+        component: Pipeline,
+        level: Info,
+        message: "Records of hybrid torrents checked",
+        fields: { outcome: Label, dropped: Size, ms: Size },
+    }
     /// A stored filter rule was skipped: `what` (`rule`, `override`,
     /// `exception`, `always_allow`, `class_rule`, `pack_override`, or
     /// `sp4_row` for a row of SP-4's signature set) and its id, never its
@@ -480,7 +493,9 @@ lodestar_log::catalogue! {
     /// - `count`: the count failed; `stored_torrents` stays unknown until
     ///   the next start, and it isn't tried again (`attempts` 0);
     /// - `scan`: the fill's read of the store failed; it's tried again after a wait
-    ///   that grows to a minute, and nothing is crawled until it succeeds.
+    ///   that grows to a minute, and nothing is crawled until it succeeds;
+    /// - `pairs`: the records of hybrid torrents nothing uses any more
+    ///   couldn't be cleared; the next start tries again.
     HAVE_FILL_FAILED {
         id: "pipeline.have_fill_failed",
         component: Pipeline,

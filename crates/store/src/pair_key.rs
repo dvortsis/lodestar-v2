@@ -90,6 +90,13 @@ impl PairKey {
         first20(mac(&self.0, &[b"k", h]))
     }
 
+    /// [`PairKey::lookup`] for many hashes: the key is worked in once.
+    pub(crate) fn lookups(&self) -> Lookups {
+        let mut m = <HmacSha256 as KeyInit>::new_from_slice(&self.0).expect("any key length");
+        m.update(b"k");
+        Lookups(m)
+    }
+
     /// `p` sealed under `h`'s pad, or a sealed partner opened: the pad is
     /// XORed either way.
     pub(crate) fn seal(&self, h: &[u8], p: &[u8; 20]) -> [u8; 20] {
@@ -108,6 +115,17 @@ impl PairKey {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect()
+    }
+}
+
+/// See [`PairKey::lookups`].
+pub(crate) struct Lookups(HmacSha256);
+
+impl Lookups {
+    pub(crate) fn of(&self, h: &[u8; 20]) -> [u8; 20] {
+        let mut m = self.0.clone();
+        m.update(h);
+        first20(m.finalize().into_bytes().into())
     }
 }
 
@@ -483,6 +501,8 @@ mod tests {
         assert_ne!(other.seal(&h, &sealed), p);
         assert_ne!(other.check(), key.check());
         assert_ne!(key.lookup(&h), key.lookup(&p));
+        assert_eq!(key.lookups().of(&h), key.lookup(&h));
+        assert_eq!(key.lookups().of(&p), key.lookup(&p));
     }
 
     #[test]
