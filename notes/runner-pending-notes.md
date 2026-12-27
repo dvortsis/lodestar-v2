@@ -1320,3 +1320,5 @@ Answering the runner's four questions from the audit, each with its recommendati
 - 2026-12-27T08:31Z: X-sec-PURGE-H4 started (slot 6). M8-PERF-2b started (slot 5).
 - 2026-12-27T08:51Z: #1833 X-rollback-guide merged.
 - 2026-12-27T09:34Z: #1834 M8-PERF-2b merged. After G-cr-qual-2's end: Bench 10M on main with smoke_only (bench loop unpaused first).
+- 2026-12-27T10:45Z: X-filter17-fix pushed at 4df4d3d2; first fresh review done, one round of fixes under way. Main green at 6f121c59.
+- 2026-12-27T11:28Z: X-sec-PURGE-H4 written and tested locally; size limit "Settings logging event names, pipeline" 3,960 to 4,100 B granted.

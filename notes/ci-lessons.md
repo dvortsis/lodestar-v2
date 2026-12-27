@@ -1,6 +1,9 @@
 # What red checks taught us
 The runner's running list: one line per cause, newest first, with the rule that prevents a repeat. A cause that comes back a second time gets a fix in the tests or the workflow, not another re-run.
 
+## 2026-12-27T09:45Z to 2026-12-27T12:40Z
+- **Two new tests of the Prowlarr source failed in the macOS nightly.** They wait for Lodestar to send a key to a program on 127.0.0.1. macOS doesn't say which program is listening, so Lodestar refuses there, as it's meant to. Pull requests don't run macOS, so nothing showed it before the merge. Fixed by X-macos-local-login-tests: they run on Linux, as the companions' tests already do. Rule: a test in which Lodestar sends a login to a program on this computer names the platforms it can run on, and a new one looks at how its neighbours split them.
+
 ## 2026-12-27T07:40Z to 2026-12-27T09:45Z
 - No red run. **`tools/red_runs.py` read only the CI, Web and E2E workflows,** so the red update smoke below wasn't in its list. It reads the package, companions, gates, fuzz and nightly workflows too now. Two days read again with it: nothing new but one Windows package job whose machine was lost before its log was kept; the next push's was green.
 
