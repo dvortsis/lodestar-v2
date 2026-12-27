@@ -42,3 +42,4 @@ Beside these, two runs stalled for five minutes while fetching the code, and tes
 
 ## Open causes
 - **A stalled checkout:** three times between 2026-12-25T23:47Z and 2026-12-26T05:45Z. A short limit and a second try are merged (X-ci-steady); closed once a stall has been seen to recover.
+- **The runner guard's own test hit its five-minute limit once** (2026-12-27), on a runner about ten times slower than usual; the same commit passed in 28 s beside it. One re-run passed. Look at the limit if it happens again.

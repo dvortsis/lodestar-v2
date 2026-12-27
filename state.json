@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-27T18:41:01Z",
+  "updated_at": "2026-12-27T21:39:53Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-27T18:41:01Z",
+  "last_heartbeat": "2026-12-27T21:39:53Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -9534,11 +9534,11 @@
         "status": "watch; act if it repeats in CI"
       }
     ],
-    "last_heartbeat_note": "18:38Z: main green at 7124b1bc, two newer merges running; no red runs; guard ok; testerbox crawling to about 19:10Z",
+    "last_heartbeat_note": "2026-12-27T21:39Z: #1841 and #1842 merged. The last qualification missed on its rate (Balanced asked its own limit of 200 a second all day); X-cr-balanced-rate and X-serve-memory-return come before the next one. No red jobs in 4 h.",
     "last_green": {
-      "commit": "7124b1bce26243e4aa3a87b00009b17373ffcace",
-      "at": "2026-12-27T18:41:01Z",
-      "note": "CI and Web green; 381f0d2e and b53370f2 are running. The macOS nightly is red from before #1836."
+      "commit": "e39de7f84bde9076a6b8940fafa29bd1776c002f",
+      "at": "2026-12-27T21:39Z",
+      "note": "#1841; every workflow green. cfbb4853 (#1842) is running."
     }
   },
   "ops": [
@@ -11940,16 +11940,15 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-27T18:41:01Z",
+    "updated": "2026-12-27T21:39:53Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-claim-origin-shown",
         "role": "build",
         "agent": "claude",
-        "doing": "FILTER-17's fix merged (#1839); X-claim-origin-shown with a fresh reviewer",
+        "doing": "The review's points are done; last full run on today's main, then its pull request",
         "since": "2026-12-27T18:41:01Z",
-        "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAFX6CPmqfDsodJPEh"
       },
@@ -11966,12 +11965,11 @@
       },
       {
         "slot": 3,
-        "slice": "X-vs-bitmagnet-testerbox",
+        "slice": "X-cr-balanced-rate",
         "role": "build",
         "agent": "claude",
-        "doing": "The candidate's 24-hour test is ready; pushed when testerbox's run has ended",
-        "since": "2026-12-27T00:42:15Z",
-        "status": "active",
+        "doing": "Balanced asks 250 questions a second with 128 lookup slots; the pull request is being finished",
+        "since": "2026-12-27T21:39:53Z",
         "owner": "runner",
         "session": "session_01MMjhnAAC7unWF5zsptM2Xj"
       },
@@ -11988,12 +11986,11 @@
       },
       {
         "slot": 5,
-        "slice": "X-store02-pipe02-fix",
+        "slice": "M8-DOC-3b-5",
         "role": "build",
         "agent": "claude",
-        "doing": "STORE-02 and PIPE-02: read twice, one last round before the pull request",
-        "since": "2026-12-27T09:41:53Z",
-        "status": "active",
+        "doing": "STORE-02 and PIPE-02 are merged; the guide's part for the candidate comes at the candidate",
+        "since": "2026-12-27T21:39:53Z",
         "owner": "runner",
         "session": "session_01MMjhnAUYRtDGSa1h77KTLN"
       },
@@ -12002,8 +11999,7 @@
         "slice": "X-sec-PURGE-H4",
         "role": "build",
         "agent": "claude",
-        "doing": "PURGE-H4: corrected, being read again",
-        "status": "active",
+        "doing": "PURGE-H4: third read by the fresh reviewer",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
         "since": "2026-12-27T09:41:53Z"
@@ -12021,14 +12017,13 @@
       },
       {
         "slot": 8,
-        "slice": "M8-DOC-3a-3",
+        "slice": "X-serve-memory-return",
         "role": "build",
         "agent": "claude",
-        "doing": "The guide's part on rollbacks is merged; rests until just before the cut",
+        "doing": "Lodestar gives freed memory back sooner: code and measurements under way",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
-        "since": "2026-12-27T09:41:53Z",
-        "status": "active"
+        "since": "2026-12-27T21:39:53Z"
       }
     ]
   },
@@ -12170,7 +12165,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-27T18:41:01Z",
+  "heartbeat": "2026-12-27T21:39:53Z",
   "updated": "2026-12-24T05:39:52Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
@@ -13308,5 +13303,5 @@
     "state": "handed back to the runner at 2026-12-13T04:48:40Z; Duet builds paused on the owner's word (2026-12-13T02:54Z)",
     "at": "2026-12-13T04:32Z"
   },
-  "last_heartbeat_note": "18:38Z: main green at 7124b1bc, two newer merges running; no red runs; guard ok; testerbox crawling to about 19:10Z"
+  "last_heartbeat_note": "2026-12-27T21:39Z: #1841 and #1842 merged. The last qualification missed on its rate (Balanced asked its own limit of 200 a second all day); X-cr-balanced-rate and X-serve-memory-return come before the next one. No red jobs in 4 h."
 }
