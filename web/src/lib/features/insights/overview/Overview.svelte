@@ -23,7 +23,7 @@
 	import type { Route } from './href';
 	import Lazy from './Lazy.svelte';
 	import { csvHref } from './links';
-	import { isFirstHour, type Overview } from './model';
+	import { isFirstHour } from './model';
 	import { needsCanonical, parseQuery, searchFor, type InsightsQuery } from './query';
 	import Skeleton from './Skeleton.svelte';
 	import StatusRow from './StatusRow.svelte';

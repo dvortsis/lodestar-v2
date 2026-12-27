@@ -21,7 +21,6 @@
 	import { compareAllowed, dayOf, lastDay, type InsightsQuery, type RangeId } from './query';
 	import type { CrawlerAction, CrawlerStatus, Intensity } from './state.svelte';
 	import { healthWords, type HealthNow } from './health';
-	import type { Overview } from './model';
 	import { vpnDownText } from './vpn';
 	import { wideScreen } from './wide.svelte';
 

@@ -9,7 +9,6 @@
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import { healthWords, type HealthNow } from '../overview/health';
-	import type { Overview } from '../overview/model';
 	import './print.css';
 
 	interface Props {

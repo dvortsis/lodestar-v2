@@ -15,14 +15,14 @@
 - **For the 1.0 release notes:** "A new Lodestar asks whether you use a VPN before it starts crawling. Existing installs keep crawling. If you set Lodestar up with a script, send `POST /api/v1/crawler/start` with `{"vpn": false}` after `POST /api/v1/setup`."
 
 ## Sizes
-Each limit is the measured size + 12 B. The first load is 80,765 B of its 80,780 B, unchanged as a limit.
+Each limit is the measured size + 12 B. The first load is 80,770 B of its 80,780 B, unchanged as a limit.
 
 | Entry | Limit before | Measured | Limit now | Why |
 |---|---|---|---|---|
 | Welcome route | 12,672 B | 13,255 B | 13,267 B | asks the server first, and says above each step why nothing crawls |
-| First-crawl question (new) | none | 10,535 B | 10,547 B | its own chunk is 4,944 B; the rest is shared with other pages |
+| First-crawl question (new) | none | 10,550 B | 10,562 B | its own chunk is 4,972 B; the rest is shared with other pages |
 | Wizard steps | 65,000 B | 65,151 B | 65,163 B | the Network step says that its check waits |
-| Insights overview | 52,080 B | 52,483 B | 52,495 B | "Crawling hasn't started", and "Not started" instead of "Paused" |
+| Insights overview | 52,238 B | 52,639 B | 52,651 B | "Crawling hasn't started", and "Not started" instead of "Paused" |
 | Discover route | 37,540 B | 37,701 B | 37,713 B | the empty page's words |
 | Search home | 3,020 B | 3,197 B | 3,209 B | the health line's words |
 | Restart banner | 5,380 B | 5,459 B | 5,471 B | its shared code moved between chunks; the banner is unchanged |
