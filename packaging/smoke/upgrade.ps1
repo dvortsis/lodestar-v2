@@ -68,16 +68,15 @@ foreach ($r in $released) {
   Write-Host "--- this release, installed over v$v"
   Install $Msi "$v-update"
   Assert ((Get-FileHash $exe).Hash -eq $newExe) "lodestar.exe isn't this build's after the update"
-  # The setting came along. The copy the way back restores was made before this change.
+  # The setting came along. It's changed after the copy the way back restores was made: a rollback
+  # keeps the settings you have now.
   Test-Library 'this release' @('--expect', '5', '--set', '6')
-  $setting = '5'
 
   $saved = @(Get-Saved)
   # What this update did, for claims.py.
   $did += "$v $(if ($saved.Count) { 'yes' } else { 'no' }) $(if ((Get-Indexes) -eq $index) { 'no' } else { 'yes' })"
   if ($saved.Count -eq 0) {
     Write-Host "--- the library's format is still v$v's: no way back is needed"
-    $setting = '6'
   } else {
     Assert ($saved.Count -eq 1) 'one update saved more than one copy'
     Write-Host "--- the way back, with $($saved[0])"
@@ -86,12 +85,12 @@ foreach ($r in $released) {
   }
   Install $old "$v-back"
   Assert ((Get-FileHash $exe).Hash -eq $oldExe) "lodestar.exe isn't v$v's after going back"
-  Test-Library "v$v after going back" @('--expect', $setting)
+  Test-Library "v$v after going back" @('--expect', '6')
 
   Write-Host '--- and forward again'
   Install $Msi "$v-again"
   Assert ((Get-FileHash $exe).Hash -eq $newExe) "lodestar.exe isn't this release's after going forward again"
-  Test-Library 'this release, after going back' @('--expect', $setting)
+  Test-Library 'this release, after going back' @('--expect', '6')
 
   $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @('/x', "`"$Msi`"", '/qn', '/norestart', 'REMOVE_DATA=1', '/l*v', "`"$logs\msi-update-$v-remove.log`"")
   Assert ($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010) "uninstall failed (msiexec exit $($p.ExitCode))"
