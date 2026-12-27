@@ -113,9 +113,7 @@ test.describe('keyboard: Sources account and purge', () => {
 			name: 'Private Tracker signs in with your account.'
 		});
 		await expect(dialog).toBeVisible();
-		await expect(dialog).toContainText(
-			'Results from private indexers stay on this server'
-		);
+		await expect(dialog).toContainText('Results from private indexers stay on this server');
 		const key = dialog.getByLabel('API key');
 		await expect(key).toHaveAttribute('type', 'password');
 		await expect(key).toHaveValue('');
