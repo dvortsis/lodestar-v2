@@ -37,7 +37,7 @@ phases:
   badge: In progress
   plain: 'The crawler finds about 12 torrents a minute. The v0.6 gate is 100 a minute. Every idea is built behind
     an off switch. Round 1 ended on 2026-12-15 without a verdict, because its machine was too busy (§2.112). The faster
-    settings now run for 24 hours on testerbox, and if they pass they become the default before the 1.0 release is
+    settings reached 82 a minute on testerbox on 2026-12-27; a run with a faster Balanced follows, and if it passes they become the default before the 1.0 release is
     cut (§2.123). Measuring each switch on its own moves to 1.1 (§2.86).'
   tag: v0.6 gate
 - id: ph-sources
@@ -1636,7 +1636,7 @@ conditions:
   import-host:
     met: false
     who: runner
-    label: 'The runner posts the next test to testerbox, your dedicated testing machine: each import pilot, the crawler''s 24-hour qualification (G-cr-qual) and the 1.0 search-quality run (§2.116, §2.123)'
+    label: 'The runner posts the next test to testerbox, your dedicated testing machine: each import pilot, the crawler''s 36-hour qualification (G-cr-qual) and the 1.0 search-quality run (§2.116, §2.123)'
     note: 'Nothing for you to do. Crawl tests run without asking you, and the VPN connection stays up (§2.133)'
   owner-50m-approval:
     met: false
@@ -1967,7 +1967,7 @@ roadmap:
     - CR-R1
   - id: crtune
     label: Qualify, then new defaults (CR-COMB)
-    plain: 'By your answer of 2026-12-22 (§2.123): the faster settings, everything on at Balanced, run for 24 hours on testerbox through the VPN. The run is under way. The settings that qualify become the defaults, with no other change, before you cut 1.0. The release candidate is still measured again (G-v1-crawler).'
+    plain: 'By your answer of 2026-12-22 (§2.123): the faster settings, everything on at Balanced, are measured on testerbox through the VPN. The 24-hour run of 2026-12-26 reached 82 a minute, so Balanced asks more now, and the next run takes 36 hours. The settings that qualify become the defaults, with no other change, before you cut 1.0. The release candidate is still measured again (G-v1-crawler).'
     col: 7
     row: 0
     members:
@@ -2862,7 +2862,7 @@ notes:
   - label: v0.5.1 is published
     text: You published v0.5.1 on 2026-11-07 from 12cd25ca, after it passed the 24-hour memory test (0.91 MiB an hour, upper bound 1.35, bar 2.0), the VPN (gluetun) leg and the Windows MSI check. It carries the memory fixes (mimalloc serves the C code too, huge pages off, memory gauges), the log redaction security fix and the Legal Notice at setup, as you decided (§2.40). Soak r4 on release candidate 3 failed at 29.35 MiB an hour (bar 2.0). Rule packs on by default come in 1.0, since there is no public v0.5.2 (your answer of 2026-11-28, §2.93).
   - label: The crawler is the longest road
-    text: 'It finds about 12 torrents a minute with its default settings, and the target is 100. The faster settings are built and switched off. Round 1 tried them on lodestar-host and ended on 2026-12-15 without a verdict, because the machine was too busy (§2.112). They now get a 24-hour run on testerbox through the VPN; if they pass, they become the default before the 1.0 release is cut (§2.123). For comparison, bitmagnet stored 316.65 a minute on lodestar-host in November.'
+    text: 'It finds about 12 torrents a minute with its default settings, and the target is 100. The faster settings are built and switched off. Round 1 tried them on lodestar-host and ended on 2026-12-15 without a verdict, because the machine was too busy (§2.112). A 24-hour run on testerbox reached 82 a minute. The next one, with a faster Balanced, takes 36 hours; if it passes, they become the default before the 1.0 release is cut (§2.123). For comparison, bitmagnet stored 316.65 a minute on lodestar-host in November.'
   - label: Most add-ons are built but wait for 1.1 (2026-12-22, §2.123)
     text: 'You said "Let''s save them for 1.1". In 1.0 you can connect Prowlarr or Jackett, and Sonarr and Radarr can send Lodestar what they grab. The rest are built and tested, but the app doesn''t offer them until 1.1 connects them: the torrent cache, Nyaa, Internet Archive, Academic Torrents, your download clients as a source, and the lookups that identify a film, show, game or album (TMDB, TheTVDB, AniList, Wikidata and others). The runner told you AnimeTosho was one of them. That was wrong: it was dropped in November because the site had stopped.'
   - label: Estimates
