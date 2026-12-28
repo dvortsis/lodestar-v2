@@ -25,6 +25,10 @@ The release candidate's run (an entry called G-v1-crawl-<n>) is judged by the sa
 lines. It runs as shipped: no crawler setting may come from outside, and the preset and the
 switches it shows must be those of the qualification that passed, which qual.json names.
 
+A run also ends at the first hour mark that shows its rate can't pass any more (X-qual-fail-early,
+EARLY_STOPS below). It's judged on its closed hours by the same rules and in the same order: the
+line it was stopped for is missed, and what a part of the window can't show is "not measured".
+
 REPORT_DIR holds:
   qual.json         {schema: 1, kind: "cr_qual_run", entry_id, preset, commit, image_id,
                     tools_commit, notice_version, fresh_folder, written_utc}, written by qual.sh
@@ -32,7 +36,8 @@ REPORT_DIR holds:
   watch.json        {schema: 1, entry_id, watched_from, watched_to, stop, vpn_ok, host_ok, hung_before_stop, pauses: [{utc,
                     seconds}]}, written whole and then renamed: the first thing that stopped the run (STOPS below, or null), whether the VPN and the
                     host were healthy then (true, false, or null for unknown), whether
-                    Lodestar had already hung before it, and every VPN pause
+                    Lodestar had already hung before it, and every VPN pause. After an early
+                    stop for the rate also `hours`: how many closed hours it was judged on
   end.json          {schema: 1, entry_id, process_identity, stopped_utc, exit_code, oom_killed, leak_logs: {name:
                     sha256}}, written by qual.sh after the last leak test: how Lodestar's process
                     ended, and which leak-test logs are this run's
@@ -58,6 +63,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import analyze_cr  # noqa: E402
@@ -72,6 +78,21 @@ WITHHELD = 5
 MEAN_MIN, HOUR_MIN = analyze_cr.GATE_MEAN, analyze_cr.GATE_HOUR
 SLOPE_MAX = analyze_cr0.MEMORY_FIT["bar_mib_per_hour"]
 MIN_SAMPLES = analyze_cr.THIN_SAMPLES  # a latency regime with fewer isn't exercised
+
+# The rate can end a run early (owner, 2026-12-28: "Take a fail early mentality").
+WINDOW_HOURS = analyze_cr.collect.SPEC_HOURS["comb"]
+# The mean is judged from this hour mark on. A quarter of the window is then over, and with it the
+# start of a new library, whose hours say least about the rest.
+MEAN_FROM_HOUR = 6
+# It counts as lost once the hours left would have to average more than this many times the best hour
+# so far. In the one 24 h crawl whose hours are in the repository (CR-0), they swung from 9 to 16 a
+# minute, and the 18 after the sixth averaged 0.91 of the best of the first six. A quarter above
+# the best leaves room for a run that is still speeding up.
+MEAN_ROOM = 1.25
+EARLY_STOPS = {
+    "rate_hour_low": f"an hour was under {HOUR_MIN:g} a minute",
+    "rate_mean_lost": f"the 24 h mean can't reach {MEAN_MIN:g} a minute any more",
+}
 
 # A VPN pause (nothing received, the same interface) is allowed up to this long (owner, §2.103's
 # R2), and this many in any one hour.
@@ -113,7 +134,7 @@ LODESTAR_STOPS = {
     "lodestar_restarted": "Lodestar restarted",
     "lodestar_hung": "Lodestar stopped answering",
 }
-STOPS = {**OUTSIDE_STOPS, **LODESTAR_STOPS}
+STOPS = {**OUTSIDE_STOPS, **LODESTAR_STOPS, **EARLY_STOPS}
 
 # collect.py's end reasons that are Lodestar's own failure when nothing outside caused them.
 COLLECTOR_FAILURES = {
@@ -184,6 +205,7 @@ INVALID = {
     "segment_void": "a setting under test wasn't in effect",
     "cause_unclear": "Lodestar failed and the cause isn't clear",
     "cause_outside": "Lodestar failed because of something outside it",
+    "early_stop_not_shown": "it was stopped early for its rate, but the evidence doesn't show that the rate couldn't pass",
 }
 FINDINGS = {
     "leak_check_failed_first": "security: a leak check failed in the first leak test",
@@ -202,7 +224,7 @@ NOTES = {
     "first_reading_after_first_torrents": "torrents were stored before the first reading; the folder was "
                                           "checked empty before the start",
     "first_reading_late": "the first count of torrents came late; the folder was checked empty before the start",
-    "killed_after_the_window": "Lodestar finished the whole run but didn't stop in time and was killed",
+    "killed_after_the_window": "Lodestar ran until the crawl ended but didn't stop in time and was killed",
     "ended_by_the_signal": "Lodestar ended on the stop signal without a clean exit",
     "network_counts_missing": "the collector couldn't read the network's byte counts, so a silent VPN shows only in the watch",
     "health_checks_failed": "Lodestar failed some of its health checks",
@@ -350,10 +372,14 @@ def check_watch(doc):
         if not since <= t <= until:
             return None  # a pause nobody was watching
         out.append((t, p["seconds"]))
+    hours = doc.get("hours")
+    if (type(hours) is not int or not 1 <= hours <= WINDOW_HOURS) if stop in EARLY_STOPS else hours is not None:
+        return None
     if stop is None and (doc["hung_before_stop"] or not (doc["vpn_ok"] is True and doc["host_ok"] is True)):
         return None  # nothing stopped it, yet something wasn't known to be healthy: contradictory
     return {"stop": stop, "vpn_ok": doc["vpn_ok"], "host_ok": doc["host_ok"], "pauses": sorted(out),
-            "hung_before_stop": doc["hung_before_stop"], "entry_id": doc["entry_id"], "from": since, "to": until}
+            "hung_before_stop": doc["hung_before_stop"], "entry_id": doc["entry_id"], "from": since, "to": until,
+            "hours": hours}
 
 
 def check_end(doc):
@@ -424,7 +450,7 @@ def lodestar_failure(result, watch, last_anon, vpn_trouble=False, end=None, outa
     failure, clear = COLLECTOR_FAILURES.get(reason), reason not in UNCLEAR_REASONS
     if watch is not None and watch["hung_before_stop"]:
         failure = failure or "lodestar_hung"
-    elif word in DELIBERATE_STOPS:
+    elif word in DELIBERATE_STOPS or word in EARLY_STOPS:
         clear = False  # a code of its own, below, still says which came first
     if code == NETWORK_TAKEN:
         return "network_taken", "outside"
@@ -682,6 +708,47 @@ def judge_lines(segment, zero_memory=False):
     return out
 
 
+def hourly_rates(segment):
+    return [h.get("net_per_min") for h in (segment.get("numerator") or {}).get("hourly") or []]
+
+
+def mean_needed(rates, mean):
+    """What the hours left would have to average for the window's mean to reach its limit."""
+    left = WINDOW_HOURS - len(rates)
+    return (MEAN_MIN * WINDOW_HOURS - mean * len(rates)) / left if left else None
+
+
+def early_stop(segment):
+    """Which of EARLY_STOPS the closed hours in `segment` show, or None: the rate can still pass, or
+    it isn't known. The figures and the limits are the ones the lines are judged by. At the window's
+    own end nothing is left to expect, so the mean itself decides."""
+    rates, mean = hourly_rates(segment), ((segment.get("numerator") or {}).get("window") or {}).get("mean_net_per_min")
+    if not rates or len(rates) > WINDOW_HOURS or not all(number(r) for r in [*rates, mean]):
+        return None
+    if at_least(min(rates), HOUR_MIN)["status"] == "missed":
+        return "rate_hour_low"
+    if len(rates) == WINDOW_HOURS:
+        return "rate_mean_lost" if at_least(mean, MEAN_MIN)["status"] == "missed" else None
+    if len(rates) >= MEAN_FROM_HOUR and mean_needed(rates, mean) > MEAN_ROOM * max(rates):
+        return "rate_mean_lost"
+    return None
+
+
+def early_lines(segment, why):
+    """The lines of a run stopped early: the one it was stopped for is missed, and the rest of what
+    needs the whole window isn't measured. After all 24 hours only the memory line is open."""
+    lines, rates = judge_lines(segment), hourly_rates(segment)
+    if len(rates) == WINDOW_HOURS:
+        return lines
+    mean = segment["numerator"]["window"]["mean_net_per_min"]
+    lines["mean"] = line("missed" if why == "rate_mean_lost" else "not_measured", mean, MEAN_MIN)
+    lines["worst_hour"] = line("missed" if why == "rate_hour_low" else "not_measured", min(rates), HOUR_MIN,
+                               hours_under=sum(r < HOUR_MIN for r in rates))
+    for name in SHORT:
+        lines[name] = line("not_measured", None, lines[name]["limit"], samples=None)
+    return lines
+
+
 # ----------------------------------------------------------------- the verdict
 def decide(failed, invalid, lines):
     """The order of judgement, and nothing else."""
@@ -720,10 +787,16 @@ def next_step(verdict, preset, failed, invalid, lines, candidate=False):
     return "runner_decides" if "not_measured" in {l["status"] for l in lines.values()} else "aggressive_24h"
 
 
-def headline(verdict, lines, leaks, killed=False, uplink=False):
-    """The first line: the verdict, a line that wasn't exercised, and a leak test that failed or
-    gave no result, so its silence is never read as "no leak". `leaks` is (name, state) pairs."""
-    more = [f"{SHORT[k]} not exercised" for k in SHORT if verdict == PASS and lines[k]["status"] == "not_exercised"]
+def early_words(hours, why):
+    return f"stopped early after hour {hours} of {WINDOW_HOURS} because {EARLY_STOPS[why]}"
+
+
+def headline(verdict, lines, leaks, killed=False, uplink=False, early=None):
+    """The first line: the verdict, an early stop with its hour and reason, a line that wasn't
+    exercised, and a leak test that failed or gave no result, so its silence is never read as "no
+    leak". `leaks` is (name, state) pairs."""
+    more = [early_words(*early)] if early else []
+    more += [f"{SHORT[k]} not exercised" for k in SHORT if verdict == PASS and lines[k]["status"] == "not_exercised"]
     more += [f"the {name} leak test " + ("found a leak" if state == "leak" else "didn't run in full")
              for name, state in leaks if state != "pass"]
     more += ["traffic left by the machine's own connection"] if uplink else []
@@ -808,7 +881,12 @@ def judge(evidence, diagnosed=None):
     elif result.get("reason") != "baseline_window_complete" and not failure and \
             not (watch and watch["stop"]):
         invalid.add("window_incomplete")
-    finished, code = (result or {}).get("reason") == "baseline_window_complete", exit_code(result, end)
+    early = (watch["hours"], watch["stop"]) if watch and watch["stop"] in EARLY_STOPS else None
+    if early and (segment is None or len(hourly_rates(segment)) != early[0] or early_stop(segment) != early[1]):
+        invalid.add("early_stop_not_shown")  # the watch's word alone is never a miss
+        early = None
+    # A run stopped early was ended in good order too, so how Lodestar stopped is read the same way.
+    finished, code = early is not None or (result or {}).get("reason") == "baseline_window_complete", exit_code(result, end)
     if finished and code is None:
         invalid.add("exit_code_unknown")
     killed = finished and code == 137 and not failure
@@ -822,7 +900,7 @@ def judge(evidence, diagnosed=None):
     else:
         if segment.get("rehearsal") is not False:
             invalid.add("rehearsal")
-        if segment.get("window_hours") != 24 or "numerator" not in segment:
+        if segment.get("window_hours") != (early[0] if early else WINDOW_HOURS) or "numerator" not in segment:
             invalid.add("window_incomplete")
         failed_checks = sorted({c["check"] for c in segment.get("checks") or []
                                 if not c["ok"] and c["effect"] in ("invalid", "missing", "void")})
@@ -848,7 +926,9 @@ def judge(evidence, diagnosed=None):
         if problem in FINDINGS:
             findings.add(problem)
 
-    lines = judge_lines(segment, evidence["zero_memory"]) if segment is not None and "numerator" in segment else None
+    lines = None
+    if segment is not None and "numerator" in segment:
+        lines = early_lines(segment, early[1]) if early else judge_lines(segment, evidence["zero_memory"])
     failed = failure if settled == "lodestar" and not invalid & NOT_THE_CANDIDATE else None
     verdict, step = decide(failed, invalid, lines)
     preset = qual["preset"] if qual else None
@@ -873,13 +953,16 @@ def judge(evidence, diagnosed=None):
     peak = ((segment or {}).get("resources") or {}).get("peak_private_bytes")
     cores = ((segment or {}).get("resources") or {}).get("cpu_cores_mean")
     return {
-        "schema": 1, "kind": "cr_qual_verdict", "headline": headline(verdict, lines, leaks, killed, "exit_is_the_uplink" in findings), "verdict": verdict,
+        "schema": 1, "kind": "cr_qual_verdict", "headline": headline(verdict, lines, leaks, killed, "exit_is_the_uplink" in findings, early), "verdict": verdict,
         "judged_at_step": step, "preset": preset,
         **{k: qual[k] if qual else None for k in ("entry_id", "commit", "image_id", "tools_commit", "notice_version")},
         "window_start_utc": timeline.get("window_start_utc"), "window_end_utc": timeline.get("window_end_utc"),
         "lines_judged": step >= 3, "lines": lines,
         "memory_context": memory_context(segment, evidence["zero_memory"]) if lines else None,
-        "hourly_net_per_min": [h.get("net_per_min") for h in segment["numerator"].get("hourly") or []] if lines else None,
+        "hourly_net_per_min": hourly_rates(segment) if lines else None,
+        "stopped_early": {"after_hour": early[0], "why": early[1], "mean_so_far": segment["numerator"]["window"]["mean_net_per_min"],
+                          "needed_after": mean_needed(hourly_rates(segment), segment["numerator"]["window"]["mean_net_per_min"]),
+                          "best_hour": max(hourly_rates(segment))} if early else None,
         "lodestar_failure": {"what": failure, "cause": cause, "diagnosed": diagnosed if settled != cause else None}
         if failure else None,
         "invalid": sorted(invalid), "failed_checks": failed_checks,
@@ -900,11 +983,12 @@ QUALIFICATION = re.compile(r"G-cr-qual-[0-9]{1,3}")
 KEYED = {"entry_id": re.compile(r"G-(cr-qual|v1-crawl)-[0-9]{1,3}"),
          "commit": re.compile(r"[0-9a-f]{40}"), "tools_commit": re.compile(r"[0-9a-f]{40}"), "image_id": re.compile(r"sha256:[0-9a-f]{64}"),
          "window_start_utc": TIME, "window_end_utc": TIME}
-WORDS = (set(EXIT) | set(ARM) | set(INVALID) | set(FINDINGS) | set(NOTES) | set(NEXT) | set(FAILURES)
+WORDS = (set(EXIT) | set(ARM) | set(INVALID) | set(FINDINGS) | set(NOTES) | set(NEXT) | set(FAILURES) | set(EARLY_STOPS)
          | {"cr_qual_verdict", "met", "missed", "not_measured", "not_exercised", "not_judged", "straddles", "clearly_over",
             "lodestar", "outside", "unclear", "pass", "handshake", "leak", "not_run", "missing"})
 HEADLINE = (set(EXIT) | {f"{s} not exercised" for s in SHORT.values()}
             | {f"the {n} leak test {what}" for n in ("first", "second") for what in ("found a leak", "didn't run in full")}
+            | {early_words(h, why) for h in range(1, WINDOW_HOURS + 1) for why in EARLY_STOPS}
             | {"didn't stop in time", "was killed", "traffic left by the machine's own connection"})
 KNOWN_CHECKS = None
 
@@ -952,6 +1036,54 @@ def nothing():
             "received_nothing": False, "outage_noted": False, "mismatched": False, "zero_memory": False, "other_version": False, "exit": ["exit_not_checked"]}
 
 
+def analyzed(run_dir, qual, run, hours=None):
+    """analyze_cr.py's report on the run. With `hours`, on its first closed hours alone: the same
+    code on a copy of the evidence that ends the window there, so the part and the whole can't
+    differ in an hour's figure, in which readings count, or in what makes them unusable. The
+    memory fits come out: they need the hours that aren't there."""
+    declared = {"arms": [arm_entry(qual["preset"], run.get("image_digest"), (qual.get("qualified") or {}).get("switches"))]}
+    if hours is None:
+        return analyze_cr.analyze_segment(run_dir, None, declared)
+    settings = run["settings"]
+    _, hour_s, warm = analyze_cr.window_params("comb", settings)
+    # The analyzer takes another window length only from a rehearsal. Whether it was one is put back below.
+    cut = {**{k: v for k, v in settings.items() if k != "tail_hours"}, "rehearsal": True, "baseline_hours": hours,
+           "hour_seconds": hour_s, "warmup_minutes": warm / 60}
+    with tempfile.TemporaryDirectory() as folder:
+        part = Path(folder)
+        (part / "run.json").write_text(json.dumps({**run, "settings": cut}), encoding="utf-8")
+        (part / "result.json").write_text(json.dumps(read_json(run_dir / "result.json") or {}), encoding="utf-8")
+        for name in ("samples.jsonl", "activity.jsonl"):
+            if (run_dir / name).exists():
+                (part / name).write_bytes((run_dir / name).read_bytes())
+        (part / "metrics").symlink_to((run_dir / "metrics").resolve())
+        segment = analyze_cr.analyze_segment(part, None, declared)
+    segment["rehearsal"] = settings.get("rehearsal") is True
+    for name in ("memory", "memory_growth"):
+        segment.pop(name, None)
+    if analyze_cr.tail_hours(settings):
+        segment["memory_with_tail"] = None  # the line is still the one over hours 12 to 36
+    return segment
+
+
+def so_far(root, hours):
+    """For the watch, while the run goes on: the first `hours` closed hours' rates, their mean, and
+    which of EARLY_STOPS they show. `unsure` names the analyzer's checks that fail so far; with any
+    of them nothing may be decided. The one on the first torrents is left out, as in `judge`.
+    `unread` are those among them that say readings are missing or unusable, not that a switch
+    showed no effect."""
+    root = Path(root)
+    qual, run = check_qual(read_json(root / "qual.json")), read_json(root / "run/run.json")
+    segment = analyzed(root / "run", qual, run, hours)
+    failed = [c for c in segment.get("checks") or [] if not c["ok"] and c["check"] != "fresh_store_at_start"]
+    stop = early_stop(segment)
+    if hours >= WINDOW_HOURS and not analyze_cr.tail_hours(run["settings"]):
+        stop = None  # the run is over anyway, and ends as a whole one
+    mean = ((segment.get("numerator") or {}).get("window") or {}).get("mean_net_per_min")
+    return {"hours": hours, "rates": hourly_rates(segment), "mean": mean, "stop": stop,
+            "unsure": sorted({c["check"] for c in failed}), "unread": sorted({c["check"] for c in failed if c["effect"] != "void"})}
+
+
 def load(root):
     """Everything `judge` reads. Evidence that can't be read is None, never a guess."""
     root = Path(root)
@@ -977,9 +1109,7 @@ def load(root):
         failed = sum(r["row"].get("health") != 200 for r in rows)
         out["health"] = {"readings": len(rows), "failed": failed, "share": failed / len(rows)} if rows else None
         out["exit"] = exit_problems(rows, (run.get("network_identity") or {}).get("uplink_hash"))
-        out["segment"] = analyze_cr.analyze_segment(
-            run_dir, None, {"arms": [arm_entry(qual["preset"], run.get("image_digest"),
-                                                (qual.get("qualified") or {}).get("switches"))]})
+        out["segment"] = analyzed(run_dir, qual, run, (out["watch"] or {}).get("hours"))
     except Exception:  # noqa: BLE001: malformed evidence of any shape is unreadable, never a verdict
         out["segment"] = None
         return out
@@ -1019,6 +1149,14 @@ def shown(value, at_most):
 
 def markdown(report):
     out = [report["headline"], "", f"Next: {NEXT[report['next']]}."]
+    if report["stopped_early"]:
+        e = report["stopped_early"]
+        out += ["", f"Stopped early: the mean over the first {e['after_hour']} hours was {shown(e['mean_so_far'], False)} a minute, "
+                f"and the best hour had {shown(e['best_hour'], False)}."
+                + (f" The {WINDOW_HOURS - e['after_hour']} hours left would have needed {shown(e['needed_after'], True)} a minute."
+                   if e["needed_after"] is not None else "")
+                + " A mean over a part of the window doesn't say where the whole would have ended."
+                * (e["after_hour"] < WINDOW_HOURS)]
     if report["lodestar_failure"]:
         f = report["lodestar_failure"]
         cause = f["diagnosed"] or f["cause"]
