@@ -236,30 +236,6 @@ fn non_blank(v: Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {
     v.filter(|v| !v.is_empty())
 }
 
-/// How long the allocator keeps freed memory, in milliseconds. mimalloc
-/// reads it once, before `main`, and setting it from Rust would need
-/// `unsafe`, so only a process about to start can be given it.
-#[cfg(unix)]
-const PURGE_DELAY: &str = "MIMALLOC_PURGE_DELAY";
-/// A worker's: the default of a second keeps resident what it freed
-/// meanwhile.
-#[cfg(unix)]
-const PURGE_DELAY_MS: &str = "10";
-
-/// The [`PURGE_DELAY`] to start again with, or `None` where the variable is
-/// set already: by you, or by the start before this one, so it's done once.
-/// mimalloc takes its variables in any case, and this one under its older
-/// name too. Linux only, where it was measured.
-#[cfg(unix)]
-fn purge_delay(set: impl Iterator<Item = std::ffi::OsString>) -> Option<&'static str> {
-    let is_set = |k: std::ffi::OsString| {
-        [PURGE_DELAY, "MIMALLOC_RESET_DELAY"]
-            .iter()
-            .any(|n| k.eq_ignore_ascii_case(n))
-    };
-    (cfg!(target_os = "linux") && !set.into_iter().any(is_set)).then_some(PURGE_DELAY_MS)
-}
-
 /// Starts the same command again in this process (Unix `exec`): without
 /// `LODESTAR_TOKEN`, with the allocator's delay, or both at once. Returns
 /// only if that failed, with SIGPIPE harmless again ([`survive_sigpipe`]).
@@ -283,7 +259,7 @@ fn start_again(drop_token: bool, purge: Option<&str>) -> std::io::Error {
         cmd.env_remove("LODESTAR_TOKEN").env(TOKEN_IGNORED, "1");
     }
     if let Some(ms) = purge {
-        cmd.env(PURGE_DELAY, ms);
+        cmd.env(crate::allocator::PURGE_DELAY, ms);
     }
     let thp = std::env::var(crate::thp::ENV).ok();
     if crate::thp::mode(thp.as_deref()).1.is_some() {
@@ -333,7 +309,7 @@ fn survive_sigpipe() {
 ///   the variable in place would need `unsafe`, and the kernel's copy of the
 ///   start-up environment would keep it anyway.)
 /// - on Linux, starts it again once with the allocator told to give freed
-///   memory back sooner ([`PURGE_DELAY`]), unless you set that yourself.
+///   memory back sooner ([`crate::allocator`]), unless you set that yourself.
 ///   Where that fails, the worker goes on without it.
 ///
 /// Returns the `--data` folder as text, for the drop and the config.
@@ -375,7 +351,7 @@ pub fn prepare(args: &WorkerArgs) -> Result<Option<String>, std::process::ExitCo
             token.is_some() && (args.token_file.is_some() || Layout::new(&folder).is_joined());
         // The commands that do one thing and exit hold no torrents.
         let runs = !args.join_only && !args.rotate_key;
-        let purge = purge_delay(std::env::vars_os().map(|(k, _)| k)).filter(|_| runs);
+        let purge = crate::allocator::purge_delay(crate::allocator::WORKER_MS).filter(|_| runs);
         if drop_token || purge.is_some() {
             let kind = start_again(drop_token, purge).kind();
             if drop_token {
@@ -386,8 +362,9 @@ pub fn prepare(args: &WorkerArgs) -> Result<Option<String>, std::process::ExitCo
             }
             // It only costs memory.
             say(format_args!(
-                "couldn't start again with {PURGE_DELAY} ({kind}); it goes on, \
-                 and keeps freed memory for longer"
+                "couldn't start again with {} ({kind}); it goes on, \
+                 and keeps freed memory for longer",
+                crate::allocator::PURGE_DELAY
             ));
         }
     }
@@ -1455,17 +1432,6 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         Cli::try_parse_from(std::iter::once("lodestar").chain(args.iter().copied()))
-    }
-
-    /// Set once, and never over your own, whatever the variable's case.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn the_allocators_delay_is_set_once_and_never_over_yours() {
-        let of = |set: &[&str]| purge_delay(set.iter().map(std::ffi::OsString::from));
-        assert_eq!(of(&["PATH", "MIMALLOC_ALLOW_THP"]), Some("10"));
-        for yours in [PURGE_DELAY, "mimalloc_purge_delay", "MIMALLOC_RESET_DELAY"] {
-            assert_eq!(of(&["PATH", yours]), None, "{yours}");
-        }
     }
 
     #[test]

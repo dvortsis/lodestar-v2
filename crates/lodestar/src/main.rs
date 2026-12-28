@@ -3,6 +3,8 @@
 //! running instance for Docker's `HEALTHCHECK`. Arguments are parsed in
 //! `cli`, which also runs the maintenance commands.
 
+#[cfg(unix)]
+mod allocator;
 mod cli;
 mod cluster;
 mod companion_wiring;
