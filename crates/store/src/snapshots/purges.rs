@@ -18,7 +18,8 @@
 //!   state, its queued keys, its Insights rows by source, and the records
 //!   `super::scrub_source` drops;
 //! - **a tier**: its unverified items;
-//! - **a worker**: its Insights rows (`BY_WORKER` and `WORKER_LEASES`).
+//! - **a worker**: its Insights rows (`BY_WORKER` and `WORKER_LEASES`);
+//! - **an import job**: its waiting records ([`imports`]).
 //!
 //! A marker in the snapshot records each as done (`snapshot.*_purged.*`),
 //! and a cursor where a source's stopped ([`SCRUBBING_KEY`]), so a pass cut
@@ -36,6 +37,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::pair_use::forget_in_copy;
 
+use super::imports::{self, JobKey, REMOVED_KEY};
 use super::{Raw, TAKEN_MARGIN, has_table};
 use crate::Result;
 use crate::import::{Completeness, Privacy, Verification, repair};
@@ -100,6 +102,8 @@ pub(crate) struct Records {
     pub(crate) networks: Vec<(i64, i64)>,
     pub(crate) workers: Vec<(i64, i64)>,
     pub(crate) begun: Vec<(String, i64)>,
+    /// Import jobs removed, with when ([`imports`]).
+    pub(crate) imports: Vec<(JobKey, i64)>,
     /// Past every worker id the store issued: the highest of its next id,
     /// its own floor (a restored store whose cluster never ran) and every
     /// purged worker's id plus one. `None` when it holds none of them.
@@ -124,6 +128,10 @@ impl Records {
             networks: keyed(conn, PURGED_NETWORK_KEY)?,
             workers,
             begun: named(conn, crate::sources::PURGING_KEY)?,
+            imports: named(conn, REMOVED_KEY)?
+                .into_iter()
+                .filter_map(|(job, at)| Some((JobKey::parse(&job)?, at)))
+                .collect(),
             next_floor,
         })
     }
@@ -174,16 +182,35 @@ fn keyed(conn: &Connection, prefix: &str) -> rusqlite::Result<Vec<(i64, i64)>> {
 /// A purge a snapshot is due.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Due<'a> {
-    Source { plugin: &'a str, at: i64 },
-    Network { network: i64, at: i64 },
-    Worker { worker: i64, at: i64 },
+    Source {
+        plugin: &'a str,
+        at: i64,
+    },
+    Network {
+        network: i64,
+        at: i64,
+    },
+    Worker {
+        worker: i64,
+        at: i64,
+    },
+    /// An import job whose removal the live store records.
+    Import {
+        job: JobKey,
+        at: i64,
+    },
+    /// One it has nothing left of, to look for there.
+    ImportGone {
+        job: JobKey,
+    },
 }
 
 /// The purges the snapshot on `conn` is due: those recorded after it was
 /// taken (less the margin; every one when its time isn't known) that it
-/// doesn't hold as done.
+/// doesn't hold as done; and the import jobs to look for in `live`.
 pub(crate) fn due<'a>(
     conn: &Connection,
+    live: Option<&Connection>,
     sources: &'a [(String, i64)],
     records: &Records,
     taken_at: Option<i64>,
@@ -213,6 +240,7 @@ pub(crate) fn due<'a>(
             out.push(Due::Worker { worker, at });
         }
     }
+    out.extend(imports::due(conn, live, records, before)?);
     Ok(out)
 }
 
@@ -248,6 +276,8 @@ pub(crate) fn apply(
                 Due::Source { plugin, at } => source_chunk(&tx, live, plugin, *at, chunk)?,
                 Due::Network { network, at } => network_chunk(&tx, *network, *at, chunk)?,
                 Due::Worker { worker, at } => worker_rows(&tx, *worker, *at)?,
+                Due::Import { job, at } => imports::removed_chunk(&tx, live, *job, *at, chunk)?,
+                Due::ImportGone { job } => imports::gone_chunk(&tx, live, *job, chunk)?,
             };
             tx.commit()?;
             if done {
@@ -301,7 +331,7 @@ fn worker_rows(tx: &Connection, worker: i64, at: i64) -> Result<bool> {
 }
 
 /// Sets `key` to at least `at`.
-fn record(tx: &Connection, key: &str, at: i64) -> Result<()> {
+pub(super) fn record(tx: &Connection, key: &str, at: i64) -> Result<()> {
     tx.prepare_cached(
         "INSERT INTO settings (key, value) VALUES (?1, ?2)
          ON CONFLICT (key) DO UPDATE SET value = max(value, excluded.value)",
@@ -471,7 +501,7 @@ fn remaining(sources: i64) -> Option<i64> {
 
 /// Where a page ended: its last id when full, else `None` (the stage is
 /// done).
-fn page_end<T>(rows: &[T], chunk: usize, id: impl Fn(&T) -> i64) -> Option<i64> {
+pub(super) fn page_end<T>(rows: &[T], chunk: usize, id: impl Fn(&T) -> i64) -> Option<i64> {
     (rows.len() == chunk)
         .then(|| rows.last().map(&id))
         .flatten()
@@ -830,12 +860,12 @@ pub(crate) fn carry(tx: &Connection, records: &Records) -> rusqlite::Result<()> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::schema::MIGRATIONS;
 
     /// A database at schema `version`, from this build's migrations.
-    fn at_version(path: &std::path::Path, version: i64) -> Connection {
+    pub(in crate::snapshots) fn at_version(path: &std::path::Path, version: i64) -> Connection {
         let conn = Connection::open(path).unwrap();
         // The keyed pair records' migration calls the pair functions.
         crate::pair_key::ensure_registered(&conn).unwrap();
@@ -935,7 +965,7 @@ mod tests {
     }
 
     fn due_of<'a>(conn: &Connection, sources: &'a [(String, i64)]) -> Vec<Due<'a>> {
-        due(conn, sources, &Records::default(), None).unwrap()
+        due(conn, None, sources, &Records::default(), None).unwrap()
     }
 
     #[test]

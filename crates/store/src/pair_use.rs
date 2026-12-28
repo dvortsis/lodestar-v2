@@ -97,6 +97,24 @@ pub(crate) fn gone_keys(c: &Connection, before: i64) -> rusqlite::Result<Vec<Str
         .collect()
 }
 
+/// When the row `key` of those was journalled, as [`gone`] reads it.
+pub(crate) fn gone_at(key: &str) -> i64 {
+    let at = key.strip_prefix(GONE_PREFIX).unwrap_or(key);
+    at.split(':')
+        .next()
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(0)
+}
+
+/// Dates that row `now`; its new key.
+pub(crate) fn redate_gone(c: &Connection, key: &str, now: i64) -> rusqlite::Result<String> {
+    let id = key.rsplit(':').next().unwrap_or_default();
+    let dated = format!("{GONE_PREFIX}{now}:{id}");
+    c.prepare_cached("UPDATE OR REPLACE settings SET key = ?2 WHERE key = ?1")?
+        .execute([key, &dated])?;
+    Ok(dated)
+}
+
 /// Lets go of what sweeps journalled before `before`.
 pub(crate) fn drop_gone(c: &Connection, before: i64) -> rusqlite::Result<()> {
     c.execute(

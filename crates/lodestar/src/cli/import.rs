@@ -1730,7 +1730,12 @@ fn remove_all(store: &mut Store, id: i64) -> Outcome<Removed> {
     while !total.done {
         let step = store
             .remove_import_job_records(id, REMOVE_STEP)
-            .map_err(|e| Failure::Failed(format!("job {id}: {e}")))?;
+            .map_err(|e| {
+                Failure::Failed(format!(
+                    "job {id}: {e}. The removal isn't finished. Run the same command again to \
+                     finish it."
+                ))
+            })?;
         total.add(step);
     }
     Ok(total)

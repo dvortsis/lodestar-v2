@@ -545,6 +545,7 @@ lodestar import cancel 1
 lodestar import remove 1
 ```
 - `remove` asks first; `--yes` skips the question.
+- If `remove` stops with an error, run the same command again to finish it.
 - **It deletes only what that job alone added.** It keeps a torrent another import also brought in, one Lodestar's crawler has found since, and one you've favourited, labelled, noted or put in a collection.
 - **Filter decisions stay.** A torrent the filters removed during the import stays removed.
 - **A job that can still read its source can't be removed:** one that's paused, blocked or running before it reached the end of the source. Cancel it first, so it can't later resume past what was removed. A job that read its whole source (it says `indexing`) can be removed as it is.

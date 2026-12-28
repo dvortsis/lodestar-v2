@@ -1270,6 +1270,12 @@ impl Store {
                 .query_row(params![job, Privacy::Private.code()], |r| {
                     r.get::<_, i64>(0)
                 })? as u64;
+            // For the snapshots, which follow a removal that's finished.
+            let key = crate::snapshots::JobKey {
+                job,
+                created: j.created_at,
+            };
+            crate::snapshots::record_removal(&tx, key)?;
         }
         tx.commit()?;
         Ok(out)
