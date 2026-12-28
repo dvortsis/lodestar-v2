@@ -15,7 +15,9 @@ evidence (the leak tests, the watch, the build and the exit) and the order of ju
 
 A qualification run goes on for 12 h after its 24 h window (X-cr-balanced-rate). The rate and
 the latency are judged on the 24 h alone; the memory slope on hours 12 to 36, because twelve
-hours can't tell 1.55 from 2.0. The slope over hours 12 to 24 is reported beside it. A run
+hours can't tell 1.55 from 2.0. The slope over hours 12 to 24 is reported beside it. If
+fewer than 70 a minute are stored in the 12 h, the memory line isn't measured. The checks on
+pauses, the preset and the switches cover all 36 hours. A run
 without the 12 h (an older one, or the candidate's) is judged on hours 12 to 24 as before.
 
 The release candidate's run (an entry called G-v1-crawl-<n>) is judged by the same rules and
@@ -204,6 +206,8 @@ NOTES = {
     "network_counts_missing": "the collector couldn't read the network's byte counts, so a silent VPN shows only in the watch",
     "health_checks_failed": "Lodestar failed some of its health checks",
     "diagnosis_not_used": "a diagnosis was given, but the evidence was already clear",
+    "slow_after_the_window": "fewer than 70 torrents a minute were stored in hours 24 to 36, so the crawl was too slow to "
+                             "show what memory does, and the memory line isn't measured",
     "host_samples_incomplete": "the machine's CPU and disk samples cover under 98 % of the window",
 }
 NEXT = {
@@ -217,7 +221,7 @@ NEXT = {
     "runner_memory": "the runner chooses between a longer run and a fix; Aggressive isn't run",
     "fix_then_qualify": "a fix, then a fresh qualification; Aggressive isn't run",
     "owner_choice": "the owner chooses, with both presets' figures",
-    "new_entry": "a new entry from the runner, and a new VPN login; nothing is retried by itself",
+    "new_entry": "a new entry from the runner, and a new VPN login if the connection is lost; nothing is retried by itself",
     "own_tools": "judge this run again with the tools of its commit; if these are its tools, the runner looks into it",
     "new_run": "a new entry from the runner; nothing is retried by itself",
     "runner_diagnosis": "the runner diagnoses the cause; until then there's no verdict",
@@ -489,9 +493,8 @@ def other_version(run, rows, preset, segment):
     want = analyze_cr.PRESET_SLOTS[preset] if on is True else collect.BASE_SLOTS
     seen = {analyze_cr.get(r["snap"], analyze_cr.LEDGER["cap"]) for r in rows if r["snap"]} - {None}
     caps = ((segment or {}).get("bundle") or {}).get("caps") or {}
-    asked = caps.get("peak_queries_per_second")  # and not only an interval that couldn't be read
-    return (isinstance(on, bool) and bool(seen - {want})
-            or bool(caps.get("intervals_over_rate")) and number(asked) and asked > caps["queries_per_second_cap"])
+    # Only an interval that really asked more: the analyzer's other count has the unread ones too.
+    return isinstance(on, bool) and bool(seen - {want}) or bool(caps.get("intervals_measured_over_rate"))
 
 
 def as_shipped(run):
@@ -640,14 +643,24 @@ def memory_context(segment, zero_memory=False):
     is read from a longer one, and the growth for each 1,000 stored torrents."""
     tail = "memory_with_tail" in segment
     window = memory_line(None if zero_memory else segment.get("memory")) if tail else {}
-    grown = segment.get("memory_growth") or {}
+    grown, after = segment.get("memory_growth") or {}, segment.get("tail") or {}
     use = grown.get("available") is True and not zero_memory
     return {"hours_to": 24 + analyze_cr.collect.TAIL_HOURS if tail else 24,
             "hours_12_to_24": {"slope": window.get("slope"), "lower_bound": window.get("lower_bound"), "upper_bound": window["value"]} if tail else None,
+            "after_24": {"stored_per_min": after.get("stored_per_min"), "lowest_hour": min(after.get("hourly_stored_per_min") or [None])} if tail else None,
             "mib_per_1000_stored": grown.get("mib_per_1000_stored") if use else None,
             "mib_per_1000_stored_ci95": grown.get("mib_per_1000_stored_ci95") if use else None,
             "stored_per_hour": grown.get("stored_per_hour") if use else None,
             "slope_from_time_alone": grown.get("time_only_slope_mib_per_hour") if use else None}
+
+
+def slow_tail(segment):
+    """Whether the crawl stalled after its window (the runner, 2026-12-28): under the hourly floor,
+    over the tail as a whole, or not known. One slow hour is only shown."""
+    if "memory_with_tail" not in segment:
+        return False
+    stored = (segment.get("tail") or {}).get("stored_per_min")
+    return not number(stored) or stored < HOUR_MIN
 
 
 def judge_lines(segment, zero_memory=False):
@@ -658,7 +671,7 @@ def judge_lines(segment, zero_memory=False):
     out = {"mean": at_least((num.get("window") or {}).get("mean_net_per_min"), MEAN_MIN),
            "worst_hour": at_least(min(hours) if whole else None, HOUR_MIN),
            "p50_backlog": latency_line(regimes, "backlog"), "p95_clear": latency_line(regimes, "clear"),
-           "memory_slope": memory_line(None if zero_memory else segment.get("memory_with_tail", segment.get("memory")))}
+           "memory_slope": memory_line(None if zero_memory or slow_tail(segment) else segment.get("memory_with_tail", segment.get("memory")))}
     out["worst_hour"]["hours_under"] = sum(h < HOUR_MIN for h in hours) if whole else None
     if out["p50_backlog"]["status"] == out["p95_clear"]["status"] == "not_exercised":
         for name in ("p50_backlog", "p95_clear"):  # nothing says how fast torrents became searchable
@@ -847,6 +860,8 @@ def judge(evidence, diagnosed=None):
     following = next_step(verdict, preset, failed, invalid, lines, candidate)
     if killed and verdict == PASS:
         following = "runner_confirms"
+    if lines and slow_tail(segment) and number((segment.get("tail") or {}).get("stored_per_min")):
+        notes.add("slow_after_the_window")
     if lines and step < 3:  # nothing here was judged, so nothing here reads as met or missed
         for l in lines.values():
             l.pop("label", None)
@@ -1040,6 +1055,9 @@ def markdown(report):
             old = m["hours_12_to_24"]
             out.append(f"- Over hours 12 to 24 alone: {plain(old['slope'])} MiB an hour, 95 % interval "
                        f"{plain(old['lower_bound'])} to {plain(old['upper_bound'])}.")
+            after = m["after_24"]
+            out.append(f"- Stored in hours 24 to 36: {plain(after['stored_per_min'])} a minute, "
+                       f"{plain(after['lowest_hour'])} in the slowest hour.")
         low, high = m["mib_per_1000_stored_ci95"] or (None, None)
         out += [f"- For each 1,000 torrents stored in hours 12 to {m['hours_to']}: {plain(m['mib_per_1000_stored'])} MiB, "
                 f"95 % interval {plain(low)} to {plain(high)}, at {plain(m['stored_per_hour'])} stored an hour.",

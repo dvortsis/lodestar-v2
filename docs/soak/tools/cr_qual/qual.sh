@@ -2,7 +2,7 @@
 # The crawler qualification run (docs/operations/crawler-qual/README.md). Run as root by
 # systemd-run, from a root-only clone at the pinned commit:
 #
-#   qual.sh --check STACK REPORT ENTRY PRESET IMAGE_ID COMMIT NOTICE   the dry run, before the VPN login
+#   qual.sh --check STACK REPORT ENTRY PRESET IMAGE_ID COMMIT NOTICE   the dry run; it doesn't touch the VPN
 #   qual.sh         STACK REPORT ENTRY PRESET IMAGE_ID COMMIT NOTICE   the run, straight after it
 #   qual.sh --end   STACK REPORT ENTRY PRESET IMAGE_ID COMMIT NOTICE   only the end, if the run was cut off
 #
@@ -193,8 +193,8 @@ if [[ $mode == check ]]; then
   iptables -S INPUT >/dev/null && iptables -t "$ICMP_TABLE" -S "$ICMP_CHAIN" >/dev/null || die iptables
   env LODESTAR_IMAGE="$IMAGE_ID" DOCKER_GID=unused docker compose -f "$STACK/compose.yaml" --project-directory "$STACK" \
     --profile block config --quiet || die compose
-  # The candidate's stack holds the VPN connection already, and with it the run's port.
-  [[ -n $candidate ]] || ! (exec 3<>/dev/tcp/127.0.0.1/8090) 2>/dev/null || die port_free
+  # The stack usually holds the VPN connection already, and with it the run's port.
+  [[ -n $candidate ]] || running gluetun || ! (exec 3<>/dev/tcp/127.0.0.1/8090) 2>/dev/null || die port_free
   name=cr-qual-check-$$
   # shellcheck disable=SC2329 # run by the trap
   clean() {

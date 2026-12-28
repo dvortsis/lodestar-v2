@@ -304,6 +304,12 @@ class PlacementAndIdentityTests(Round1Base):
         self.assertNotIn("memory_with_tail", before)
         self.assertAlmostEqual(after["memory_with_tail"]["to_hour"], 3 * 300 / 3600)
 
+    def test_the_deadline_leaves_room_for_the_tail(self):
+        """Hours of real length: without the tail in it, the collector gives up after about 8 here."""
+        _, rc = self.round1_run("--tail-hours", "9", hours=1, hour_seconds=3600)
+        self.assertEqual((rc, self.result()["reason"]), (0, "baseline_window_complete"))
+        self.assertGreater(self.rows()[-1]["elapsed_seconds"], 10 * 3600)
+
     def test_a_tail_is_12_hours_and_for_a_round_alone(self):
         self.assertIn("12 outside a rehearsal", self.refuse_tail("6"))
         self.assertIn("12 outside a rehearsal", self.refuse_tail("-12"))

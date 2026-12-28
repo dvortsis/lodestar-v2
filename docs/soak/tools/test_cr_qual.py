@@ -377,13 +377,54 @@ class TailTests(RunBase):
             return {k: l for k, l in report["lines"].items() if k != "memory_slope"}
         plain = self.judged(Sim())
         ended = with_tail(lambda h: 0)
-        ended.found_until = FIRST + 24 * 3600 + 60  # nothing new in the last 12 hours
+        ended.found_until = FIRST + (24 + 8) * 3600  # nothing new in the last 4 hours
         tailed = self.judged(ended)
         self.assertEqual((tailed["verdict"], lines(tailed)), ("PASS", lines(plain)))
+        self.assertEqual(tailed["memory_context"]["after_24"]["lowest_hour"], 0)  # shown, not judged
+        self.assertIn("a minute, 0.00 in the slowest hour", verdict.markdown(tailed))
         for same in ("hourly_net_per_min", "window_start_utc", "window_end_utc", "resources"):
             self.assertEqual(tailed[same], plain[same], same)
         slow = with_tail(lambda h: 0, rate=90.0)
         self.assertEqual(self.judged(slow)["lines"]["mean"]["status"], "missed")
+
+    def test_a_crawl_that_stalls_after_24_hours_leaves_memory_unmeasured(self):
+        """The runner, 2026-12-28: it shows nothing about memory. The rate keeps its own judgment."""
+        for hours, want, status in ((7.1, "PASS", "met"), (6.9, "NO VERDICT", "not_measured")):  # 71 and 69 a minute
+            with self.subTest(hours=hours):
+                sim = with_tail(lambda h: 0)
+                sim.found_until = FIRST + (24 + hours) * 3600
+                report = self.judged(sim)
+                self.assertEqual((report["verdict"], report["lines"]["memory_slope"]["status"],
+                                  report["lines"]["mean"]["status"]), (want, status, "met"))
+                self.assertAlmostEqual(report["memory_context"]["after_24"]["stored_per_min"], hours * 10, delta=0.1)
+                self.assertEqual("slow_after_the_window" in report["notes"], want != "PASS")
+                self.assertEqual("fewer than 70 torrents a minute were stored in hours 24 to 36" in verdict.markdown(report),
+                                 want != "PASS")
+        slow = with_tail(lambda h: 0, rate=60.0)  # too slow all along is still the rate's FAIL
+        self.assertEqual(self.judged(slow)["verdict"], "FAIL")
+
+    def test_the_floor_after_24_hours_is_the_hourly_one(self):
+        for stored, slow in ((70.0, False), (69.999, True), (None, True)):
+            self.assertEqual(verdict.slow_tail({"memory_with_tail": {}, "tail": {"stored_per_min": stored}}), slow)
+        self.assertFalse(verdict.slow_tail({}))  # a run without the 12 hours
+
+    def test_a_lost_reading_after_24_hours_costs_nothing_and_a_gap_the_memory_line(self):
+        for lost, want, status in ((1, "PASS", "met"), (3, "NO VERDICT", "not_measured")):
+            with self.subTest(lost=lost):
+                sim = with_tail(lambda h: 0)
+                since = FIRST + 30.5 * 3600
+                sim.drop = lambda e: since <= e < since + lost * 60
+                report = self.judged(sim)
+                self.assertEqual((report["verdict"], report["lines"]["memory_slope"]["status"], report["invalid"]),
+                                 (want, status, []))
+
+    def test_the_growth_is_never_read_across_a_restart(self):
+        def rows(restart):
+            return [{"e": 60.0 * i, "row": {"process_identity": "b" if restart and i > 1000 else "a", "private_bytes": 200 * MIB + i * 1000},
+                     "values": {"start_time_seconds": 1.0}, "snap": {"writer_stored_total": {(): float(i)}}} for i in range(36 * 60 + 1)]
+        whole = analyze_cr.memory_growth(rows(False), {"e": 0.0}, 24, 3600, 12)
+        cut = analyze_cr.memory_growth(rows(True), {"e": 0.0}, 24, 3600, 12)
+        self.assertEqual((whole["available"], cut["available"], cut["reason"]), (True, False, "identity_change"))
 
     def test_a_run_without_a_tail_is_judged_as_it_always_was(self):
         """Older runs, and the candidate's 24 hours."""
@@ -438,25 +479,68 @@ class CutTailTests(RunBase):
     def test_the_whole_run_passes(self):
         self.assertEqual(self.spoiled(lambda rows: rows)["verdict"], "PASS")
 
-    def test_a_tail_with_a_gap_or_a_missing_reading_is_not_measured_and_never_judged_on_24(self):
+    def test_a_missing_memory_reading_is_not_measured_and_never_judged_on_24(self):
         def no_memory(rows):
             for r in rows[1800:1801]:
                 r["private_bytes"] = None
             return rows
-        for name, change in (("missing", no_memory), ("short", self.until(35))):
-            with self.subTest(name=name):
-                report = self.spoiled(change)
-                self.assertEqual((report["verdict"], report["judged_at_step"], report["lines"]["memory_slope"]["status"],
-                                  report["lines"]["mean"]["status"]), ("NO VERDICT", 4, "not_measured", "met"))
-                self.assertIsNotNone(report["memory_context"]["hours_12_to_24"]["slope"])
+        report = self.spoiled(no_memory)
+        self.assertEqual((report["verdict"], report["judged_at_step"], report["lines"]["memory_slope"]["status"],
+                          report["lines"]["mean"]["status"]), ("NO VERDICT", 4, "not_measured", "met"))
+        self.assertIsNotNone(report["memory_context"]["hours_12_to_24"]["slope"])
+
+    def test_every_boundary_after_24_hours_is_needed(self):
+        report = self.spoiled(self.until(35.5))
+        self.assertEqual((report["verdict"], report["judged_at_step"], report["invalid"]), ("NO VERDICT", 2, ["segment_invalid"]))
+        self.assertIn("tail_complete", report["failed_checks"])
+
+    def test_the_settings_are_checked_at_every_boundary_after_24_hours(self):
+        """As in the first 24. Each of these passed until the review of #1846."""
+        def paused(api):
+            api["settings"]["paused"] = True
+
+        def low(api):
+            api["settings"]["intensity"] = "low"
+
+        def silent(api):
+            api.clear()
+            api["error"] = "unavailable"
+
+        def off(api):
+            api["switches"] = dict.fromkeys(verdict.SWITCHES, False)
+
+        def paused_between(api):  # and running again at each boundary
+            api["imports"]["paused"] = 1
+        for change, hours, check in ((paused, range(25, 37), "crawler_never_paused"), (paused, [25], "crawler_never_paused"),
+                                     (paused, [36], "crawler_never_paused"), (low, range(25, 37), "preset_stayed_declared"),
+                                     (silent, [30], "settings_checked_each_boundary"), (off, range(25, 37), "switches_stayed_declared"),
+                                     (paused_between, [36], "no_pause_annotation")):
+            with self.subTest(change=change.__name__, hours=hours):
+                def spoil(rows, change=change, hours=hours):
+                    for r in rows:
+                        if set(r.get("boundary") or []) & set(hours):
+                            change(r["api"])
+                    return rows
+                report = self.spoiled(spoil)
+                self.assertEqual((report["verdict"], report["judged_at_step"]), ("NO VERDICT", 2))
+                self.assertIn(check, report["failed_checks"])
+
+    def test_work_noted_on_the_machine_after_24_hours_counts(self):
+        def noted(hour):
+            root = next(self.copies_of(self.clean))
+            (root / "run/activity.jsonl").write_text(json.dumps(
+                {"category": "other_crawler", "same_boot": True, "elapsed_seconds": FIRST + hour * 3600, "time": "2026-11-04T12:00:00Z"}) + "\n")
+            return verdict.judge_folder(root)
+        self.assertIn("no_host_activity", noted(30)["failed_checks"])
+        self.assertEqual(noted(37)["verdict"], "PASS")
 
     def test_a_run_stopped_in_its_tail_gives_no_verdict_with_its_figures_shown(self):
         report = self.spoiled(self.until(30), watch={"stop": "vpn_silent", "vpn_ok": False}, reason="operator_stop")
-        self.assertEqual((report["verdict"], report["judged_at_step"], report["invalid"]), ("NO VERDICT", 2, ["vpn_silent"]))
+        self.assertEqual((report["verdict"], report["judged_at_step"], report["invalid"]), ("NO VERDICT", 2, ["segment_invalid", "vpn_silent"]))
         self.assertGreater(report["lines"]["mean"]["value"], 100)
         self.assertIsNone(report["lines"]["memory_slope"]["value"])
         alone = self.spoiled(self.until(30), reason="overall_deadline_without_complete_baseline")
-        self.assertEqual((alone["verdict"], alone["invalid"]), ("NO VERDICT", ["window_incomplete"]))
+        self.assertEqual((alone["verdict"], alone["invalid"]), ("NO VERDICT", ["segment_invalid", "window_incomplete"]))
 
     def test_a_crash_in_the_tail_is_lodestars_failure(self):
         report = self.spoiled(self.until(30), watch={"stop": "lodestar_exited"}, end={"exit_code": 101},
@@ -519,6 +603,7 @@ class OtherVersionTests(RunBase):
 
     def test_a_reading_without_the_counter_is_no_higher_rate(self):
         sim = Sim()
+        sim.qps = 250.5  # within the allowance for a reading's own timing
         sim.edits.append((lambda e, i: i == 500, lambda row, lines: lines.__setitem__(
             slice(None), [l for l in lines if not l.startswith("lodestar_dht_queries_out_total")])))
         report = self.judged(sim)
@@ -2164,10 +2249,10 @@ class RealWatchTests(unittest.TestCase):
                 self.assertEqual((code, json.loads((Path(temp) / "watch.json").read_text())["stop"]), (1, want))
 
 
-class CandidateSheetTests(unittest.TestCase):
-    """The candidate's run uses a VPN connection that only the owner can make again."""
+class SheetTests(unittest.TestCase):
+    """Both runs use a VPN connection that only the owner can make again (owner-decisions §2.133)."""
 
-    SHEET = (HERE.parents[2] / "docs/operations/v1-testerbox/crawl.md").read_text()
+    SHEET = (HERE.parents[2] / "docs/operations/crawler-qual/README.md").read_text()
 
     def test_no_command_in_it_takes_the_connection_away(self):
         commands = re.findall(r"(?ms)^```sh\n(.*?)^```", self.SHEET) + re.findall(r"`([^`\n]+)`", self.SHEET)
@@ -2179,7 +2264,18 @@ class CandidateSheetTests(unittest.TestCase):
                     self.assertNotRegex(line, r"docker (container )?(stop|kill|rm|restart)\b.*\bgluetun(?!-check)")
                     self.assertNotRegex(line, r"docker (system|container|volume) prune")
                     if re.search(r"\b(rm|mv|shred|truncate)\b", line):
-                        self.assertNotRegex(line, r"wg0|/secrets(?!/(password|salt)\b)|\$\{?S(:\?)?\}?\"?(/\*?)?( |;|$)")
+                        self.assertNotRegex(line, r"wg0|lodestar-recovery|/secrets(?!/(password|salt)\b)|\$\{?S(:\?)?\}?\"?(/\*?)?( |;|$)")
+
+    def test_the_owner_is_asked_only_when_the_connection_is_lost(self):
+        lost = self.SHEET.index("**Only if the connection is lost**")
+        self.assertGreater(self.SHEET.index("pia-login.sh"), lost)
+        self.assertLess(self.SHEET.index("go straight to step 5"), lost)
+        self.assertIn("S=/opt/lodestar-recovery ", self.SHEET)
+
+
+class CandidateSheetTests(SheetTests):
+    SHEET = (HERE.parents[2] / "docs/operations/v1-testerbox/crawl.md").read_text()
+    test_the_owner_is_asked_only_when_the_connection_is_lost = None  # its sheet has no login
 
     def test_it_sends_nobody_to_the_other_sheets_commands(self):
         links = re.findall(r"\]\(\.\./crawler-qual/[^)]*\)", self.SHEET)
@@ -2250,6 +2346,7 @@ case "$*" in
   *IPAddress*) echo 192.0.2.77 ;;
   *ExitCode*OOMKilled*) echo "${ENDED:-0|false|2026-11-04T07:05:00.123456789Z|$(printf 'a%.0s' {1..64}):2026-11-03T06:00:00.5Z}" ;;
   *ExitCode*) echo 0 ;;
+  *"{{.State.Running}}"*" gluetun") [ -n "$CONNECTED" ] || [ -e "$S/up" ] && echo true || echo false ;;
   *"{{.State.Running}}"*) [ -e "$S/up" ] && echo true || echo false ;;
   *"{{.State.Pid}}"*) echo 7 ;;
   *"{{.Image}} {{.HostConfig.NetworkMode}}"*) echo "${COMPOSED:-$IMAGE} container:gid" ;;
@@ -2503,11 +2600,13 @@ class ScriptTests(unittest.TestCase):
         self.argv = lambda *m, entry, preset: [*ScriptTests.argv(self, *m, entry=entry, preset=preset), str(report)]
         return self.run_it("--check", entry=CRAWL, VERDICT="4", REPORTED=json.dumps(self.REPORTED))
 
-    def test_only_the_candidates_stack_may_hold_the_port_already(self):
+    def test_only_the_stack_may_hold_the_port_already(self):
         """Its VPN connection stays up between runs, and gluetun has the port with it."""
         server = http.server.HTTPServer(("127.0.0.1", 8090), http.server.BaseHTTPRequestHandler)
         self.addCleanup(server.server_close)
         self.assertEqual(self.check(), (1, ["ok preflight", "fail port_free"]))
+        self.setUp()
+        self.assertEqual(self.check(CONNECTED="1")[1][-1], "ok check")  # the VPN container has it
         self.setUp()
         (self.report / "checked").unlink()
         self.assertEqual(self.candidate_check()[1][-1], "ok check")
