@@ -509,19 +509,35 @@ def settings_as_declared(run, preset):
             and not (run.get("config") or {}).get("unknown_switch_env"))
 
 
+SLOTS_UNSET = 2  # readings at most: the second comes a minute after the first
+
+
+def slots_seen(rows):
+    """The slots gauge's readings from when the DHT's node had set it. It reads 0 until then: the node
+    first looks its routers up by name, and without an answer that takes it 5 s (crates/dht/src/node/
+    actor.rs, `LOOKUP_TIMEOUT`), so the first reading can come before it. No version has 0 slots. Any
+    later 0 still counts, and so do readings that are all 0."""
+    seen = [v for r in rows if r["snap"] and (v := analyze_cr.get(r["snap"], analyze_cr.LEDGER["cap"])) is not None]
+    began = next((i for i, v in enumerate(seen) if v != 0), len(seen))
+    return seen[began:] if began <= min(SLOTS_UNSET, len(seen) - 1) else seen
+
+
 def other_version(run, rows, preset, segment):
-    """Whether the run's own numbers are another version's: a slots gauge that isn't the preset's
-    here, or an interval that asked more than the preset does here. The gauge is read from every
+    """The run's own numbers when they're another version's, else None: a slots gauge that isn't the
+    preset's here, or an interval that asked more than the preset does here. The gauge is read from every
     row, so it shows for a run that was cut short too. Another preset in effect explains both, and
     has its own check."""
     if ((run.get("config") or {}).get("settings_api") or {}).get("intensity") not in (None, preset):
-        return False
+        return None
     on = ((run.get("config") or {}).get("effective_switches") or {}).get("preset_slots")
     want = analyze_cr.PRESET_SLOTS[preset] if on is True else collect.BASE_SLOTS
-    seen = {analyze_cr.get(r["snap"], analyze_cr.LEDGER["cap"]) for r in rows if r["snap"]} - {None}
-    caps = ((segment or {}).get("bundle") or {}).get("caps") or {}
+    seen = set(slots_seen(rows)) if isinstance(on, bool) else set()
     # Only an interval that really asked more: the analyzer's other count has the unread ones too.
-    return isinstance(on, bool) and bool(seen - {want}) or bool(caps.get("intervals_measured_over_rate"))
+    over = (((segment or {}).get("bundle") or {}).get("caps") or {}).get("intervals_measured_over_rate") or 0
+    if not seen - {want} and not over:
+        return None
+    return {"slots": sorted(v for v in seen if number(v) and abs(v) < 1e9)[:5], "slots_expected": want,
+            "intervals_over_rate": over}
 
 
 def as_shipped(run):
@@ -966,6 +982,7 @@ def judge(evidence, diagnosed=None):
         "lodestar_failure": {"what": failure, "cause": cause, "diagnosed": diagnosed if settled != cause else None}
         if failure else None,
         "invalid": sorted(invalid), "failed_checks": failed_checks,
+        "other_version": evidence["other_version"],
         "security_findings": sorted(findings), "notes": sorted(notes),
         "next": following, "exit_code": code, "health_checks": health,
         "vpn_pauses": {"count": len(watch["pauses"]), "longest_seconds": max((s for _, s in watch["pauses"]), default=0)}
@@ -1033,7 +1050,7 @@ def nothing():
     """The evidence of a run nothing can be read of."""
     return {**dict.fromkeys(("qual", "run", "result", "watch", "leak1", "leak2", "leak2_retest", "segment", "last_anon",
                              "host", "end", "vpn_container", "health", "settings_as_declared", "first_torrents", "network_counts")), "unforeseen": False,
-            "received_nothing": False, "outage_noted": False, "mismatched": False, "zero_memory": False, "other_version": False, "exit": ["exit_not_checked"]}
+            "received_nothing": False, "outage_noted": False, "mismatched": False, "zero_memory": False, "other_version": None, "exit": ["exit_not_checked"]}
 
 
 def analyzed(run_dir, qual, run, hours=None):

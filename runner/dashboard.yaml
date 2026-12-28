@@ -876,6 +876,7 @@ placement:
   - X-cr-qual-sheet
   - X-cr-qual-watch-start
   - X-qual-fail-early
+  - X-qual-dry-run
   - X-cr-balanced-rate
   - X-cr-balanced-rate-36h
   - X-serve-memory-return

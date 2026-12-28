@@ -128,7 +128,7 @@ systemctl is-active cr-qual-check                                               
 cat "$R/check.log"                                                                 # the last line: ok check
 ```
 
-**On a `fail` line, stop.** Run `sh "$R/back.sh"` and report the line. `fail qualified` means that the qualification's report isn't there or didn't pass; `fail check_verdict` after `ok check_collector` most often means that the image's defaults aren't the qualified settings. A second try needs the runner's word. Before it, remove what the last one left, and set the pause again:
+**On a `fail` line, stop.** Run `sh "$R/back.sh"` and report the line, with any `saw` line above it. `fail qualified` means that the qualification's report isn't there or didn't pass; `fail check_verdict` after `ok check_collector` most often means that the image's defaults aren't the qualified settings. A second try needs the runner's word. Before it, remove what the last one left, and set the pause again:
 
 ```sh
 . /opt/lodestar-v1-crawl-report/names && echo loaded                              # loaded

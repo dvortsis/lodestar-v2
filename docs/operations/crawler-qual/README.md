@@ -154,7 +154,7 @@ systemctl is-active cr-qual-check                                               
 cat "$R/check.log"                                                                 # the last line: ok check
 ```
 
-**Stop on any `fail` line** and report its name. If the runner allows a second try, first remove what the last one left. A dry run that was killed can leave containers and networks too:
+**Stop on any `fail` line** and report its name, with any `saw` line above it: that one says what was wrong. If the runner allows a second try, first remove what the last one left. A dry run that was killed can leave containers and networks too:
 
 ```sh
 . /opt/lodestar-qual-report/names && echo loaded                                  # loaded

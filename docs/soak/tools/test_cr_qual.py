@@ -136,6 +136,20 @@ def write_run(root, sim=None, watch=None, qual=None, leak1=LEAK_OK, leak2=LEAK_O
     return root
 
 
+def quiet_rehearsal(preset="balanced"):
+    """The dry run's few minutes on a network with no way out: nothing is found, asked or sent."""
+    sim = Sim(preset, hours=1, hour_s=120, warm_min=1, rehearsal=True, rate=0.0)
+    sim.bundle, sim.utp_in, sim.grants, sim.qps, sim.first_failure = dict.fromkeys(sim.bundle, 0.0), 0.0, 0.0, 0.0, 0
+    sim.tail = 1
+    return sim
+
+
+def slots_read(value):
+    """An edit of one reading: the slots gauge shows `value`."""
+    name = f"lodestar_{analyze_cr.LEDGER['cap']} "
+    return lambda row, lines: lines.__setitem__(slice(None), [f"{name}{value}" if l.startswith(name) else l for l in lines])
+
+
 class RunBase(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -850,9 +864,7 @@ class DryRunEarlyTests(RunBase):
     """`watch.py early`, on a rehearsal as the dry run's collector leaves it."""
 
     def rehearsal(self):
-        sim = Sim(hours=1, hour_s=120, warm_min=1, rehearsal=True, rate=0.0)
-        sim.bundle, sim.utp_in, sim.grants, sim.qps, sim.first_failure = dict.fromkeys(sim.bundle, 0.0), 0.0, 0.0, 0.0, 0
-        root = self.run_of(sim, leak1=None, leak2=None, host=False)
+        root = self.run_of(quiet_rehearsal(), leak1=None, leak2=None, host=False)
         self.main(root)
         return root
 
@@ -918,6 +930,25 @@ class OtherVersionTests(RunBase):
         off = Sim()
         off.effective["preset_slots"], off.cap = False, 32
         self.assertNotIn("other_version", self.judged(off)["invalid"])
+
+    def test_a_first_reading_before_the_dhts_start_says_nothing(self):
+        """The gauge reads 0 until the node has looked its routers up. A run isn't lost for that."""
+        early = Sim()
+        early.edits.append((lambda e, i: i < 2, slots_read(0)))
+        report = self.judged(early)
+        self.assertEqual((report["verdict"], report["other_version"]), ("PASS", None))
+
+    def test_a_zero_after_the_start_or_all_through_still_counts(self):
+        later, never, other, stuck = Sim(), Sim(), Sim(), Sim()
+        stuck.edits.append((lambda e, i: i < 3, slots_read(0)))  # no name lookup takes two minutes
+        later.edits.append((lambda e, i: i == 500, slots_read(0)))
+        never.cap = 0
+        other.cap = 80  # another version's slots, behind a first 0
+        other.edits.append((lambda e, i: i == 0, slots_read(0)))
+        for sim, seen in ((later, [0, 128]), (never, [0]), (other, [80]), (stuck, [0, 128])):
+            report = self.judged(sim)
+            self.told(report)
+            self.assertEqual(report["other_version"], {"slots": seen, "slots_expected": 128, "intervals_over_rate": 0})
 
     def test_a_reading_without_the_counter_is_no_higher_rate(self):
         sim = Sim()
@@ -3295,7 +3326,7 @@ class ScriptTests(unittest.TestCase):
 
     def check(self, reported=None, **env):
         (self.report / "checked").unlink()
-        return self.run_it("--check", VERDICT="4", REPORTED=json.dumps(reported or self.REPORTED), **env)
+        return self.run_it("--check", **{"VERDICT": "4", "REPORTED": json.dumps(reported or self.REPORTED), **env})
 
     def test_the_dry_run_touches_no_vpn_no_guard_and_no_stack_data_and_cleans_up(self):
         code, out = self.check()
@@ -3319,11 +3350,24 @@ class ScriptTests(unittest.TestCase):
         self.assertEqual((args.rehearsal, args.tail_hours), (True, 1))
 
     def test_the_dry_run_fails_on_a_setting_not_in_effect_or_evidence_it_cant_read(self):
-        for change in ({"failed_checks": ["declared_switches"]}, {"invalid": ["rehearsal", "wrong_image"]},
-                       {"invalid": ["segment_void"]}, {"lines": None}):
+        """And says which, in fixed names only."""
+        hidden = f"198.51.100.9 {self.tmp}"  # run_it looks for both in what's printed
+        for change, said in (({"failed_checks": ["declared_switches", "utp_evidence"]}, ["saw check_verdict: declared_switches"]),
+                             ({"invalid": ["rehearsal", "wrong_image", hidden]}, ["saw check_verdict: wrong_image"]),
+                             ({"invalid": ["segment_void"]}, ["saw check_verdict: not_a_rehearsal"]),
+                             ({"lines": None}, ["saw check_verdict: no_lines"]),
+                             ({"invalid": None}, ["saw check_verdict: report_unreadable"]),
+                             ({"invalid": ["rehearsal", "other_version", "settings_not_confirmed"], "failed_checks": [hidden],
+                               "other_version": {"slots": [80.0, 96.0], "slots_expected": 128, "intervals_over_rate": 2}},
+                              ["saw check_verdict: other_version settings_not_confirmed",
+                               "saw other_version: slots 80 96, expected 128, intervals over the rate 2"]),
+                             ({"invalid": ["rehearsal", "other_version"], "other_version": hidden}, ["saw check_verdict: other_version"])):
             with self.subTest(change=change):
                 self.setUp()
-                self.assertEqual(self.check({**self.REPORTED, **change})[1][-1], "fail check_verdict")
+                out = self.check({**self.REPORTED, **change})[1]
+                self.assertEqual(out[out.index("ok check_collector") + 1:], [*said, "fail check_verdict"])
+        self.setUp()
+        self.assertEqual(self.check(VERDICT="3")[1][-2:], ["saw check_verdict: exit_3", "fail check_verdict"])
         self.setUp()
         self.assertEqual(self.check(SERVED="4")[0], 1)
         for env, want in (({"PROBE": "1"}, "check_watch"), ({"EARLY": "1"}, "check_early_stop"), ({"NO_COMPOSE": "1"}, "check_compose"),
@@ -3332,16 +3376,47 @@ class ScriptTests(unittest.TestCase):
             self.assertEqual(self.check(**env)[1][-1], "fail " + want)
             self.assertFalse((self.report / "checked").exists())
 
+    def asked(self, code, folder):
+        """The dry run's own question about a verdict: (whether it's fine, what it says)."""
+        script = (HERE / "cr_qual/qual.sh").read_text()
+        part = script[script.index("CHECK_VERDICT='"):script.index("if [[ $mode == check ]]")]
+        done = subprocess.run(["bash", "-c", part + 'check_verdict "$1" "$2"', "-", str(code), str(folder / "verdict.json")],
+                              text=True, capture_output=True)
+        return done.returncode == 0, done.stdout.splitlines()
+
     def test_the_dry_runs_question_fits_a_real_rehearsals_verdict(self):
-        """With no network nothing is found or sent, and every setting still shows as in effect."""
-        program = re.search(r"^CHECK_VERDICT='(.*?)'$", (HERE / "cr_qual/qual.sh").read_text(), re.S | re.M)[1]
-        for utp, want in ((True, 0), (False, 1)):
-            sim = Sim(hours=1, hour_s=120, warm_min=1, rehearsal=True, rate=0.0)
-            sim.bundle, sim.utp_in, sim.grants, sim.qps, sim.first_failure = dict.fromkeys(sim.bundle, 0.0), 0.0, 0.0, 0.0, 0
-            sim.effective["utp"] = utp
-            report = verdict.judge_folder(write_run(self.tmp / f"rehearsal{utp}", sim, leak1=None, leak2=None, host=False))
-            done = subprocess.run(["jq", "-e", program], input=json.dumps(report), text=True, capture_output=True)
-            self.assertEqual(done.returncode, want, (done.stderr, report["invalid"], report["failed_checks"]))
+        """With no network nothing is found or sent, and every setting still shows as in effect. The slots,
+        the switches and what the gauge reads before the DHT's start are the product's own, read from its
+        code: the 2026-12-28 dry run stopped on a first reading of 0, with nothing wrong."""
+        node = (HERE.parents[2] / "crates/dht/src/node/mod.rs").read_text()
+        config = (HERE.parents[2] / "crates/lodestar/src/config.rs").read_text()
+        ledger = (HERE.parents[2] / "crates/dht/src/node/ledger.rs").read_text()
+        most = int(re.search(r"pub const MAX_PEER_SLOTS: usize = (\d+);", node)[1])
+        arms = dict(re.findall(r"Intensity::(\w+) => (\w+),", re.search(r"pub fn peer_slots.*?\n    }\n", node, re.S)[0]))
+        before = float(re.search(r"slots_capacity: AtomicU64::new\((\d+)\)", ledger)[1])
+        for name in watching.collect.SWITCH_ENV.values():
+            self.assertIn(f'"{name}"', config)
+
+        def rehearsal(preset, first=None, slots=None):
+            sim = quiet_rehearsal(preset)
+            sim.cap = float(arms[preset.title()].replace("MAX_PEER_SLOTS", str(most))) if slots is None else slots
+            if first is not None:
+                sim.edits.append((lambda e, i: i == 0, slots_read(first)))
+            return sim
+
+        cases = [(preset, rehearsal(preset, first), []) for preset in ("balanced", "aggressive") for first in (None, before)]
+        cases += [("balanced", rehearsal("balanced", slots=80), [
+            "saw check_verdict: other_version", "saw other_version: slots 80, expected 128, intervals over the rate 0"])]
+        cases += [("balanced", rehearsal("balanced"), ["saw check_verdict: settings_not_confirmed declared_switches"])]
+        cases[-1][1].effective["utp"] = False
+        for n, (preset, sim, want) in enumerate(cases):
+            with self.subTest(n=n, preset=preset):
+                root = write_run(self.tmp / f"rehearsal{n}", sim, leak1=None, leak2=None, host=False)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    code = verdict.main([str(root), "--out", str(root / "verdict")])
+                self.assertEqual(self.asked(code, root / "verdict"), (not want, want))
+        (self.tmp / "verdict.json").write_text("")
+        self.assertEqual(self.asked(4, self.tmp), (False, ["saw check_verdict: report_unreadable"]))
 
     def test_a_malformed_entry_is_refused(self):
         self.assertEqual(self.run_it(entry="somewhere/else"), (1, ["fail args_valid"]))
