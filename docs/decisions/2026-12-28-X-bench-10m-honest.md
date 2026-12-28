@@ -7,6 +7,8 @@ The first full 10M run on `main` (2026-12-28, `2026-12-28-runner-records-r67.md`
 - **A query its budget cut short is counted, and its time counts as at least that budget.** So a class can't look fast by giving up, whatever goes wrong with the budgets (the recovery pass is the exception, below). The table prints the count beside PASS or FAIL, the report has it in the row's `note`, and the workflow's summary lists the notes.
   - **It doesn't fail the row by itself.** §3's figure is a p95, and a regex that stops after 2 seconds with part of the answer is what the server does by design (`2026-11-22-RX-1.md`). More than 5% of them puts the p95 at 2 seconds.
   - **In the direct table the time tells:** that path doesn't say that a regex stopped, so a regex query that took 2 seconds or more counts as cut.
+- **Each lease is taken as the matching route takes it** (after X-search-one-pass): `/search`, and the search before a recovery pass, for a first page of 50; `/search?collapse=group` for a collapsed page's first chunk; `/facets` only for the count. The facets rows and the facet queries of the memory load had paid for a page that `/facets` never reads.
+- **A deep page of a regex that stopped counts as cut,** as its first page does. Such a query's deep page was left out before.
 - **It allocates as `serve` does.** mimalloc instead of the system's allocator, with freed memory given back after 100 ms (`2026-12-27-X-serve-memory-return.md`) and no huge pages (`2026-11-04-X-thp-off.md`). mimalloc reads both settings before `main`, so on Linux the bench starts itself again once with them, as `lodestar worker` does. Tests hold the values to `crates/lodestar`'s source.
   - **One difference stays:** the released images are musl builds, where mimalloc also serves SQLite and zstd. The benchmark machine builds with glibc, where those two use glibc's `malloc`, as a glibc `lodestar` does.
   - **Figures from before this change aren't comparable with later ones** for memory, and only roughly for speed.
@@ -27,7 +29,8 @@ The first full 10M run on `main` (2026-12-28, `2026-12-28-runner-records-r67.md`
 
 ## Memory
 - **The steady-state rows now say what the figure consists of,** in the sample with the highest `VmRSS` and in the median one: the process's own memory (`RssAnon`), shared memory (`RssShmem`) and mapped files (`RssFile`), and those by file: the store, the torrent index, the file index and the rest. All of one sample, so the parts add up.
-- **The 1,000 MB limit is still held to the highest `VmRSS`.** Which figure it's meant for is the owner's decision.
+- **The 1,000 MB limit is still held to the highest `VmRSS`.** Which figure it's meant for is the owner's decision. It's one constant, `RSS_HELD`, so the answer changes one line.
+- **Own and shared memory together** (`RssAnon` + `RssShmem`) has a row of its own, `rss.steady.own-and-shared`: the highest of any reading, reported. If the owner chooses it, the limit moves to that row and `rss.steady.max` stays, reported.
 
 ## The workflow
 - **A new input, `search_only`,** for a manual run: it builds the tools, checks the kept library's digest, runs `search-bench` as shipped and uploads the report. It doesn't run low-resource mode, which doesn't gate 1.0.
@@ -39,6 +42,12 @@ The first full 10M run on `main` (2026-12-28, `2026-12-28-runner-records-r67.md`
   - **The old format's index folder is removed first.** It was kept: gigabytes nothing opens, copied with every scratch copy and covered by the line.
   - **The digest step also runs when a later measurement failed,** since a lost line costs a full rebuild.
   - **A title list left by a killed run no longer changes the line.** The suggest table builds one in the index's own folder and removes it at the end. After a kill it stayed, and the library no longer matched. `dataset-digest` now removes it first. It's the one thing the tool changes, and the line of an intact library is the same as before.
+
+- **The summary's first line says whether what gates 1.0 passed, and the job's result follows it.** `size.json`, `search.json` and `ingest.json` gate, and so does the worker's memory, which has no report: the summary reads how its step ended.
+  - **Low-resource mode is reported only** (`docs/owner-decisions.md` §2.107, item 69: G-v1-10m carries no low-resource figures for 1.0). Before, a miss there made the job red and hid whether the gated part had passed. A crash there no longer stops the steps after it.
+  - **A tool that stopped counts as failed,** with its reason. Its report says `incomplete`, since no row failed, and the summary had shown that above "`incomplete` passes".
+  - **Rows without a figure are named under the first line** and don't fail the job, as before.
+- **After an index format change, only a run that gets as far as its digest step keeps the library.** One that's stopped earlier costs a full rebuild: the library is unfinished, or its new line is lost. The sheet says so (`docs/operations/v1-testerbox/bench.md`). Resuming it would mean trusting a folder that no committed line covers.
 
 ## Measured
 On four shared cores, 2026-12-28Z, other builds running beside some of the runs. Not measured at 10M: the next run there is the first.
@@ -54,3 +63,8 @@ On four shared cores, 2026-12-28Z, other builds running beside some of the runs.
 - **Steady-state memory on the same library:** `VmRSS` at most 438 and 455 MB before (two runs) and 344 to 366 MB after (three runs); own memory at most 183 and 186 MB before, 112 to 126 MB after.
 - **CI's command at 200,000 torrents, `--gate` with the baseline:** `main` and this branch both pass, with the same 97 rows. Only the rows of "Which limit each row is held to" have another limit.
 - **`dataset-digest`** gives one line for one library before and after this change, and still does after the new bench ran on it.
+- **The next runs' sequence, with the workflow's own scripts and release builds, on 40,000 torrents** (2026-12-28Z). The library and its line came from the code before the index format changed (`v10-t2`):
+  1. A search-only run stopped with the reason, and the library was as before.
+  2. A full run kept the store, indexed it to `v11-t2`, removed the old index and printed a new line to commit.
+  3. With that line committed, the next full run reused the library, printed the same line and asked for nothing. A search-only run then measured it and passed.
+  4. A reindex killed right after it began: the next full run built the whole library again.

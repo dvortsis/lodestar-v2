@@ -7,7 +7,7 @@
 //! non-zero when a p95 target is missed.
 //!
 //! A second table runs the same classes the way `/search` does since
-//! B5a: a searcher lease (snapshot, count, stem tier) and its first page,
+//! B5a: a searcher lease (snapshot, count, stem tier) with its first page,
 //! then a page deep into the results through cursors. It also checks
 //! the sampled count estimate (what `total_approx` reports at scale)
 //! against the exact count on every query of at least
@@ -79,8 +79,8 @@ use lodestar_search::recovery;
 use lodestar_search::regex_verify::VERIFY_BUDGET;
 use lodestar_search::suggest::{self, Shown};
 use lodestar_search::{
-    CancelToken, FacetParams, Lease, LiveConfig, LiveIndexer, Node, SearchIndex, Sort, Start,
-    facets, index_dir, parse, with_filters,
+    CancelToken, FacetParams, FirstRead, Lease, LiveConfig, LiveIndexer, Node, SearchIndex, Sort,
+    Start, facets, index_dir, parse, with_filters,
 };
 use lodestar_store::{HotColumns, NewTorrent, RollupBy, SourceId, Store, StoreConfig};
 use rand::seq::IndexedRandom;
@@ -196,6 +196,12 @@ const INSIGHTS: Limit = Limit::spec(50, "Insights overview / stage-page queries 
 const RSS_MAX: u64 = 1_000_000_000;
 /// Plan 2026-11-06 RQ8: steady-state RSS in low-resource mode, "< 512 MB".
 const RSS_MAX_LOW: u64 = 512_000_000;
+/// Which memory both limits above count: all of it, the figure as §3 has
+/// it. **The owner decides this** (X-bench-10m-honest): to hold them to
+/// what the process itself needs, change this one line to
+/// [`Held::OwnAndShared`]. Both figures are always reported, and the limit
+/// moves to the other row.
+const RSS_HELD: Held = Held::Everything;
 /// The trickle ingest while steady-state RSS is sampled: about the
 /// crawler gate's 100 a minute, twice over.
 const STEADY_INGEST: u64 = 4;
@@ -826,6 +832,16 @@ impl Times {
         self.budget = Some(self.budget.map_or(budget, |b| b.min(budget)));
     }
 
+    /// A `/search` request: whether a regex stopped at its budget, or
+    /// `None` when the whole request ran out of its own.
+    fn push_search(&mut self, took: Duration, stopped: Option<bool>) {
+        match stopped {
+            Some(false) => self.push(took),
+            Some(true) => self.push_cut(took, VERIFY_BUDGET),
+            None => self.push_cut(took, SEARCH_BUDGET),
+        }
+    }
+
     fn is_empty(&self) -> bool {
         self.all.is_empty()
     }
@@ -854,6 +870,31 @@ impl Times {
             )
         })
     }
+}
+
+/// Hits a page of `/search` has, here as by the API's default.
+const PAGE: usize = 50;
+/// What `/search` reads a new lease for: its first page, found by the pass
+/// that counts (`ResultCache::search`). A search that finds nothing, and so
+/// takes a recovery pass, starts the same way.
+const FIRST_PAGE: FirstRead = FirstRead::Page {
+    offset: 0,
+    limit: PAGE,
+};
+
+/// A new lease as the server's routes take one, for what the route reads
+/// first: [`FIRST_PAGE`] for `/search`, `collapse::first_read` for a
+/// collapsed one, and [`FirstRead::Count`] for `/facets`
+/// (`ResultCache::facets`). Never [`Lease::new`], which reads more.
+fn lease_for(
+    first: FirstRead,
+    index: &Arc<SearchIndex>,
+    ast: &Node,
+    now: i64,
+    sort: Sort,
+    cancel: &CancelToken,
+) -> lodestar_search::Result<Lease> {
+    Lease::new_at(index.clone(), ast, now, 0, sort, first, cancel)
 }
 
 /// Runs one request as the server does, with a token and a `budget` of its
@@ -1215,7 +1256,7 @@ fn api_path(
         // One page and its rows: a request of its own, like every page of
         // a real client's.
         let page_of = |lease: &Lease, start: Start, cancel: &CancelToken| {
-            let page = lease.page(start, 50, cancel)?;
+            let page = lease.page(start, PAGE, cancel)?;
             for h in &page.hits {
                 reader.torrent(h.id as i64)?;
             }
@@ -1227,27 +1268,24 @@ fn api_path(
             }
             let (answer, took) = request(SEARCH_BUDGET, |cancel| {
                 let ast = parse(q)?.without_hidden();
-                let lease = Lease::new(index.clone(), &ast, now, class.sort, cancel)?;
+                let lease = lease_for(FIRST_PAGE, &index, &ast, now, class.sort, cancel)?;
                 let page = page_of(&lease, Start::Offset(0), cancel)?;
                 Ok((lease, page))
             })?;
+            // Part of the answer: a real client is told so.
+            let stopped = answer.as_ref().map(|(lease, _)| lease.regex_stopped());
+            times.push_search(took, stopped);
             let Some((lease, page)) = answer else {
-                times.push_cut(took, SEARCH_BUDGET);
                 continue;
             };
-            // Part of the answer: a real client is told so.
-            if lease.regex_stopped() {
-                times.push_cut(took, VERIFY_BUDGET);
-                continue;
-            }
-            times.push(took);
             // The estimate's error, wherever it sampled and enough match
             // for the count to be one an index would estimate at scale.
-            let cancel = CancelToken::new();
-            let sampled = lease.sampled_estimate(&cancel)?;
-            if sampled.approx {
+            // Not of a regex that stopped: its matches are a part.
+            if stopped == Some(false) {
+                let cancel = CancelToken::new();
+                let sampled = lease.sampled_estimate(&cancel)?;
                 let exact = lease.exact_total(&cancel)?.value;
-                if exact >= ESTIMATE_FROM {
+                if sampled.approx && exact >= ESTIMATE_FROM {
                     estimated += 1;
                     let err = (sampled.value as f64 - exact as f64).abs() / exact as f64;
                     worst = worst.max(err / estimate_tolerance(exact));
@@ -1255,21 +1293,20 @@ fn api_path(
                 }
             }
             // Deep pages for a sample: each cursor page scans the
-            // matches again, so they cost about a first page each.
+            // matches again, so they cost about a first page each. A page
+            // of a regex that stopped is part of the answer however deep it
+            // is, so it counts as cut, too.
             if n % 10 == 0 {
                 let mut next = page.next;
                 for _ in 1..DEEP_PAGES {
                     let Some(p) = next else { break };
-                    next = lease.page(Start::After(p), 50, &CancelToken::new())?.next;
+                    next = lease.page(Start::After(p), PAGE, &CancelToken::new())?.next;
                 }
                 if let Some(p) = next {
                     let (page, took) = request(SEARCH_BUDGET, |cancel| {
                         page_of(&lease, Start::After(p), cancel)
                     })?;
-                    match page {
-                        Some(_) => deep.push(took),
-                        None => deep.push_cut(took, SEARCH_BUDGET),
-                    }
+                    deep.push_search(took, page.map(|_| lease.regex_stopped()));
                 }
             }
         }
@@ -1368,7 +1405,8 @@ fn collapse_path(
         for q in &class.queries {
             let (answer, took) = request(SEARCH_BUDGET, |cancel| {
                 let ast = parse(q)?.without_hidden();
-                let lease = Lease::new(index.clone(), &ast, now, class.sort, cancel)?;
+                let first = collapse::first_read(0, PAGE);
+                let lease = lease_for(first, &index, &ast, now, class.sort, cancel)?;
                 if let Err(why) = collapse::available(&lease) {
                     return Ok(Err(why));
                 }
@@ -1376,7 +1414,7 @@ fn collapse_path(
                 let g = collapse::groups(&lease, false, cancel)?;
                 counting.push(t.elapsed());
                 let t = Instant::now();
-                let page = collapse::page(&lease, Start::Offset(0), 50, cancel)?;
+                let page = collapse::page(&lease, Start::Offset(0), PAGE, cancel)?;
                 paging.push(t.elapsed());
                 for r in &page.rows {
                     reader.torrent(r.hit.id as i64)?;
@@ -1400,7 +1438,7 @@ fn collapse_path(
             // (a first request never reads it).
             if let Some(next) = page.next {
                 let t = Instant::now();
-                collapse::page(&lease, Start::After(next), 50, &CancelToken::new())?;
+                collapse::page(&lease, Start::After(next), PAGE, &CancelToken::new())?;
                 cursor.push(t.elapsed());
             }
             torrents += lease.total().value;
@@ -1489,7 +1527,8 @@ fn recovery_path(
             // no recovery to time.
             let cancel = CancelToken::new().with_budget(SEARCH_BUDGET);
             let started = Instant::now();
-            let lease = Lease::new(index.clone(), &shown(ast.clone()), now, class.sort, &cancel)?;
+            let query = shown(ast.clone());
+            let lease = lease_for(FIRST_PAGE, &index, &query, now, class.sort, &cancel)?;
             searches.push(started.elapsed());
             if lease.total().value != 0 {
                 return Err(format!("{q} {NO_MATCH}: matched {}", lease.total().value).into());
@@ -1789,7 +1828,8 @@ fn facets_path(
         for q in queries {
             let (got, took) = request(FACETS_BUDGET, |cancel| {
                 let ast = parse(q)?.without_hidden();
-                let lease = Lease::new(index.clone(), &ast, now, Sort::Relevance, cancel)?;
+                let lease =
+                    lease_for(FirstRead::Count, &index, &ast, now, Sort::Relevance, cancel)?;
                 Ok(facets(&lease, &ast, &[], &FacetParams::default(), cancel)?)
             })?;
             match got {
@@ -2483,6 +2523,59 @@ fn insert(store: &mut Store, t: &synth::SynthTorrent) -> Result<Info, Box<dyn st
     Ok(info)
 }
 
+/// What a memory limit can be held to ([`RSS_HELD`]), each a row of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// `VmRSS`: every page in memory, the mapped files included.
+    Everything,
+    /// `RssAnon` + `RssShmem`: what the system can't take back.
+    OwnAndShared,
+}
+
+impl Held {
+    const ALL: [Held; 2] = [Held::Everything, Held::OwnAndShared];
+
+    /// The row with the highest of any sample.
+    fn id(self) -> &'static str {
+        match self {
+            Held::Everything => "rss.steady.max",
+            Held::OwnAndShared => "rss.steady.own-and-shared",
+        }
+    }
+
+    fn of(self, m: &Memory) -> u64 {
+        match self {
+            Held::Everything => m.resident,
+            Held::OwnAndShared => m.own + m.shared,
+        }
+    }
+}
+
+/// The highest of each figure of [`Held`] over `samples`, as rows: the one
+/// that is `held` against `max` (a limit `from` sets), the other reported.
+fn held_rows(
+    samples: &[Memory],
+    held: Held,
+    row: &'static str,
+    max: u64,
+    from: &'static str,
+) -> Vec<Row> {
+    Held::ALL
+        .into_iter()
+        .filter_map(|which| {
+            let top = samples.iter().map(|m| which.of(m)).max()?;
+            let gated = which == held;
+            // `< max` as a row's `<=`: one byte under.
+            let budget = gated.then(|| mb(max - 1));
+            let measured = Row::measured(which.id(), row, mb(top), "MB", budget);
+            Some(match gated {
+                true => measured.limited(from, None),
+                false => measured,
+            })
+        })
+        .collect()
+}
+
 /// Steady-state RSS (§3: < 1 GB at 10M with default caches; RQ8: < 512 MB
 /// in low-resource mode), as a server holds memory: the scratch copy's
 /// index with hot columns and the title set, a live indexer at its
@@ -2490,11 +2583,12 @@ fn insert(store: &mut Store, t: &synth::SynthTorrent) -> Result<Info, Box<dyn st
 /// mixed load of keyword, browse and facet queries. One pass of the mix
 /// warms the caches; then the load runs for `--steady-secs` while a
 /// sampler reads the process's memory every 250 ms. Gated on the highest
-/// `VmRSS` sample, the owner's figure as written, and its median
-/// reported, both with what they consist of ([`memory_parts`]). The highest
-/// `RssAnon` of any sample is reported too. The process's own earlier tables
-/// stay in it, so the figure errs high. A dataset built by this process
-/// is no steady state (the build's memory stays mapped): unmeasured.
+/// sample of the figure [`RSS_HELD`] names. The other figure of [`Held`]
+/// is reported, and so is the median `VmRSS`; the highest and the median
+/// `VmRSS` come with what they consist of ([`memory_parts`]). The highest `RssAnon` of any sample is reported
+/// too. The process's own earlier tables stay in it, so the figure errs
+/// high. A dataset built by this process is no steady state (the build's
+/// memory stays mapped): unmeasured.
 fn steady_rss(
     a: &Args,
     ds: &dataset::Dataset,
@@ -2513,10 +2607,10 @@ fn steady_rss(
     } else {
         ("Steady-state RSS at 10M, default caches", RSS_MAX, SPEC)
     };
-    // `< max` as a row's `<=`: one byte under, on every row's budget.
-    let budget = Some(mb(max - 1));
-    let without =
-        |status| Row::without("rss.steady.max", row, "MB", budget, status).limited(from, None);
+    let without = |status| {
+        // `< max` as a row's `<=`: one byte under.
+        Row::without(RSS_HELD.id(), row, "MB", Some(mb(max - 1)), status).limited(from, None)
+    };
     if ds.built_now {
         rows.push(without(Status::Unmeasured(
             "the dataset was built by this process: run again to measure".into(),
@@ -2548,7 +2642,7 @@ fn steady_rss(
         let ast = parse(q)?.without_hidden();
         if *facet {
             let cancel = CancelToken::new();
-            let lease = Lease::new(lease_index.clone(), &ast, now, *sort, &cancel)?;
+            let lease = lease_for(FirstRead::Count, &lease_index, &ast, now, *sort, &cancel)?;
             facets(&lease, &ast, &[], &FacetParams::default(), &cancel)?;
         } else {
             let (results, _) = index.search_with_fallback(&ast, now, *sort, 50, 0)?;
@@ -2607,22 +2701,27 @@ fn steady_rss(
         return Ok(true);
     };
     let median = samples[samples.len() / 2];
-    let pass = top.memory.resident < max;
+    let readings: Vec<Memory> = samples.iter().map(|s| s.memory).collect();
+    let held = held_rows(&readings, RSS_HELD, row, max, from);
+    let pass = held.iter().all(|r| r.status != Status::Fail);
+    let highest = |which: Held| readings.iter().map(|m| which.of(m)).max().unwrap_or(0);
     println!(
-        "\n  steady-state RSS over {} s ({queries} queries, live indexer and {:.1} torrents/s ingest, {} samples): VmRSS median {:.0} MB, max {:.0} MB (RssAnon max {:.0} MB)  max < {:.0} MB ({from}) {}",
+        "\n  steady-state RSS over {} s ({queries} queries, live indexer and {:.1} torrents/s ingest, {} samples): VmRSS median {:.0} MB, max {:.0} MB (own and shared max {:.0} MB, RssAnon max {:.0} MB)  {} < {:.0} MB ({from}) {}",
         a.steady_secs,
         ingest.rate,
         samples.len(),
         mb(median.memory.resident),
         mb(top.memory.resident),
+        mb(highest(Held::OwnAndShared)),
         mb(top_own),
+        match RSS_HELD {
+            Held::Everything => "VmRSS max",
+            Held::OwnAndShared => "own and shared max",
+        },
         mb(max),
         if pass { "PASS" } else { "FAIL" }
     );
-    rows.push(
-        Row::measured("rss.steady.max", row, mb(top.memory.resident), "MB", budget)
-            .limited(from, None),
-    );
+    rows.extend(held);
     rows.push(Row::measured(
         "rss.steady.median",
         row,
@@ -3058,6 +3157,21 @@ mod tests {
         assert_eq!(slow.max(), 3 * VERIFY_BUDGET);
     }
 
+    /// A page of `/search`, the first or a deep one, by how it ended.
+    #[test]
+    fn a_search_cut_by_its_regex_or_its_budget_is_counted() {
+        for (stopped, took, cut) in [
+            (Some(false), MS, 0),
+            (Some(true), VERIFY_BUDGET, 1),
+            (None, SEARCH_BUDGET, 1),
+        ] {
+            let mut times = Times::default();
+            times.push_search(MS, stopped);
+            assert_eq!((times.max(), times.cut), (took, cut), "{stopped:?}");
+            assert_eq!(times.note().is_some(), cut == 1, "{stopped:?}");
+        }
+    }
+
     /// Too few to move the p95: the class passes, and still says so.
     #[test]
     fn a_passing_class_names_its_cut_queries() {
@@ -3120,6 +3234,37 @@ mod tests {
             );
             assert!(source(file).contains(&line), "{file} no longer has {line}");
         }
+    }
+
+    /// The limit is on one figure and the other is reported, whichever the
+    /// owner chooses; each is the highest of any reading of its own.
+    #[test]
+    fn the_memory_limit_is_held_to_one_figure_and_both_are_reported() {
+        let read = |own: u64, shared: u64, files: u64| Memory {
+            resident: (own + shared + files) * 1_000_000,
+            own: own * 1_000_000,
+            shared: shared * 1_000_000,
+            files: files * 1_000_000,
+        };
+        // The most in all, and the most of the process's own.
+        let samples = [read(400, 5, 900), read(450, 10, 100)];
+        for (held, max, other, failed) in [
+            (Held::Everything, 1305.0, 460.0, true),
+            (Held::OwnAndShared, 460.0, 1305.0, false),
+        ] {
+            let rows = held_rows(&samples, held, "row", RSS_MAX, SPEC);
+            assert_eq!(rows.len(), 2);
+            let gated = by_id(&rows, held.id());
+            assert_eq!(gated.value, Some(max));
+            assert_eq!(gated.budget, Some(999.999_999));
+            assert_eq!(gated.limit_from, Some(SPEC));
+            assert_eq!(gated.status == Status::Fail, failed, "{held:?}");
+            let reported = rows.iter().find(|r| r.id != held.id()).unwrap();
+            assert_eq!(reported.value, Some(other));
+            assert_eq!(reported.status, Status::Reported);
+            assert_eq!((reported.budget, reported.limit_from), (None, None));
+        }
+        assert!(held_rows(&[], Held::Everything, "row", RSS_MAX, SPEC).is_empty());
     }
 
     #[test]

@@ -180,7 +180,7 @@ jobs:
             mv -- "$DATASET" "$DATASET.old"
             rm -rf -- "$DATASET.old"
           fi
-          # The index folder's name is its format: v10-t3.
+          # The index folder's name is its format: v10-t2.
           indexes() { ls "$DATASET/index" | { grep -xE 'v[0-9]+-t[0-9]+' || true; } | tr '\n' ' '; }
           before=""
           if [ "$reuse" = 1 ]; then before="$(indexes)"; fi
@@ -191,23 +191,30 @@ jobs:
           if [ "$reuse" = 1 ] && [ "$before" != "$after" ]; then
             echo "$before-> $after" > reports/dataset-reindexed.txt
           fi
-          target/release/size-report --dataset "$DATASET" --torrents "$TORRENTS" --json reports/size-low.json --low-resource
+          # Reported only: low-resource mode doesn't gate 1.0, so it never
+          # stops the parts that do (owner-decisions §2.107, item 69).
+          target/release/size-report --dataset "$DATASET" --torrents "$TORRENTS" --json reports/size-low.json --low-resource ||
+            echo "::warning::size-report stopped in low-resource mode, which doesn't gate 1.0"
 
       # A fresh process, so cold start and steady-state RSS are measured (the
       # process that built the dataset reports them unmeasured). No root: cold
       # start is reported as page-cache-as-found (bench/README.md).
       - name: search-bench (10M)
+        id: search
         if: env.SMOKE_ONLY != 'true' && env.SEARCH_ONLY != 'true'
         run: |
           set -euo pipefail
           target/release/search-bench --dataset "$DATASET" --torrents "$TORRENTS" --json reports/search.json
-          target/release/search-bench --dataset "$DATASET" --torrents "$TORRENTS" --json reports/search-low.json --low-resource
+          # Reported only, as size-low.json.
+          target/release/search-bench --dataset "$DATASET" --torrents "$TORRENTS" --json reports/search-low.json --low-resource ||
+            echo "::warning::search-bench stopped in low-resource mode, which doesn't gate 1.0"
 
       # A search_only run: search-bench as shipped, on the library a full run
       # left. It never builds, indexes, moves or deletes the library: one
       # that isn't the committed one, or whose index has another format,
       # stops the job here.
       - name: search-bench on the kept library (10M)
+        id: kept
         if: env.SEARCH_ONLY == 'true'
         run: |
           set -euo pipefail
@@ -222,6 +229,7 @@ jobs:
       # measurement failed: without the line, the next full run would build
       # the library again.
       - name: dataset digest
+        id: digest
         if: ${{ !cancelled() && steps.size.outputs.library == 'finished' }}
         run: |
           set -euo pipefail
@@ -232,6 +240,7 @@ jobs:
       # a full pool, and its DHT node with full tables, each kind in a
       # process of its own. No dataset.
       - name: worker memory
+        id: worker
         if: env.SMOKE_ONLY != 'true' && env.SEARCH_ONLY != 'true'
         run: |
           set -euo pipefail
@@ -250,59 +259,120 @@ jobs:
       # It makes its own small stores, in the job's folder, not on the
       # dataset disk. It runs whatever the steps before it found.
       - name: ingest-bench (four workers)
+        id: ingest
         if: ${{ !cancelled() && env.SMOKE_ONLY != 'true' && env.SEARCH_ONLY != 'true' }}
         run: TMPDIR="$RUNNER_TEMP" target/release/ingest-bench --gate --json reports/ingest.json
 
+      # Its first line says whether what gates 1.0 passed, and the step fails
+      # when it didn't. Low-resource mode and the smoke verdicts are shown
+      # only.
       - name: summary
         if: always()
+        env:
+          SIZE_STEP: ${{ steps.size.outcome }}
+          SEARCH_STEP: ${{ steps.search.outcome }}
+          KEPT_STEP: ${{ steps.kept.outcome }}
+          DIGEST_STEP: ${{ steps.digest.outcome }}
+          WORKER_STEP: ${{ steps.worker.outcome }}
+          INGEST_STEP: ${{ steps.ingest.outcome }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
           import json, os, pathlib
-          rows, cut, memory, failed = [], [], {}, False
-          for path in sorted(pathlib.Path("reports").glob("*.json")):
+          env, reports = os.environ, pathlib.Path("reports")
+          smoke_only, search_only = (env.get(k) == "true" for k in ("SMOKE_ONLY", "SEARCH_ONLY"))
+          smoke = ["smoke-size.json", "smoke-search.json", "smoke-ingest.json"]
+          low = ["size-low.json", "search-low.json"]
+          # What has to pass, and the step it comes from.
+          if search_only:
+              gates, want = {"search.json": "KEPT_STEP"}, ["search.json"]
+          elif smoke_only:
+              gates, want = {}, smoke
+          else:
+              gates = {"size.json": "SIZE_STEP", "search.json": "SEARCH_STEP", "ingest.json": "INGEST_STEP"}
+              want = smoke + ["size.json", "size-low.json", "search.json", "search-low.json", "ingest.json"]
+          rows, cut, memory = [], [], {}
+          # By report: why it didn't pass, and its rows without a figure.
+          misses, unread = {}, {}
+          for name in sorted({*want, *(p.name for p in reports.glob("*.json"))}):
+              shown_only = " (not gated)" if name in smoke else " (reported only)" if name in low else ""
+              miss = None
               try:
-                  r = json.loads(path.read_text())
+                  r = json.loads((reports / name).read_text())
+                  found = r.get("rows", [])
+              except FileNotFoundError:
+                  r, found, verdict, note, miss = {}, [], "missing", "not written", "not written"
               except ValueError as e:
-                  rows.append(f"| {path.name} | ? | ? | unreadable: {e} |"); failed = True; continue
-              bad = [x["id"] for x in r.get("rows", []) if x.get("status") == "fail"]
-              cut += [f"{path.name}: {x['id']}: {x['note']}" for x in r.get("rows", []) if x.get("note")]
-              if path.name in ("search.json", "search-low.json"):
-                  memory[path.name] = {x["id"]: x["value"] for x in r.get("rows", [])
-                                       if x["id"].startswith("rss.steady.") and x.get("value") is not None}
-              open_ = [x["id"] for x in r.get("rows", []) if x.get("status") in ("unavailable", "unmeasured")]
-              verdict = r.get("verdict", "?")
-              if verdict not in ("pass", "incomplete", "fail"):
-                  failed = True
-              elif path.name.startswith("smoke-"):
-                  # 20,000 torrents can't meet per-torrent size budgets (fixed
-                  # costs aren't spread out): the smoke step proves the tools
-                  # run and write a report, and its verdicts are shown only.
-                  verdict += " (not gated)"
+                  r, found, verdict, note, miss = {}, [], "unreadable", str(e), "unreadable"
               else:
-                  # Every row of ingest-bench can be judged today.
-                  failed |= verdict == "fail" or (path.name == "ingest.json" and verdict != "pass")
-              note = ", ".join(bad) if bad else (f"{len(open_)} rows not yet measurable" if open_ else "")
-              rows.append(f"| {path.name} | {r.get('tool')} {r.get('mode')} | **{verdict}** | {note} |")
-          want = ["smoke-size.json", "smoke-search.json", "smoke-ingest.json"]
-          if os.environ.get("SEARCH_ONLY") == "true":
-              want = ["search.json"]
-          elif os.environ.get("SMOKE_ONLY") != "true":
-              want += ["size.json", "size-low.json", "search.json", "search-low.json", "ingest.json"]
-          for name in want:
-              if not pathlib.Path("reports", name).exists():
-                  rows.append(f"| {name} | | **missing** | not written |")
-                  failed = True
-          out = ["## Bench 10M", "", f"Commit `{os.environ['GITHUB_SHA'][:12]}`, ref `{os.environ['GITHUB_REF_NAME']}`.", ""]
-          if os.environ.get("SEARCH_ONLY") == "true":
-              out += ["Only the search speeds, on the kept library.", ""]
-          digest = pathlib.Path("reports/dataset-digest.txt")
-          if digest.exists():
-              line, where = digest.read_text().strip(), os.environ["DIGEST"]
+                  verdict = r.get("verdict", "?")
+                  bad = [x["id"] for x in found if x.get("status") == "fail"]
+                  open_ = [x["id"] for x in found if x.get("status") in ("unavailable", "unmeasured")]
+                  # The tools add a row `run` when they stop: whatever the
+                  # verdict, the rest wasn't measured.
+                  stopped = [x.get("reason") for x in found if x["id"] == "run"]
+                  if stopped:
+                      why = " ".join(str(stopped[0]).split()).replace("`", "'").replace("|", "/")[:400]
+                      verdict, note, miss = "stopped", f"`{why}`", f"it stopped: `{why}`"
+                  elif verdict not in ("pass", "incomplete", "fail"):
+                      note, miss = "", f"unknown verdict {verdict}"
+                  else:
+                      note = ", ".join(bad) if bad else (f"{len(open_)} rows without a figure" if open_ else "")
+                      # 20,000 torrents can't meet per-torrent size budgets
+                      # (fixed costs aren't spread out): the smoke step only
+                      # proves that the tools run and write a report.
+                      if verdict == "fail" and not shown_only:
+                          miss = ", ".join(bad) or "fail"
+                      elif name == "ingest.json" and verdict != "pass":
+                          # Every row of ingest-bench can be judged today.
+                          miss = "has to say pass: " + ", ".join(open_)
+                      elif open_ and not shown_only:
+                          unread[name] = open_
+              cut += [f"{name}: {x['id']}: {x['note']}" for x in found if x.get("note")]
+              if name in ("search.json", "search-low.json"):
+                  memory[name] = {x["id"]: x for x in found
+                                  if x["id"].startswith("rss.steady.") and x.get("value") is not None}
+              # A smoke report that's missing or stopped fails the run; one of
+              # low-resource mode never does.
+              if miss and name not in low:
+                  misses[name], shown_only = miss, ""
+              tool = f"{r['tool']} {r.get('mode')}" if r.get("tool") else ""
+              rows.append(f"| {name} | {tool} | **{verdict}**{shown_only} | {note} |")
+          # A step that failed, or never ran, is a miss even where its report
+          # looks fine. The worker's memory has no report of its own.
+          if not search_only and not smoke_only:
+              gates["worker memory"] = "WORKER_STEP"
+          for name, step in gates.items():
+              outcome = env.get(step) or "unknown"
+              if outcome != "success":
+                  misses.setdefault(name, "its step didn't run" if outcome == "skipped" else f"its step ended as {outcome}")
+          what = ("the search part's rows" if search_only else "the tools" if smoke_only else "the rows that gate 1.0")
+          if misses:
+              head = f"FAILED: {what} did not all pass"
+          elif unread:
+              head = f"no failure, but {sum(map(len, unread.values()))} of {what} have no figure"
+          else:
+              head = "the tools run" if smoke_only else f"{what} all passed"
+          out = [f"## Bench 10M: {head}", ""]
+          out += [f"- **{name}**: {why}" for name, why in misses.items()]
+          out += [f"- {name}, no figure: {', '.join(ids)}" for name, ids in unread.items()]
+          if misses or unread:
+              out += [""]
+          if search_only:
+              out += ["Only the search speeds, on the kept library. It doesn't replace a full run, which gates 1.0.", ""]
+          elif smoke_only:
+              out += ["Only the smoke step: nothing here gates 1.0.", ""]
+          out += [f"Commit `{env['GITHUB_SHA'][:12]}`, ref `{env['GITHUB_REF_NAME']}`.", ""]
+          digest = reports / "dataset-digest.txt"
+          if env.get("DIGEST_STEP") == "failure":
+              out += ["**The library's digest line couldn't be made**, so this job is red whatever its first line says. "
+                      "Read the step `dataset digest` before the next full run, which may build the library again.", ""]
+          elif digest.exists():
+              line, where = digest.read_text().strip(), env["DIGEST"]
               committed = pathlib.Path(where)
               kept = committed.exists() and committed.read_text().splitlines()[:1] == [line]
-              reindexed = pathlib.Path("reports/dataset-reindexed.txt")
-              if pathlib.Path("reports/dataset-rebuilt.txt").exists():
+              reindexed = reports / "dataset-reindexed.txt"
+              if (reports / "dataset-rebuilt.txt").exists():
                   why = "This run built the library again: none was committed, or the kept one didn't match."
               elif reindexed.exists():
                   why = ("This run kept the library and built its search index again, because the index "
@@ -318,26 +388,32 @@ jobs:
           out += ["| Report | Tool, mode | Verdict | Failing rows |", "|---|---|---|---|", *rows]
           if cut:
               out += ["", "### Queries cut short", "", *(f"- {x}" for x in cut)]
-          for name, values in memory.items():
-              if "rss.steady.max" not in values:
+          both, all_of_it = "Its own and shared together, highest of any reading", "All of it (VmRSS)"
+          for name, found in memory.items():
+              if "rss.steady.max" not in found:
                   continue
-              parts = [("", "All of it (VmRSS)"), (".own", "Its own memory"), (".shared", "Shared memory"),
+              parts = [("", all_of_it), (".own", "Its own memory"), (".shared", "Shared memory"),
                        (".files", "Mapped files"), (".files.store", "- the store"),
                        (".files.torrent-index", "- the torrent index"), (".files.file-index", "- the file index"),
                        (".files.rest", "- the rest")]
-              show = lambda key: f"{values[key]:.0f}" if key in values else "?"
+              show = lambda key: f"{found[key]['value']:.0f}" if key in found else "?"
               out += ["", f"### Memory while searching ({name}), MB", "", "| | Median | Highest |", "|---|---:|---:|"]
               out += [f"| {label} | {show('rss.steady.median' + p)} | {show('rss.steady.max' + p)} |" for p, label in parts]
-          worker = pathlib.Path("reports/worker-memory.txt")
+              out += [f"| {both} | | {show('rss.steady.own-and-shared')} |"]
+              for key, label in (("rss.steady.max", all_of_it), ("rss.steady.own-and-shared", both)):
+                  if (found.get(key) or {}).get("budget") is not None:
+                      out += ["", f"The limit, {found[key]['budget']:.0f} MB, is held to the row \"{label}\"."]
+          worker = reports / "worker-memory.txt"
           if worker.exists():
               shown = ("worker RSS", "DHT, ", "a clean stop", "test result")
               lines = [x for x in worker.read_text().splitlines() if x.startswith(shown) or " h: " in x]
               out += ["", "### Worker memory", "", "```text", *lines, "```"]
-          out += ["", "`incomplete` passes, except for ingest.json: some rows stay unavailable until their features land. Smoke verdicts are not gated. G-v1-10m reads the full reports."]
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+          out += ["", "`incomplete` means that some rows have no figure. It fails only ingest.json. "
+                  "Low-resource mode is reported only and the smoke verdicts aren't gated. G-v1-10m reads the full reports."]
+          with open(env["GITHUB_STEP_SUMMARY"], "a") as f:
               f.write("\n".join(out) + "\n")
-          if failed:
-              print("::error::A report failed (or none was written): see the summary")
+          if misses:
+              print(f"::error::Bench 10M: {head}: see the summary")
               raise SystemExit(1)
           PY
 

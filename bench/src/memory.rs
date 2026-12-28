@@ -188,14 +188,14 @@ mod tests {
         let smaps = [
             block("/d/bench.db", 100, 0),
             block("/d/bench.db-shm", 8, 0),
-            block("/d/index/v10-t3/ab12.idx", 30, 0),
-            block("/d/index/v10-t3/ab12.store (deleted)", 20, 0),
-            block("/d/index/v10-t3/files/cd34.idx", 7, 0),
+            block("/d/index/v10-t2/ab12.idx", 30, 0),
+            block("/d/index/v10-t2/ab12.store (deleted)", 20, 0),
+            block("/d/index/v10-t2/files/cd34.idx", 7, 0),
             // The title list is in the index's folder, but no part of it.
-            block("/d/index/v10-t3/titles/set-1-2.fst", 6, 0),
+            block("/d/index/v10-t2/titles/set-1-2.fst", 6, 0),
             // Neither the store nor the index, though the names begin alike.
             block("/d/bench.db.old", 1, 0),
-            block("/d/index/v10-t30/x.idx", 2, 0),
+            block("/d/index/v10-t20/x.idx", 2, 0),
             // A library: its changed pages are the process's own.
             block("/usr/lib/a name with spaces.so", 12, 5),
             // Not files at all.
@@ -209,7 +209,7 @@ mod tests {
             parse_smaps(
                 &smaps,
                 Path::new("/d/bench.db"),
-                Path::new("/d/index/v10-t3")
+                Path::new("/d/index/v10-t2")
             ),
             Mapped {
                 store: 108 * KIB,

@@ -579,7 +579,7 @@ fn remove_title_sets(root: &Path) -> std::io::Result<()> {
 /// `lodestar_search`).
 pub(crate) const TITLES: &str = "titles";
 
-/// Whether `name` is one [`lodestar_search::index_dir`] gives: `v10-t3`.
+/// Whether `name` is one [`lodestar_search::index_dir`] gives: `v10-t2`.
 fn is_index_dir(name: &str) -> bool {
     let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     name.strip_prefix('v')
@@ -1704,7 +1704,7 @@ mod tests {
             "v10",
             "v10-t",
             "v-t3",
-            "v10-t3.bak",
+            "v10-t2.bak",
             "vx-t3",
             "10-t3",
         ] {

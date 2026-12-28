@@ -354,12 +354,13 @@ The benchmark runs on pushes to release lines: branches named like `release/v1.0
 
 - **A full run uses the kept dataset only when it matches the line in `bench/datasets/10m.digest`.** Otherwise it builds a new one.
 - **When the line has to change, the run's summary says so:** it has a heading **Commit this line as `bench/datasets/10m.digest`** with the exact line. The runner commits it in a pull request. Until then, every full run builds the dataset again.
-- **A new search index format changes the line too.** The run then keeps the dataset and builds only its search index again (about an hour). Once the new line is committed, the next run uses it as it is.
+- **A new search index format changes the line too.** The run then keeps the dataset and builds only its search index again (about an hour). If the run is stopped before its step **dataset digest** has ended, the next full run builds the whole dataset again. Once the new line is committed, the next run uses it as it is.
 - **Search only never builds or deletes the dataset.** If the kept dataset doesn't match the line, or its index has another format, it stops with an error and leaves the dataset alone. Start a full run then. Don't tick both boxes: the job refuses that.
 
 **What a pass looks like:**
-- The job **bench 10M (dedicated runner)** is green.
-- The run's summary has a table with one row per report. For the full run, each verdict is **pass** or **incomplete**. Incomplete is expected for now: some rows stay unavailable until their features land. Only `ingest.json` has to say **pass**: all its limits can be judged on this machine.
+- The job **bench 10M (dedicated runner)** is green, and the summary's first line says **the rows that gate 1.0 all passed**. If some rows have no figure, the line says how many, and they're listed below it. The runner reads those.
+- The summary's table has one row per report. `size.json` and `search.json` say **pass** or **incomplete** (some rows have no figure). `ingest.json` has to say **pass**: all its limits can be judged on this machine.
+- `size-low.json` and `search-low.json` say **(reported only)**: low-resource mode doesn't gate 1.0, so any verdict there is fine.
 - The three smoke rows say **(not gated)**. The smoke `size-report` row shows **fail (not gated)** for the per-torrent size rows: 20,000 torrents are too few for those budgets. That's expected; the smoke step only proves the tools run.
 - **Queries cut short,** if the summary lists any, are searches the server would have stopped at its time limit. They count at least as slow as that limit, so a row that passes with some of them still passes. The runner reads them before calling the search part done.
 - **Memory while searching** is explained in [the benchmark's sheet](v1-testerbox/bench.md#the-memory-rows).

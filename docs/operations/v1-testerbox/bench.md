@@ -20,7 +20,7 @@ The first full run, on `main` on 2026-12-28 (03:17Z to 07:14Z), took this long o
 
 **Repeating only the search part** takes under an hour: about 35 minutes by the figures of that run (building the tools 5, the checksum 5, the speeds as shipped 24), and a few minutes more since its regex searches count in full.
 
-**A new index format** keeps the library and builds its two indexes again: about an hour more than a run that uses the library as it is.
+**A new index format** keeps the library and builds its two indexes again: about an hour more than a run that uses the library as it is. **Don't stop such a run before its step `dataset digest` has ended.** Stopped while it indexes, it leaves an unfinished library; stopped later, its new line is lost. Either way the next full run builds the whole library again: 2 h 45 min instead of the one hour.
 
 **Disk:** about 25 GiB for the library, and as much again while its indexes are built (an estimate). The job prints the free space but doesn't check it: have 60 GiB free.
 
@@ -36,7 +36,18 @@ The first full run, on `main` on 2026-12-28 (03:17Z to 07:14Z), took this long o
 
 It shows how long it really takes, and whether a figure is over its limit while there's time to fix it.
 
-**Done on 2026-12-28: it failed** on search speed and memory; the sizes passed (`docs/decisions/2026-12-28-runner-records-r67.md`). Each miss is fixed, or decided by the owner, before the candidate is cut. The library's line is in `bench/datasets/10m.digest`.
+**Done on 2026-12-28: it failed** on search speed and memory; the sizes passed (`docs/decisions/2026-12-28-runner-records-r67.md`). Each miss is fixed, or decided by the owner, before the candidate is cut. The library's line, still for the old index format, is in `bench/datasets/10m.digest`.
+
+### The next full run, and the one line to commit
+
+The library kept on testerbox has an index in format `v10-t2`, and `bench/datasets/10m.digest` holds its line. The code on `main` now writes `v11-t2`. So:
+
+1. **Start a full run, not a search-only one.** A search-only run would stop: the index has another format.
+2. **Let it end by itself.** It keeps the library, indexes it again once, and measures everything.
+3. **Commit the one line it prints.** The summary has it under **Commit this line as `bench/datasets/10m.digest`**, and says that the index format changed (`v10-t2 -> v11-t2`). It replaces the file's only line, in a pull request to `main`. It's there also when a figure failed.
+4. **Only then start the next run.** Every later run, full or search-only, uses the library as it is, until the index format, the store's format or the generator changes again.
+
+If the run was interrupted before it printed the line, there's nothing to commit. The next full run then builds the whole library again and prints a line of its own.
 
 ## Repeating only the search part
 
@@ -44,7 +55,7 @@ For a fix that changes search and nothing else. It measures the search figures a
 
 1. **The runner** starts `Bench 10M` by hand with **Run only the search speeds** (`search_only`) ticked, and the smoke box off.
 2. **testerbox's session** lets the job in and pauses the loop afterwards, as for a full run.
-3. **The runner** reads the summary: one row, `search.json`.
+3. **The runner** reads the summary: its first line says whether the search part's rows passed, and the table has one row, `search.json`. When nothing could be measured, the line says **FAILED** and the reason follows.
 
 - **It stops, and builds and deletes nothing, when the library isn't the committed one** or its index has another format. Start a full run then.
 - **It doesn't replace the full run on the candidate.** G-v1-10m needs every report.
@@ -57,14 +68,19 @@ For a fix that changes search and nothing else. It measures the search figures a
 
 ## Reading it (the runner)
 
-- **`pass`** or **`incomplete`** in the summary's four full rows of the library, and **`pass`** in `ingest.json`'s. `incomplete` lists rows that can't be measured yet; the runner checks that none of them is a §3 figure.
+- **The summary's first line says whether the rows that gate 1.0 passed,** and the job is green or red with it. What gates:
+  - `size.json` and `search.json`, as shipped: every row with a limit;
+  - `ingest.json`, which has to say **`pass`**;
+  - the worker's memory, from its own step.
+- **When something didn't pass,** the lines right below name it. Rows that couldn't be measured are named there too, and don't turn the job red: the runner checks that none of them is a §3 figure.
+- **One thing turns the job red and isn't a figure:** the library's line couldn't be made. The summary says so.
 - **`fail`** names the rows. A row bound by the disk's speed on this SATA disk goes to the runner before it counts (`docs/decisions/2026-12-16-runner-records-r61.md`). Any other miss goes to the owner.
 - **Each limit says whose it is.** In the job's log each search row reads `p95 ≤ 30 ms (§3)` or `(runner)`; in `search.json` it's `limit_from`.
   - **`§3`** is a figure of architecture §3.
   - **`runner`** is a guard against regressions, for a row §3 has no figure for: swarm sorts that miss the cache (75 ms) and the recovery pass after no results (30 ms).
   - **`wanted`** is a tighter figure to compare with. It never fails a run.
 - **Queries cut short** have their own list in the summary. The server stops a regex after 2 seconds and shows part of the answer. Such a query counts as at least 2 seconds, so more than 5 % of them fail the row. Fewer can pass it: read the list.
-- **The two rows for low-resource mode don't gate 1.0** (`docs/owner-decisions.md` §2.107, item 69).
+- **The two rows for low-resource mode, `size-low.json` and `search-low.json`, don't gate 1.0** (`docs/owner-decisions.md` §2.107, item 69). They say **(reported only)**. A miss there, or a crash, never turns the job red or stops the parts after it.
 - **`ingest.json` is the main Lodestar with four workers** (M8-PERF-2): at least 1,000 torrents a second, a grant's p95 under 50 ms, and at most 3 KB a torrent on the wire. It starts from 20,000 torrents, not from the 10 million. Its ingest rate is bound by the disk as well.
 - **The worker's memory** is under "Worker memory" in the summary.
 
@@ -81,8 +97,9 @@ The summary's table "Memory while searching" shows what the benchmark's process 
 
 - **The mapped files are listed by file:** the store, the torrent index, the file index, and the rest (the program itself, its libraries and the title list).
 - **They grow with the machine's free memory, not with what Lodestar needs.** On 2026-12-28 the highest reading was 1,647 MB, and at most 458 MB of it was the process's own.
-- **Which of these figures the limit is meant for is the owner's to decide.** Until then it stays on all of it.
-- **`rss.steady.anon`** in the report is the highest own memory of any reading, so it can be a little above the table's.
+- **Its own and shared memory together** has a row of its own, `rss.steady.own-and-shared`: what the system can't take back, the highest of any reading. So it can be a little above the sum in the table's **Highest** column.
+- **Which of these figures the limit is meant for is the owner's to decide.** Until then it stays on all of it. The choice is one constant, `RSS_HELD` in `bench/src/bin/search-bench.rs`. The line under the table says which row the limit is held to.
+- **`rss.steady.anon`** in the report is the highest own memory of any reading.
 
 ## Search quality
 

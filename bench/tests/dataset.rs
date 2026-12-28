@@ -728,6 +728,19 @@ fn row<'a>(report: &'a Value, id: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("no row {id} in {report}"))
 }
 
+/// The one memory row that's held to a limit: which one is `RSS_HELD` of
+/// `search-bench`.
+fn memory_limit(r: &Value) -> &Value {
+    let rows = r["rows"].as_array().unwrap().iter();
+    let mut held = rows.filter(|row| {
+        let id = row["id"].as_str().unwrap();
+        id.starts_with("rss.steady.") && !row["budget"].is_null()
+    });
+    let one = held.next().expect("a memory row with a limit");
+    assert!(held.next().is_none(), "one figure is held to the limit");
+    one
+}
+
 fn ids_starting(report: &Value, prefix: &str) -> usize {
     report["rows"]
         .as_array()
@@ -962,14 +975,18 @@ fn search_bench_reports_every_row_and_leaves_the_dataset_as_built() {
         assert!(text.contains("given back after 100 ms"), "{text}");
     }
     // Decimal: "< 1 GB" is a byte under 10⁹, in MB.
-    let budget = row(&r, "rss.steady.max")["budget"].as_f64().unwrap();
+    let held = memory_limit(&r);
+    let budget = held["budget"].as_f64().unwrap();
     assert!((999.9..1000.0).contains(&budget), "{budget}");
     // Not built by the bench's process, so measured (pass or fail).
-    let rss = row(&r, "rss.steady.max")["status"].as_str().unwrap();
+    let rss = held["status"].as_str().unwrap();
     assert!(["pass", "fail", "unavailable"].contains(&rss), "{rss}");
     if rss != "unavailable" {
         // What the gated figure consists of is reported beside it.
         assert_eq!(row(&r, "rss.steady.anon")["status"], "reported");
+        let value = |id: &str| row(&r, id)["value"].as_f64().unwrap();
+        assert!(value("rss.steady.own-and-shared") >= value("rss.steady.max.own"));
+        assert!(value("rss.steady.own-and-shared") <= value("rss.steady.max"));
         for which in ["median", "max"] {
             let of = |part: &str| {
                 let row = row(&r, &format!("rss.steady.{which}{part}"));
@@ -1020,7 +1037,7 @@ fn search_bench_reports_every_row_and_leaves_the_dataset_as_built() {
         row(&r, "low_resource.switch.file_index_off")["status"],
         "unavailable"
     );
-    let budget = row(&r, "rss.steady.max")["budget"].as_f64().unwrap();
+    let budget = memory_limit(&r)["budget"].as_f64().unwrap();
     assert!((511.9..512.0).contains(&budget), "{budget}");
     assert_ne!(r["verdict"], "pass");
     assert_eq!(dataset::digest(&ds.db()).unwrap(), digest);
@@ -1040,8 +1057,8 @@ fn a_run_that_builds_the_dataset_leaves_cold_start_and_rss_unmeasured() {
         String::from_utf8_lossy(&run.stderr)
     );
     let r = report(&json);
-    for id in ["cold_start.first_query", "rss.steady.max"] {
-        assert_eq!(row(&r, id)["status"], "unmeasured", "{id}");
+    for row in [row(&r, "cold_start.first_query"), memory_limit(&r)] {
+        assert_eq!(row["status"], "unmeasured", "{row}");
     }
     assert_ne!(r["verdict"], "pass");
 }
