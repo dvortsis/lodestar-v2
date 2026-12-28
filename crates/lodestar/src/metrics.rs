@@ -162,6 +162,12 @@ pub fn render(m: &Monitor, dht: Option<&StatsSnapshot>, fetch: &FetchStats) -> S
         get(&p.pending),
     );
     o.one(
+        "fetch_pending_peers",
+        "gauge",
+        "Peer addresses held by the keys queued or being fetched.",
+        get(&p.pending_peers),
+    );
+    o.one(
         "fetch_active",
         "gauge",
         "Metadata fetches in progress.",
@@ -2626,11 +2632,13 @@ mod tests {
     }
 
     /// The pool's held- and reserved-bytes families (X-fetch-pool-bytes,
-    /// X-fetch-meta-reserve) have their rows in docs/metrics.md.
+    /// X-fetch-meta-reserve) and the peers its keys hold (X-fetch-peers-gauge)
+    /// have their rows in docs/metrics.md.
     #[test]
     fn held_bytes_families_are_documented() {
         let doc = include_str!("../../../docs/metrics.md");
         for family in [
+            "fetch_pending_peers",
             "fetch_held_bytes",
             "fetch_held_full_total",
             "fetch_reserved_bytes",

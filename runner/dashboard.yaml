@@ -877,6 +877,7 @@ placement:
   - X-cr-balanced-rate
   - X-cr-balanced-rate-36h
   - X-serve-memory-return
+  - X-fetch-peers-gauge
   - G-cr-qual
   - CR-COMB
   - G-v06-crawler
