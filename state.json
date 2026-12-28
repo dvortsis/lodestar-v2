@@ -1,6 +1,6 @@
 {
-  "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-28T05:18:21Z",
+  "runner_session": "session_01MMjhnB1NabG7qqzGfcLyRM",
+  "updated_at": "2026-12-28T05:19:39Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-28T05:18:21Z",
+  "last_heartbeat": "2026-12-28T05:19:39Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11940,7 +11940,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-28T05:18:21Z",
+    "updated": "2026-12-28T05:19:39Z",
     "items": [
       {
         "slot": 1,
@@ -12168,7 +12168,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-28T03:19:40Z",
+  "heartbeat": "2026-12-28T05:19:39Z",
   "updated": "2026-12-24T05:39:52Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
@@ -13252,8 +13252,10 @@
   },
   "orchestration": {
     "decided": "2026-12-28: the owner: \"Start moving dev sessions to claude duet. Up to 6 concurrent sessions.\" and \"Duet will take over as runner\"",
-    "state": "announced; the old runner acts until Duet confirms and sets runner_session",
-    "handover": "HANDOVER-DUET.md"
+    "state": "Duet is the runner since 2026-12-28T05:19Z",
+    "handover": "HANDOVER-DUET.md",
+    "by": "duet",
+    "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
   },
   "reservations": {
     "schema_V20": {
@@ -13294,8 +13296,8 @@
     "X-sources-bind-held": "HELD (private, detail sent to the runner by cross-session message only): a related Windows gap in the sources egress; reuse #1425 check, no new unsafe; private brief; fresh Opus security review"
   },
   "builder": {
-    "state": "handed back to the runner at 2026-12-13T04:48:40Z; Duet builds paused on the owner's word (2026-12-13T02:54Z)",
-    "at": "2026-12-13T04:32Z"
+    "state": "Claude Duet is runner and builder since 2026-12-28T05:19Z, at most six build sessions (owner, 2026-12-28)",
+    "at": "2026-12-28T05:19Z"
   },
   "last_heartbeat_note": "The runner role is being handed to Claude Duet (HANDOVER-DUET.md). #1851 waits for its checks; Bench 10M runs on testerbox."
 }
