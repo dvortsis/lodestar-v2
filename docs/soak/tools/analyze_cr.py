@@ -495,6 +495,7 @@ def analyze_segment(root, winners=None, declaration=None):
     result = read_json(root / "result.json") if (root / "result.json").exists() else None
     rows = load_rows(root, kind)
     hours, hour_s, warm = window_params(kind, settings)
+    tail = tail_hours(settings)
     rehearsal = settings.get("rehearsal") is True
     report = {"schema": 1, "spec": SPEC, "kind": kind, "treatment": treatment, "rehearsal": rehearsal,
               "window_hours": hours, "hour_seconds": hour_s}
@@ -570,6 +571,7 @@ def analyze_segment(root, winners=None, declaration=None):
     checks.add("1.3", "window_complete", complete, "missing", {"boundaries_found": len(bounds)})
     checks.add("1.4", "boundary_scrapes_on_time", not late, "missing", {"late_hours": late} if late else None)
     end_e = bounds[-1]["e"] if complete else rows[-1]["e"]
+    tail_end_e = ws + (hours + tail) * hour_s if tail and complete else end_e
     span = [r for r in rows if r["e"] <= end_e]
     span_ok = [r for r in span if r["ok"]]
     local_offset = run.get("utc_offset_seconds") if number(run.get("utc_offset_seconds")) else 0
@@ -619,7 +621,7 @@ def analyze_segment(root, winners=None, declaration=None):
     # Rule 6.11: host activity, written at the time.
     activity = load_activity(root)
     counted = [a for a in activity if a.get("category") in collect.ACTIVITY_CATEGORIES and a.get("same_boot") is True
-               and not a.get("collector_finished") and p_e <= a["elapsed_seconds"] <= end_e]
+               and not a.get("collector_finished") and p_e <= a["elapsed_seconds"] <= tail_end_e]
     # Round 1, D3 (plan §8 item 6; owner §2.85; runner, 2026-11-27): a mover run or parity
     # check spares the window only when none of the pools it touches holds the arm's /data
     # device (the declaration maps pools to the VM's kernel device names; an unmapped pool
@@ -677,6 +679,7 @@ def analyze_segment(root, winners=None, declaration=None):
         comparator_checks(checks, run, ok, bounds, complete)
     else:
         lodestar_checks(checks, run, config, span, span_ok, bounds, complete, treatment, kind, winners, entry)
+    after = tail_checks(checks, rows, end_e, ws, hours, tail, hour_s, entry) if tail and complete and entry else None
     if entry is not None:
         report["round1"]["fresh_store"] = fresh = fresh_store(rows)
         if fresh is None:  # not measured (§6.4's rule): neither valid nor invalid, and never a pass
@@ -690,6 +693,18 @@ def analyze_segment(root, winners=None, declaration=None):
             if entry is not None:
                 switches = entry["switches"]  # checked equal to the effective ones above
             report.update(measure(kind, ok, bounds, t_open, span_ok, p_e, switches, checks, run, treatment, entry))
+            if entry is not None:  # the window above stays as it is, with a tail or without
+                if tail:
+                    report["memory_with_tail"] = analyze_cr0.measured_window_fit(
+                        [(r["e"], r["row"].get("private_bytes")) for r in ok if r["e"] >= bounds[0]["e"]],
+                        bounds[0]["e"], hours, hour_s, tail)
+                    marks = [bounds[-1], *(after or [])]
+                    stored = [delta(a, b, "metadata_new_verified_total", origin="network") * 60 / (b["e"] - a["e"])
+                              for a, b in zip(marks, marks[1:])]
+                    report["tail"] = {"hours": tail, "hourly_stored_per_min": stored, "stored_per_min": delta(
+                        marks[0], marks[-1], "metadata_new_verified_total", origin="network") * 60
+                        / (marks[-1]["e"] - marks[0]["e"]) if after else None}
+                report["memory_growth"] = memory_growth(ok, bounds[0], hours, hour_s, tail)
         except KeyError as error:  # a series absent at one end of a delta
             checks.add("6.10", "series_present_at_both_ends", False, "missing", {"series": str(error).strip("'")})
     return finish(report, checks)
@@ -765,6 +780,11 @@ def lodestar_checks(checks, run, config, span, span_ok, bounds, complete, treatm
                        {"variables": unknown} if unknown else None)
         else:
             checks.add("6.1", "other_switches_off", not others, detail={"on": others} if others else None)
+    boundary_checks(checks, span, span_ok, bounds, complete, entry, expected)
+
+
+def boundary_checks(checks, span, span_ok, bounds, complete, entry, expected):
+    """Rule 5.5 at every boundary of `span`: the window's, and then again a tail's."""
     # Boundary API checks: the settings at each boundary, imports and pauses since the start.
     calls = [r["row"].get("api") for r in span if r["row"].get("boundary")]
     settings_seen = [c.get("settings") for c in calls if isinstance(c, dict) and isinstance(c.get("settings"), dict)]
@@ -792,6 +812,26 @@ def lodestar_checks(checks, run, config, span, span_ok, bounds, complete, treatm
         checks.add("6.5", "no_pause_annotation", imports["paused"] == 0)
     rendered = any(get(r["snap"], "metadata_new_verified_total", origin="import") is not None for r in span_ok)
     checks.add("5.5", "import_origin_not_rendered", not rendered, "void")
+
+
+def tail_checks(checks, rows, end_e, ws, hours, tail, hour_s, entry):
+    """A qualification run's hours after its window (X-cr-balanced-rate): each boundary there and
+    on time, and the settings as declared at each, as in the window. Returns the boundaries."""
+    bounds, late = [], []
+    for k in range(hours + 1, hours + tail + 1):
+        scrape = next((r for r in rows if r["ok"] and r["e"] >= ws + k * hour_s), None)
+        if scrape is None:
+            break
+        if scrape["e"] - ws - k * hour_s > BOUNDARY_LATE:
+            late.append(k)
+        bounds.append(scrape)
+    whole = len(bounds) == tail
+    checks.add("1.3", "tail_complete", whole, "missing", {"boundaries_found": len(bounds)})
+    checks.add("1.4", "tail_boundary_scrapes_on_time", not late, "missing", {"late_hours": late} if late else None)
+    span = [r for r in rows if end_e < r["e"] and (not whole or r["e"] <= bounds[-1]["e"])]
+    if [r for r in span if r["ok"]]:
+        boundary_checks(checks, span, [r for r in span if r["ok"]], bounds, whole, entry, entry["preset"])
+    return bounds if whole else None
 
 
 def declared_entry(declaration, run):
@@ -882,7 +922,7 @@ def preset_caps(checks, window, preset):
     window, in every arm. The rate bound is r5.1 A1's (rate × 1.05 × (interval + 2 s));
     outstanding is a gauge, so each window scrape is read against the cap."""
     rate, cap = PRESET_QUERY_RATE[preset], PRESET_OUTSTANDING[preset]
-    over_rate, over_cap, peak_rate, peak_out = [], [], None, None
+    over_rate, over_cap, peak_rate, peak_out, measured_over = [], [], None, None, 0
     for a, b in zip(window, window[1:]):
         sent, seconds = optional_delta(a, b, "dht_queries_out_total"), b["e"] - a["e"]
         if sent is None or seconds <= 0:
@@ -891,6 +931,7 @@ def preset_caps(checks, window, preset):
         peak_rate = max(peak_rate or 0.0, sent / seconds)
         if sent > rate * (1 + VERIFY_SHARE) * (seconds + RATE_SLACK_SECONDS):
             over_rate.append(round(a["e"] - window[0]["e"]))
+            measured_over += 1
     for r in window:
         v = get(r["snap"], "dht_outstanding")
         if v is None or v > cap:
@@ -903,7 +944,7 @@ def preset_caps(checks, window, preset):
                {"scrapes_over_or_unread": len(over_cap), "first_at_seconds": over_cap[0]} if over_cap else None)
     return {"preset": preset, "queries_per_second_cap": rate, "peak_queries_per_second": peak_rate,
             "outstanding_cap": cap, "peak_outstanding": peak_out,
-            "intervals_over_rate": len(over_rate), "scrapes_over_outstanding": len(over_cap)}
+            "intervals_over_rate": len(over_rate), "intervals_measured_over_rate": measured_over, "scrapes_over_outstanding": len(over_cap)}
 
 
 def bundle_evidence(checks, window, switches, preset, hourly):
@@ -953,6 +994,30 @@ def memory_window(ok, t_s, hours, bounds):
     hour_s = (bounds[-1]["e"] - t_s["e"]) / hours if hours else HOUR
     points = [(r["e"], r["row"].get("private_bytes")) for r in ok if r["e"] >= t_s["e"]]
     return analyze_cr0.measured_window_fit(points, t_s["e"], hours, hour_s)
+
+
+def memory_growth(ok, t_s, hours, hour_s, tail):
+    """What memory did beside its line, never judged: the slope for each 1,000 stored torrents and
+    what's left with time alone, over the hours the line is judged on. Rows of another process are
+    refused, not fitted across."""
+    lo, hi = hours / 2 * hour_s / 3600, (hours + tail) * hour_s / 3600
+    span = [((r["e"] - t_s["e"]) / 3600, r) for r in ok]
+    span = [(h, r) for h, r in span if lo <= h <= hi]
+    out = {"from_hour": lo, "to_hour": hi, "available": False, "reason": None}
+    if len({(r["row"].get("process_identity"), r["values"].get("start_time_seconds")) for _, r in span}) > 1:
+        out["reason"] = "identity_change"
+        return out
+    return analyze_cr0.stored_fit(out, [
+        (h, get(r["snap"], "writer_stored_total") / 1000, r["row"]["private_bytes"] / 2**20) for h, r in span
+        if number(get(r["snap"], "writer_stored_total")) and number(r["row"].get("private_bytes"))])
+
+
+def tail_hours(settings):
+    """The hours a qualification run went on for after its window, 0 for every other run."""
+    tail = settings.get("tail_hours", 0)
+    if type(tail) is not int or tail < 0 or tail and settings.get("rehearsal") is not True and tail != collect.TAIL_HOURS:
+        raise ValueError("Invalid tail")
+    return tail
 
 
 def comparator_checks(checks, run, ok, bounds, complete):

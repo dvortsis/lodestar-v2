@@ -61,11 +61,23 @@ class Sim(rounds.Round1Sim, regimes.RegimeSim):
                                    backlog_share=0.3), **kw})
         self.egress = lambda k: {"read": "ok", "hash": EXIT}
         self.run_extra, self.result_extra, self.with_digest = {}, {}, False
+        self.tail, self.found_until = 0, float("inf")  # hours after the window; when it stops finding torrents
         self.no_uplink = ()  # hours whose look lacks the field for the machine's own address
+
+    def searchable(self, e):
+        return super().searchable(min(e, self.found_until))
+
+    def boundaries(self, times):
+        """The collector checks the exit at the tail's hours too."""
+        self.hours += self.tail
+        try:
+            return super().boundaries(times)
+        finally:
+            self.hours -= self.tail
 
     def write(self, root, extra_seconds=120):
         self.edits.append((lambda e, i: True, self.add_egress))
-        root = super().write(root, extra_seconds)
+        root = super().write(root, extra_seconds + self.tail * self.hour_s)
         rows = [json.loads(l) for l in (root / "samples.jsonl").read_text().splitlines()]
         if (root / "result.json").exists():
             result = json.loads((root / "result.json").read_text())
@@ -75,6 +87,8 @@ class Sim(rounds.Round1Sim, regimes.RegimeSim):
         run = json.loads((root / "run.json").read_text())
         run.update(process_identity=rows[0]["process_identity"], started=START, network={"gluetun_network_parent": True})
         run["settings"]["intensity"] = self.preset
+        if self.tail:
+            run["settings"]["tail_hours"] = self.tail
         run.update(sha256=IMAGE, sha256_kind="image_id", logical_cpus=4, round1={**verdict.PLACEMENT, "arm": self.arm},
                    network_identity={"uplink_hash": UPLINK, "provider": "pia", "protocol": "wireguard"}, **self.run_extra)
         if not self.with_digest:
@@ -101,6 +115,7 @@ def write_run(root, sim=None, watch=None, qual=None, leak1=LEAK_OK, leak2=LEAK_O
            "image_id": "sha256:" + IMAGE, "fresh_folder": True, "entry_id": "G-cr-qual-1", "tools_commit": "c" * 40,
            "notice_version": 3, "written_utc": "2026-11-03T05:50:00Z", **(qual or {})}
     (root / "qual.json").write_text(json.dumps(doc))
+    watch = {"watched_to": (cr.T0 + timedelta(hours=sim.hours + sim.tail + 1.2)).isoformat(), **(watch or {})} if sim.tail else watch
     (root / "watch.json").write_text(json.dumps({**WATCH, **(watch or {})}))
     logs = {n: t for n, t in (("leak1.log", leak1), ("leak2.log", leak2), ("leak2-retest.log", retest)) if t is not None}
     for name, text in logs.items():
@@ -322,6 +337,287 @@ class WholeRunTests(RunBase):
                     code, _, out = self.main(root)
                     self.assertEqual(code, 4)
                     self.assertEqual(json.loads((out / "verdict.json").read_text())["verdict"], "NO VERDICT")
+
+
+MIB = 1 << 20
+FIRST = 3605.0  # the window's first reading: 60 min of warm-up after the first scrape
+
+
+def with_tail(rise, **kw):
+    """A run that went on for 12 h. `rise` is its memory in MiB at an hour of the window or tail."""
+    sim = Sim(**kw)
+    sim.tail = 12
+    sim.anon = lambda e: int((200 + rise(max(0.0, (e - FIRST) / 3600))) * MIB)
+    return sim
+
+
+class TailTests(RunBase):
+    """X-cr-balanced-rate: 24 h for the rate and the latency, and 12 h more for the memory slope."""
+
+    def test_memory_is_judged_on_hours_12_to_36_and_the_old_slope_only_shown(self):
+        # 3 MiB an hour up to hour 24, then level: half of that over the longer window.
+        levels = self.judged(with_tail(lambda h: 3 * min(h, 24)))
+        self.assertEqual((levels["verdict"], levels["next"]), ("PASS", "promote_balanced"))
+        self.assertAlmostEqual(levels["lines"]["memory_slope"]["slope"], 1.5, delta=0.02)
+        old = levels["memory_context"]["hours_12_to_24"]
+        self.assertAlmostEqual(old["slope"], 3.0, delta=0.02)
+        self.assertGreater(old["upper_bound"], verdict.SLOPE_MAX)
+        text = verdict.markdown(levels)
+        self.assertIn("memory slope over hours 12 to 36, upper bound", text)
+        self.assertIn("- Over hours 12 to 24 alone: 3.0", text)
+        self.assertEqual(verdict.problems(levels), [])
+        # Level up to hour 24, then 5 MiB an hour: the old window would have passed it.
+        climbs = self.judged(with_tail(lambda h: 5 * max(0, h - 24)))
+        self.assertEqual((climbs["verdict"], climbs["next"]), ("FAIL", "runner_memory"))
+        self.assertLessEqual(climbs["memory_context"]["hours_12_to_24"]["upper_bound"], verdict.SLOPE_MAX)
+        self.assertGreater(climbs["memory_context"]["mib_per_1000_stored"], 0.5)  # over the tail too
+
+    def test_the_rate_and_the_latency_never_see_the_tail(self):
+        def lines(report):
+            return {k: l for k, l in report["lines"].items() if k != "memory_slope"}
+        plain = self.judged(Sim())
+        ended = with_tail(lambda h: 0)
+        ended.found_until = FIRST + (24 + 8) * 3600  # nothing new in the last 4 hours
+        tailed = self.judged(ended)
+        self.assertEqual((tailed["verdict"], lines(tailed)), ("PASS", lines(plain)))
+        self.assertEqual(tailed["memory_context"]["after_24"]["lowest_hour"], 0)  # shown, not judged
+        self.assertIn("a minute, 0.00 in the slowest hour", verdict.markdown(tailed))
+        for same in ("hourly_net_per_min", "window_start_utc", "window_end_utc", "resources"):
+            self.assertEqual(tailed[same], plain[same], same)
+        slow = with_tail(lambda h: 0, rate=90.0)
+        self.assertEqual(self.judged(slow)["lines"]["mean"]["status"], "missed")
+
+    def test_a_crawl_that_stalls_after_24_hours_leaves_memory_unmeasured(self):
+        """The runner, 2026-12-28: it shows nothing about memory. The rate keeps its own judgment."""
+        for hours, want, status in ((7.1, "PASS", "met"), (6.9, "NO VERDICT", "not_measured")):  # 71 and 69 a minute
+            with self.subTest(hours=hours):
+                sim = with_tail(lambda h: 0)
+                sim.found_until = FIRST + (24 + hours) * 3600
+                report = self.judged(sim)
+                self.assertEqual((report["verdict"], report["lines"]["memory_slope"]["status"],
+                                  report["lines"]["mean"]["status"]), (want, status, "met"))
+                self.assertAlmostEqual(report["memory_context"]["after_24"]["stored_per_min"], hours * 10, delta=0.1)
+                self.assertEqual("slow_after_the_window" in report["notes"], want != "PASS")
+                self.assertEqual("fewer than 70 torrents a minute were stored in hours 24 to 36" in verdict.markdown(report),
+                                 want != "PASS")
+        self.assertGreaterEqual(report["lines"]["memory_slope"]["value"], 0)  # not judged, but always shown
+        self.assertIn("The slope behind the memory line, hours 12 to 36: 0.00 MiB an hour", verdict.markdown(report))
+        # The rule never excuses a miss.
+        leaks = with_tail(lambda h: 3 * h)
+        leaks.found_until = FIRST + (24 + 6.9) * 3600
+        report = self.judged(leaks)
+        self.assertEqual((report["verdict"], report["lines"]["memory_slope"]["status"], report["next"]),
+                         ("FAIL", "missed", "runner_memory"))
+        self.assertIn("slow_after_the_window", report["notes"])
+        slow = with_tail(lambda h: 0, rate=60.0)  # too slow all along is still the rate's FAIL
+        self.assertEqual(self.judged(slow)["verdict"], "FAIL")
+
+    def test_the_floor_after_24_hours_is_the_hourly_one(self):
+        for stored, slow in ((70.0, False), (69.999, True), (None, True)):
+            self.assertEqual(verdict.slow_tail({"memory_with_tail": {}, "tail": {"stored_per_min": stored}}), slow)
+        self.assertFalse(verdict.slow_tail({}))  # a run without the 12 hours
+
+    def test_a_lost_reading_after_24_hours_costs_nothing_and_a_gap_the_memory_line(self):
+        for lost, want, status in ((1, "PASS", "met"), (3, "NO VERDICT", "not_measured")):
+            with self.subTest(lost=lost):
+                sim = with_tail(lambda h: 0)
+                since = FIRST + 30.5 * 3600
+                sim.drop = lambda e: since <= e < since + lost * 60
+                report = self.judged(sim)
+                self.assertEqual((report["verdict"], report["lines"]["memory_slope"]["status"], report["invalid"]),
+                                 (want, status, []))
+
+    def test_the_growth_is_never_read_across_a_restart(self):
+        def rows(restart):
+            return [{"e": 60.0 * i, "row": {"process_identity": "b" if restart and i > 1000 else "a", "private_bytes": 200 * MIB + i * 1000},
+                     "values": {"start_time_seconds": 1.0}, "snap": {"writer_stored_total": {(): float(i)}}} for i in range(36 * 60 + 1)]
+        whole = analyze_cr.memory_growth(rows(False), {"e": 0.0}, 24, 3600, 12)
+        cut = analyze_cr.memory_growth(rows(True), {"e": 0.0}, 24, 3600, 12)
+        self.assertEqual((whole["available"], cut["available"], cut["reason"]), (True, False, "identity_change"))
+
+    def test_a_run_without_a_tail_is_judged_as_it_always_was(self):
+        """Older runs, and the candidate's 24 hours."""
+        sim = Sim()
+        sim.anon = lambda e: int((200 + 3 * e / 3600) * MIB)
+        evidence = verdict.load(self.run_of(sim))
+        self.assertNotIn("memory_with_tail", evidence["segment"])
+        self.assertNotIn("tail_hours", evidence["run"]["settings"])
+        report = verdict.judge(evidence)
+        self.assertEqual((report["verdict"], report["next"]), ("FAIL", "runner_memory"))
+        self.assertEqual({k: report["lines"]["memory_slope"][k] for k in ("value", "slope")},
+                         {"value": evidence["segment"]["memory"]["ci95_mib_per_hour"][1],
+                          "slope": evidence["segment"]["memory"]["slope_mib_per_hour"]})
+        self.assertIsNone(report["memory_context"]["hours_12_to_24"])
+        self.assertIn("memory slope over hours 12 to 24, upper bound", verdict.markdown(report))
+        # A longer fit that isn't there is never made up from the rows after the window.
+        self.assertEqual((evidence["segment"]["memory"]["from_hour"], evidence["segment"]["memory"]["to_hour"]), (12, 24))
+
+    def test_the_growth_for_each_1000_stored_is_reported(self):
+        # The counter in the simulation rises by one a second: 3,600 an hour.
+        report = self.judged(with_tail(lambda h: 1.08 * h))
+        context = report["memory_context"]
+        self.assertAlmostEqual(context["mib_per_1000_stored"], 0.3, delta=0.01)
+        self.assertAlmostEqual(context["stored_per_hour"], 3600, delta=5)
+        self.assertIn("- For each 1,000 torrents stored in hours 12 to 36: 0.30 MiB", verdict.markdown(report))
+
+
+class CutTailTests(RunBase):
+    """One clean 36 h run, whose tail is then cut or spoiled."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.temp.cleanup)
+        cls.clean = write_run(Path(cls.temp.name) / "run", with_tail(lambda h: 0), host=False)
+
+    def spoiled(self, change, watch=None, end=None, **result):
+        """`change` gets the rows and returns those that stay."""
+        root = next(self.copies_of(self.clean))
+        rows = change([json.loads(l) for l in (root / "run/samples.jsonl").read_text().splitlines()])
+        (root / "run/samples.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        last = datetime.fromisoformat(rows[-1]["time"].replace("Z", "+00:00"))
+        for name, more in (("run/result.json", {"samples": len(rows), "ended": (last + timedelta(seconds=30)).isoformat(), **result}),
+                           ("watch.json", watch or {}), ("end.json", {"stopped_utc": (last + timedelta(minutes=2)).isoformat(), **(end or {})})):
+            (root / name).write_text(json.dumps({**json.loads((root / name).read_text()), **more}))
+        return verdict.judge_folder(root)
+
+    @staticmethod
+    def until(hour):
+        return lambda rows: [r for r in rows if r["elapsed_seconds"] <= FIRST + hour * 3600]
+
+    def test_the_whole_run_passes(self):
+        self.assertEqual(self.spoiled(lambda rows: rows)["verdict"], "PASS")
+
+    def test_a_missing_memory_reading_is_not_measured_and_never_judged_on_24(self):
+        def no_memory(rows):
+            for r in rows[1800:1801]:
+                r["private_bytes"] = None
+            return rows
+        report = self.spoiled(no_memory)
+        self.assertEqual((report["verdict"], report["judged_at_step"], report["lines"]["memory_slope"]["status"],
+                          report["lines"]["mean"]["status"]), ("NO VERDICT", 4, "not_measured", "met"))
+        self.assertIsNotNone(report["memory_context"]["hours_12_to_24"]["slope"])
+
+    def test_every_boundary_after_24_hours_is_needed(self):
+        report = self.spoiled(self.until(35.5))
+        self.assertEqual((report["verdict"], report["judged_at_step"], report["invalid"]), ("NO VERDICT", 2, ["segment_invalid"]))
+        self.assertIn("tail_complete", report["failed_checks"])
+
+    def test_the_settings_are_checked_at_every_boundary_after_24_hours(self):
+        """As in the first 24. Each of these passed until the review of #1846."""
+        def paused(api):
+            api["settings"]["paused"] = True
+
+        def low(api):
+            api["settings"]["intensity"] = "low"
+
+        def silent(api):
+            api.clear()
+            api["error"] = "unavailable"
+
+        def off(api):
+            api["switches"] = dict.fromkeys(verdict.SWITCHES, False)
+
+        def paused_between(api):  # and running again at each boundary
+            api["imports"]["paused"] = 1
+        for change, hours, check in ((paused, range(25, 37), "crawler_never_paused"), (paused, [25], "crawler_never_paused"),
+                                     (paused, [36], "crawler_never_paused"), (low, range(25, 37), "preset_stayed_declared"),
+                                     (silent, [30], "settings_checked_each_boundary"), (off, range(25, 37), "switches_stayed_declared"),
+                                     (paused_between, [36], "no_pause_annotation")):
+            with self.subTest(change=change.__name__, hours=hours):
+                def spoil(rows, change=change, hours=hours):
+                    for r in rows:
+                        if set(r.get("boundary") or []) & set(hours):
+                            change(r["api"])
+                    return rows
+                report = self.spoiled(spoil)
+                self.assertEqual((report["verdict"], report["judged_at_step"]), ("NO VERDICT", 2))
+                self.assertIn(check, report["failed_checks"])
+
+    def test_work_noted_on_the_machine_after_24_hours_counts(self):
+        def noted(hour):
+            root = next(self.copies_of(self.clean))
+            (root / "run/activity.jsonl").write_text(json.dumps(
+                {"category": "other_crawler", "same_boot": True, "elapsed_seconds": FIRST + hour * 3600, "time": "2026-11-04T12:00:00Z"}) + "\n")
+            return verdict.judge_folder(root)
+        self.assertIn("no_host_activity", noted(30)["failed_checks"])
+        self.assertEqual(noted(37)["verdict"], "PASS")
+
+    def test_a_run_stopped_in_its_tail_gives_no_verdict_with_its_figures_shown(self):
+        report = self.spoiled(self.until(30), watch={"stop": "vpn_silent", "vpn_ok": False}, reason="operator_stop")
+        self.assertEqual((report["verdict"], report["judged_at_step"], report["invalid"]), ("NO VERDICT", 2, ["segment_invalid", "vpn_silent"]))
+        self.assertGreater(report["lines"]["mean"]["value"], 100)
+        self.assertIsNone(report["lines"]["memory_slope"]["value"])
+        alone = self.spoiled(self.until(30), reason="overall_deadline_without_complete_baseline")
+        self.assertEqual((alone["verdict"], alone["invalid"]), ("NO VERDICT", ["segment_invalid", "window_incomplete"]))
+
+    def test_a_crash_in_the_tail_is_lodestars_failure(self):
+        report = self.spoiled(self.until(30), watch={"stop": "lodestar_exited"}, end={"exit_code": 101},
+                              reason="process_exited", shutdown={"exit_code": 101})
+        self.assertEqual((report["verdict"], report["judged_at_step"]), ("FAIL", 1))
+
+    def test_a_changed_exit_in_the_tail_still_counts(self):
+        def moved(rows):
+            for r in rows[1700:]:
+                if "egress" in r:
+                    r["egress"] = {"read": "ok", "hash": OTHER}
+            return rows
+        self.assertIn("exit_changed", self.spoiled(moved)["invalid"])
+
+    def test_a_tail_of_another_length_is_unreadable(self):
+        for hours in (6, 12.0, -12, True, "12"):
+            with self.subTest(hours=hours):
+                root = next(self.copies_of(self.clean))
+                run = json.loads((root / "run/run.json").read_text())
+                run["settings"]["tail_hours"] = hours
+                (root / "run/run.json").write_text(json.dumps(run))
+                self.assertEqual(verdict.judge_folder(root)["verdict"], "NO VERDICT")
+
+
+class OtherVersionTests(RunBase):
+    """X-cr-balanced-rate moved Balanced from 200 questions a second and 80 slots to 250 and 128, in
+    these tools too. A run of another version is never a FAIL here."""
+
+    def told(self, report):
+        self.assertEqual((report["verdict"], report["next"]), ("NO VERDICT", "own_tools"))
+        self.assertIn("other_version", report["invalid"])
+        self.assertIn("judge it with the tools of its commit", verdict.markdown(report))
+        self.assertEqual(verdict.problems(report), [])
+
+    def test_other_slots(self):
+        old = Sim(rate=82.0)  # as G-cr-qual-2: under its line too
+        old.cap = 80
+        self.told(self.judged(old))
+
+    def test_a_crash_with_other_slots_before_the_window_was_whole(self):
+        old = Sim()
+        old.cap, old.drop = 80, lambda e: e > 40000
+        old.result = dict(old.result, reason="process_exited", shutdown={"exit_code": 101})
+        self.told(self.judged(old, watch={"stop": "lodestar_exited"}, end={"exit_code": 101}))
+
+    def test_a_higher_rate(self):
+        faster = Sim()
+        faster.qps = 300.0
+        self.told(self.judged(faster))
+
+    def test_slots_that_are_as_the_tools_know_them_say_nothing(self):
+        for cap in (None, 128):
+            sim = Sim()
+            sim.cap = cap
+            self.assertEqual(self.judged(sim)["verdict"], "PASS")
+        # Without the slots switch it's 32, and the switch is what's wrong then.
+        off = Sim()
+        off.effective["preset_slots"], off.cap = False, 32
+        self.assertNotIn("other_version", self.judged(off)["invalid"])
+
+    def test_a_reading_without_the_counter_is_no_higher_rate(self):
+        sim = Sim()
+        sim.qps = 250.5  # within the allowance for a reading's own timing
+        sim.edits.append((lambda e, i: i == 500, lambda row, lines: lines.__setitem__(
+            slice(None), [l for l in lines if not l.startswith("lodestar_dht_queries_out_total")])))
+        report = self.judged(sim)
+        self.assertEqual(report["verdict"], "NO VERDICT")
+        self.assertNotIn("other_version", report["invalid"])
 
 
 class OneRunTests(RunBase):
@@ -1962,22 +2258,50 @@ class RealWatchTests(unittest.TestCase):
                 self.assertEqual((code, json.loads((Path(temp) / "watch.json").read_text())["stop"]), (1, want))
 
 
-class CandidateSheetTests(unittest.TestCase):
-    """The candidate's run uses a VPN connection that only the owner can make again."""
+class SheetTests(unittest.TestCase):
+    """Both runs use a VPN connection that only the owner can make again (owner-decisions §2.133)."""
 
-    SHEET = (HERE.parents[2] / "docs/operations/v1-testerbox/crawl.md").read_text()
+    SHEET = (HERE.parents[2] / "docs/operations/crawler-qual/README.md").read_text()
+    LOST, UP = "**Only if the connection is lost**", "go straight to step 5"
+
+    def lines_that_take_it_away(self):
+        commands = re.findall(r"(?ms)^ *```sh\n(.*?)^ *```", self.SHEET) + re.findall(r"`([^`\n]+)`", self.SHEET)
+        self.assertGreater(len(commands), 20)
+        never = (r"compose\b.*\b(down|rm|stop|kill)\b", r"docker (container )?(stop|kill|rm|restart)\b.*\bgluetun(?!-check)",
+                 r"docker (system|container|volume) prune")
+        removed = r"wg0|lodestar-recovery(?!-)|/secrets(?!/(password|salt)\b)|\$\{?S(:\?)?\}?\"?(/\*?)?( |;|$)"
+        return [line for command in commands for line in command.splitlines()
+                if any(re.search(r, line) for r in never)
+                or re.search(r"\b(rm|mv|shred|truncate)\b", line) and re.search(removed, line)]
 
     def test_no_command_in_it_takes_the_connection_away(self):
-        commands = re.findall(r"(?ms)^```sh\n(.*?)^```", self.SHEET) + re.findall(r"`([^`\n]+)`", self.SHEET)
-        self.assertGreater(len(commands), 20)
-        for command in commands:
-            for line in command.splitlines():
-                with self.subTest(line=line):
-                    self.assertNotRegex(line, r"compose\b.*\b(down|rm|stop|kill)\b")
-                    self.assertNotRegex(line, r"docker (container )?(stop|kill|rm|restart)\b.*\bgluetun(?!-check)")
-                    self.assertNotRegex(line, r"docker (system|container|volume) prune")
-                    if re.search(r"\b(rm|mv|shred|truncate)\b", line):
-                        self.assertNotRegex(line, r"wg0|/secrets(?!/(password|salt)\b)|\$\{?S(:\?)?\}?\"?(/\*?)?( |;|$)")
+        self.assertEqual(self.lines_that_take_it_away(), [])
+
+    def test_the_guard_would_catch_the_old_clean_ups(self):
+        for line in ('docker compose -f "$S/compose.yaml" --project-directory "$S" --profile block down', 'docker stop -t 10 gluetun',
+                     'rm -rf -- "${S:?}/data" "${S:?}/secrets" "${LT:?}"', "rm -rf /opt/lodestar-recovery", 'rm -rf "$S"'):
+            sheet, self.SHEET = self.SHEET, f"```sh\n{line}\n```\n" + "`x`\n" * 30
+            try:
+                self.assertTrue(self.lines_that_take_it_away(), line)
+            finally:
+                self.SHEET = sheet
+
+    def test_the_owner_is_asked_only_when_the_connection_is_lost(self):
+        lost = self.SHEET.index(self.LOST)
+        self.assertLess(self.SHEET.index("docker start gluetun"), lost)  # a reboot alone isn't a loss
+        self.assertGreater(self.SHEET.index("/infra/dev-vm/pia-login.sh --run-dir"), lost)
+        self.assertLess(self.SHEET.index(self.UP), lost)
+        self.assertIn("S=/opt/lodestar-recovery ", self.SHEET)
+
+
+class RecoverySheetTests(SheetTests):
+    SHEET = (HERE.parents[2] / "docs/operations/imports/pilots/recovery/README.md").read_text()
+    UP = 'go to "The end of step 4"'
+
+
+class CandidateSheetTests(SheetTests):
+    SHEET = (HERE.parents[2] / "docs/operations/v1-testerbox/crawl.md").read_text()
+    test_the_owner_is_asked_only_when_the_connection_is_lost = None  # its sheet has no login
 
     def test_it_sends_nobody_to_the_other_sheets_commands(self):
         links = re.findall(r"\]\(\.\./crawler-qual/[^)]*\)", self.SHEET)
@@ -2048,6 +2372,7 @@ case "$*" in
   *IPAddress*) echo 192.0.2.77 ;;
   *ExitCode*OOMKilled*) echo "${ENDED:-0|false|2026-11-04T07:05:00.123456789Z|$(printf 'a%.0s' {1..64}):2026-11-03T06:00:00.5Z}" ;;
   *ExitCode*) echo 0 ;;
+  *"{{.State.Running}}"*" gluetun") [ -n "$CONNECTED" ] || [ -e "$S/up" ] && echo true || echo false ;;
   *"{{.State.Running}}"*) [ -e "$S/up" ] && echo true || echo false ;;
   *"{{.State.Pid}}"*) echo 7 ;;
   *"{{.Image}} {{.HostConfig.NetworkMode}}"*) echo "${COMPOSED:-$IMAGE} container:gid" ;;
@@ -2285,7 +2610,7 @@ class ScriptTests(unittest.TestCase):
         qual = verdict.check_qual(json.loads((self.report / "qual.json").read_text()))
         self.assertEqual((qual["entry_id"], qual["qualified"]["entry_id"]), (CRAWL, "G-cr-qual-2"))
         args = watching.collect.build_parser().parse_args((self.s / "collect-args").read_text().splitlines())
-        self.assertEqual((args.intensity, args.rehearsal), ("balanced", False))
+        self.assertEqual((args.intensity, args.rehearsal, args.tail_hours), ("balanced", False, 0))
 
     def test_the_candidates_dry_run_gets_none_either(self):
         (self.report / "checked").unlink()
@@ -2301,11 +2626,13 @@ class ScriptTests(unittest.TestCase):
         self.argv = lambda *m, entry, preset: [*ScriptTests.argv(self, *m, entry=entry, preset=preset), str(report)]
         return self.run_it("--check", entry=CRAWL, VERDICT="4", REPORTED=json.dumps(self.REPORTED))
 
-    def test_only_the_candidates_stack_may_hold_the_port_already(self):
+    def test_only_the_stack_may_hold_the_port_already(self):
         """Its VPN connection stays up between runs, and gluetun has the port with it."""
         server = http.server.HTTPServer(("127.0.0.1", 8090), http.server.BaseHTTPRequestHandler)
         self.addCleanup(server.server_close)
         self.assertEqual(self.check(), (1, ["ok preflight", "fail port_free"]))
+        self.setUp()
+        self.assertEqual(self.check(CONNECTED="1")[1][-1], "ok check")  # the VPN container has it
         self.setUp()
         (self.report / "checked").unlink()
         self.assertEqual(self.candidate_check()[1][-1], "ok check")
@@ -2327,7 +2654,7 @@ class ScriptTests(unittest.TestCase):
         self.assertEqual((placed["arm"], args.intensity, args.run_kind, args.stop, args.rehearsal),
                          (verdict.ARM["aggressive"], "aggressive", "comb", False, False))
         watching.collect.resolve_defaults(args)
-        self.assertEqual((args.warmup_minutes, args.baseline_hours), (60, 24))
+        self.assertEqual((args.warmup_minutes, args.baseline_hours, args.tail_hours), (60, 24, 12))
         checklist = watching.collect.parse_checklist(args.checklist, args.next_run)
         watching.collect.check_docker_checklist("docker", checklist)
         watching.collect.check_checklist_complete("docker", checklist)
@@ -2571,7 +2898,7 @@ class ScriptTests(unittest.TestCase):
         self.assertEqual(set((self.s / "env").read_text().split()),
                          set(watching.settings("balanced")) | {"LODESTAR_SCRAPE_ENABLED=false"})
         args = watching.collect.build_parser().parse_args((self.s / "collect-args").read_text().splitlines())
-        self.assertTrue(args.rehearsal)
+        self.assertEqual((args.rehearsal, args.tail_hours), (True, 1))
 
     def test_the_dry_run_fails_on_a_setting_not_in_effect_or_evidence_it_cant_read(self):
         for change in ({"failed_checks": ["declared_switches"]}, {"invalid": ["rehearsal", "wrong_image"]},

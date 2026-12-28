@@ -276,6 +276,62 @@ class PlacementAndIdentityTests(Round1Base):
                 - collect.datetime.fromisoformat(final["time"].replace("Z", "+00:00"))).total_seconds()
         self.assertLessEqual(late, collect.BOUNDARY_SECONDS)
 
+    def test_a_tail_goes_on_after_the_window_and_leaves_it_as_it_was(self):
+        """X-cr-balanced-rate: the memory line's extra hours."""
+        plain, rc = self.round1_run()
+        self.assertEqual(rc, 0, self.result()["reason"])
+        self.assertNotIn("tail_hours", self.run_doc()["settings"])
+        before = self.judge()
+        self.root = self.tmp / "tailed"
+        self.clock.t = 0.0
+        calls = []
+
+        def flaky():
+            calls.append(1)
+            if len(calls) == 5:  # bring-up, hours 0 to 2, then the tail's end, which is tried again in place
+                raise OSError("echo service hiccup")
+            return EXIT_IP["B"]
+        tailed, rc = self.round1_run("--tail-hours", "1", egress=flaky)
+        self.assertEqual((rc, self.result()["reason"]), (0, "baseline_window_complete"))
+        self.assertEqual(self.run_doc()["settings"]["tail_hours"], 1)
+        rows = self.rows()
+        self.assertEqual([k for r in rows for k in r.get("boundary") or []], [0, 1, 2, 3])
+        self.assertEqual(rows[-1]["egress_retries"][-1]["read"], "ok")
+        after = self.judge()
+        self.assertEqual((after["verdict"], after["window_hours"]), ("valid", 2), [x for x in after["checks"] if not x["ok"]])
+        self.assertEqual(after["numerator"], before["numerator"])
+        self.assertEqual(after["memory"], before["memory"])
+        self.assertNotIn("memory_with_tail", before)
+        self.assertAlmostEqual(after["memory_with_tail"]["to_hour"], 3 * 300 / 3600)
+
+    def test_the_deadline_leaves_room_for_the_tail(self):
+        """Hours of real length: without the tail in it, the collector gives up after about 8 here."""
+        _, rc = self.round1_run("--tail-hours", "9", hours=1, hour_seconds=3600)
+        self.assertEqual((rc, self.result()["reason"]), (0, "baseline_window_complete"))
+        self.assertGreater(self.rows()[-1]["elapsed_seconds"], 10 * 3600)
+
+    def test_a_tail_is_12_hours_and_for_a_round_alone(self):
+        self.assertIn("12 outside a rehearsal", self.refuse_tail("6"))
+        self.assertIn("12 outside a rehearsal", self.refuse_tail("-12"))
+        self.assertIn("12 outside a rehearsal", self.refuse_tail("-1", rehearsal=True))
+        self.assertIsNone(self.refuse_tail("12"))
+        self.assertIn("with --round", self.refuse_tail("12", placed=False))
+
+    def refuse_tail(self, hours, placed=True, rehearsal=False):
+        write_cgroup(self.cgroup)
+        self.n = getattr(self, "n", 0) + 1
+        argv = [x for x in self.spec_args("comb", *(self.round1_args() if placed else []), "--tail-hours", hours) if x != "--rehearsal"]
+        args = args_for(self.tmp / f"tail{self.n}", "--url", self.lodestar.url, *argv, intensity="balanced")
+        args.warmup_minutes, args.baseline_hours, args.hour_seconds, args.rehearsal = 60, 24, 3600, rehearsal
+        args.sample_seconds = collect.SAMPLE_SECONDS
+        args.ip_echo_url = "https://example.invalid"
+        c = collect.Collector(args, collect.DockerInstance(SpecDocker(), "lodestar", self.cgroup), volumes=fixed_volumes(),
+                              ip_lookup=lambda url: PUBLIC_IP, host_id=lambda: MACHINE_ID, api_call=FakeAPI(intensity="balanced"))
+        try:
+            c.prepare_spec()
+        except SystemExit as error:
+            return str(error.code)
+
     def test_a_slow_final_retry_is_stamped_when_it_began(self):
         calls = []
 

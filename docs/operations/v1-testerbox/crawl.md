@@ -151,7 +151,7 @@ cat "$R/qual.log"      # ok preflight, ok leak1, ok guard_held, ok lodestar_heal
 
 **If `fail leak1` comes with `fail tunnel_started`, `fail tunnel_healthy` or `fail wireguard_handshake_never_completed` in `leak1.log`,** the connection didn't come back. No crawl starts. Tell the runner at once: only the owner can log in again.
 
-**Everything you need is on this page. "Step 6" is always this sheet's.** The qualification's own sheet ends by removing the VPN connection. Never run a block from it here: only the owner can log in again.
+**Everything you need is on this page. "Step 6" is always this sheet's.** The qualification's own sheet has other paths and other hours. Never run a block from it here.
 
 - **`ExecStopPost`** stops Lodestar even if the script itself is killed.
 - **Look in every few hours:** `systemctl is-active cr-qual` reads `active`. Change nothing, and don't read rates.
