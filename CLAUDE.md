@@ -22,7 +22,7 @@ Read the relevant sections before starting any task. If work changes a decision,
     - A crate's dependencies change: `cargo metadata --locked --manifest-path fuzz/Cargo.toml`.
     - A new setting: `python3 -I .github/scripts/settings_doc.py` (it needs a row in the guide's appendix B, or a reason in the script). A new Rust test target: give it a name no other target has, then `python3 -I .github/scripts/test_shards.py tests-a`.
     - A change to what an update, a rollback or a first start does: search `packaging/smoke/` for what it expects.
-    - Windows code: `rustup target add x86_64-pc-windows-gnu`, `apt-get install -y gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64`, then `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc cargo clippy --target x86_64-pc-windows-gnu --workspace --all-targets -- -D warnings`.
+    - Windows code: clippy for the target `x86_64-pc-windows-gnu`, with the same options as above, beside the workspace's own run. It needs that rustup target and Ubuntu's two mingw-w64 packages (gcc and g++).
     - A test that connects from another loopback address (`127.0.0.2` and the like) runs on Linux only: macOS has just `127.0.0.1`.
   - Judge a check by its exit code, not by a filtered view of its output. Use one cargo target folder per worktree.
   - Merge `origin/main` only when it's needed (see "Multi-session work"), and never rebase shared branches. Don't push red.
