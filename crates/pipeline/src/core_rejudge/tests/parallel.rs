@@ -804,6 +804,19 @@ const WRITES: &[(&str, &str, Reaches)] = &[
         ),
     ),
     (
+        "store/pair_use.rs",
+        "drop_pairs",
+        Reaches::Otherwise(
+            "a pair goes only once no torrent is stored under either hash, and the write that \
+             deletes one logs it",
+        ),
+    ),
+    (
+        "store/pair_use.rs",
+        "drop_rows",
+        Reaches::Otherwise("as drop_pairs: a stored torrent's pair stays"),
+    ),
+    (
         "store/pairs.rs",
         "record",
         Reaches::Otherwise(

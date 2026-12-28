@@ -68,6 +68,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_pipeline_torrents_counted_n,
 		m.settings_logging_ev_pipeline_torrents_counted_h
 	],
+	'pipeline.pair_records_checked': [
+		m.settings_logging_ev_pipeline_pair_records_checked_n,
+		m.settings_logging_ev_pipeline_pair_records_checked_h
+	],
 	'pipeline.source_egress_down': [
 		m.settings_logging_ev_pipeline_source_egress_down_n,
 		m.settings_logging_ev_pipeline_source_egress_down_h

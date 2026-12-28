@@ -119,6 +119,15 @@ pub(crate) fn kept_hold_sql(col: &str) -> String {
     )
 }
 
+/// The quarantine rows whose expiry has passed, `?1` the time, that an
+/// expiry deletes: each hash and rule.
+pub(crate) fn expiring_sql() -> String {
+    format!(
+        "SELECT hash, rule FROM quarantine WHERE expires_at <= ?1 AND NOT {}",
+        kept_hold_sql("rule")
+    )
+}
+
 /// Clears the sealed name of every kept hold ([`KEPT_RULES`]) whose
 /// expiry has passed, `?1` the time: the hold and its payload signature
 /// stay. Shared by the live purge and the snapshots'.
@@ -948,6 +957,20 @@ pub(crate) fn local_floor_sql(col: &str) -> String {
 /// [`is_floor_hold`] over `col`.
 pub(crate) fn floor_hold_sql(col: &str) -> String {
     format!("({} OR {})", local_floor_sql(col), worker_floor_sql(col))
+}
+
+/// Whether a release that lifted the hold rows `rows` of a hash lets its
+/// pair go: not when one of them was the child-safety core's or a
+/// floor-marked list's ([`crate::pair_use::lets_go`]).
+fn pair_released(tx: &Connection, rows: &[&[crate::pairs::RowKey]]) -> Result<bool> {
+    let mut any = false;
+    for (rule, _) in rows.iter().copied().flatten() {
+        any = true;
+        if !crate::pair_use::lets_go(tx, rule)? {
+            return Ok(false);
+        }
+    }
+    Ok(any)
 }
 
 /// A release's tombstone delete: never a worker's floor report. (The
@@ -2082,6 +2105,9 @@ impl Store {
         let gone = crate::pairs::release_copies(&tx, "tombstones", hash, &tomb)?;
         crate::pairs::release_copies(&tx, "quarantine", hash, &quar)?;
         uncover_released(&tx, hash, &gone, &tomb)?;
+        if pair_released(&tx, &[&tomb, &quar])? {
+            crate::pair_use::forget(&tx, std::slice::from_ref(hash))?;
+        }
         tx.commit()?;
         if n > 0 {
             self.scrub_wal();
@@ -2111,10 +2137,13 @@ impl Store {
             // would otherwise compile again for every row.
             let mut delete = tx.prepare_cached("DELETE FROM torrents WHERE id = ?1")?;
             let mut log = tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?;
+            let mut gone = Vec::new();
             for id in &ids {
+                gone.extend(crate::pair_use::hashes_of(&tx, *id)?);
                 delete.execute([id])?;
                 log.execute([id])?;
             }
+            crate::pair_use::forget(&tx, &gone)?;
         }
         tx.commit()?;
         if !ids.is_empty() {
@@ -2175,10 +2204,19 @@ impl Store {
     /// also tombstoned isn't released: the tombstone refuses it. A
     /// kept hold ([`KEPT_RULES`]) stays held, and only its sealed name goes
     /// (§2.16): it keeps its hash, rule, times and payload signature.
-    /// Returns the released hashes and how many hits were removed.
+    /// Returns the released hashes, with those paired with one, and how
+    /// many hits were removed.
     pub fn purge_filter(&mut self, now: i64, hits_before: i64) -> Result<(Vec<[u8; 20]>, usize)> {
         let tx = crate::begin_write(&mut self.conn)?;
         let mut expired = Vec::new();
+        let mut ended: Vec<([u8; 20], String)> = Vec::new();
+        {
+            let mut stmt = tx.prepare(&expiring_sql())?;
+            for row in stmt.query_map(params![now], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get(1)?)))? {
+                let (h, rule) = row?;
+                ended.push((hash20(h)?, rule));
+            }
+        }
         {
             let mut stmt = tx.prepare(&format!(
                 "SELECT hash FROM quarantine
@@ -2224,6 +2262,10 @@ impl Store {
             [now],
         )?;
         tx.execute(&expire_kept_names_sql(), [now])?;
+        // With those paired with one, which the hold covered: read before a
+        // pair goes.
+        expired.extend(crate::pairs::outside(&tx, &expired)?);
+        crate::pair_use::hold_ended(&tx, ended.iter().map(|(h, r)| (*h, r.as_str())))?;
         let hits = tx.execute("DELETE FROM filter_hits WHERE at < ?1", [hits_before])?;
         tx.commit()?;
         // Every purge scrubs (hourly on the writer), not only one that
@@ -2238,7 +2280,8 @@ impl Store {
     /// transactions of up to [`MARK_CHUNK`](crate::MARK_CHUNK) rows, so
     /// ingest isn't kept waiting, and calls `released` after each with the
     /// hashes no longer held by anything (another rule may still hold
-    /// one, as may what the row covered, [`crate::size_drops::uncover`]).
+    /// one, as may what the row covered, [`crate::size_drops::uncover`])
+    /// and those paired with one, whose pair may be gone by then.
     /// Returns how many were released.
     pub fn release_rules(
         &mut self,
@@ -2286,10 +2329,17 @@ impl Store {
                             free.push(*h);
                         }
                     }
+                    total += free.len();
+                    // With the hashes paired with them, read before a pair
+                    // goes: the hold covered those too.
+                    free.extend(crate::pairs::outside(&tx, &free)?);
+                    crate::pair_use::hold_ended(
+                        &tx,
+                        deleted.iter().map(|(h, _)| (*h, rule.as_str())),
+                    )?;
                     tx.commit()?;
                     deleted_any |= !deleted.is_empty();
                     released(&free);
-                    total += free.len();
                     if deleted.len() < crate::MARK_CHUNK {
                         break;
                     }
@@ -2445,6 +2495,7 @@ impl Store {
     pub fn release_many(&mut self, hashes: &[[u8; 20]]) -> Result<Vec<bool>> {
         let tx = self.conn.transaction()?;
         let mut had = Vec::with_capacity(hashes.len());
+        let mut ended = Vec::new();
         {
             let mut tomb = tx.prepare_cached(&release_tombstone_sql())?;
             // A kept hold is lifted only by its own release (`release`),
@@ -2469,8 +2520,12 @@ impl Store {
                         crate::size_drops::uncover(&tx, g, *at, true)?;
                     }
                 }
+                if pair_released(&tx, &[&rows.0, &rows.1])? {
+                    ended.push(*h);
+                }
             }
         }
+        crate::pair_use::forget(&tx, &ended)?;
         tx.commit()?;
         if had.iter().any(|&h| h) {
             self.scrub_wal();
@@ -2843,6 +2898,7 @@ impl Store {
         let tx = crate::begin_write(&mut self.conn)?;
         let mut free = Vec::new();
         let mut seen = std::collections::HashSet::new();
+        let mut ended = Vec::new();
         {
             let mut del = tx.prepare_cached(&format!(
                 "DELETE FROM quarantine WHERE hash = ?1 AND rule = ?2 AND at = ?3 AND NOT {}",
@@ -2864,9 +2920,11 @@ impl Store {
                             free.push(g);
                         }
                     }
+                    ended.push((r.hash, r.rule.as_str()));
                 }
             }
         }
+        crate::pair_use::hold_ended(&tx, ended)?;
         tx.commit()?;
         self.scrub_wal();
         Ok(free)

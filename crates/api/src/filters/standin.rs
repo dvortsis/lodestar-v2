@@ -257,7 +257,7 @@ impl FiltersApi {
     /// `window`. The engine can't change while the lock is held (changes
     /// reload it under the same lock), and a row a writer replaced
     /// meanwhile isn't released ([`Store::release_rows`]).
-    fn rejudge(
+    pub(super) fn rejudge(
         &self,
         rule: &str,
         window: (i64, i64),
@@ -290,9 +290,10 @@ impl FiltersApi {
                     && name.is_some_and(|name| !engine.holds(&r.hash, &name, now))
             });
             done.kept += kept.len();
-            let freed = store.release_rows(&free).map_err(internal)?;
-            done.released += freed.len();
-            self.unhold(&store, &freed)?;
+            let hashes: Vec<[u8; 20]> = free.iter().map(|r| r.hash).collect();
+            let covered = super::with_partners(&store, &hashes)?;
+            done.released += store.release_rows(&free).map_err(internal)?.len();
+            self.unhold(&store, &covered)?;
             if !full {
                 return Ok(());
             }

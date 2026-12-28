@@ -613,7 +613,8 @@ const eventNamesLimits = {
 	// have_fill_failed stage wording, rounded up to 64 B.
 	// runner §2.26, X-sec-S8-29-31: measured 3500 B with the file-list event, + 10%, rounded up to 64 B.
 	// runner §2.26, X-store02-pipe02-fix: measured 4460 B with four more events, + 100 B.
-	pipeline: '4560 B',
+	// runner's grant, X-sec-PURGE-H4 (2026-12-27): measured 4587 B with the pair-records event, + 100 B.
+	pipeline: '4690 B',
 	fetch: '680 B'
 };
 for (const c of Object.keys(eventNamesLimits)) {

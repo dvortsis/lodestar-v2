@@ -1198,6 +1198,7 @@ impl Store {
             rows.collect::<rusqlite::Result<_>>()?
         };
         let mut out = Removed::default();
+        let mut gone = Vec::new();
         {
             let mut inherit = tx.prepare_cached(
                 "UPDATE import_membership SET created = 1
@@ -1232,6 +1233,7 @@ impl Store {
                     &mut out.kept_yours
                 } else {
                     // Membership and quality cascade with the row.
+                    gone.extend(crate::pair_use::hashes_of(&tx, id)?);
                     delete.execute([id])?;
                     log.execute([id])?;
                     out.torrents += 1;
@@ -1242,13 +1244,20 @@ impl Store {
             }
         }
         let room = limit.saturating_sub(members.len());
-        out.candidates =
-            tx.prepare_cached(
+        {
+            let mut stmt = tx.prepare_cached(
                 "DELETE FROM import_candidates WHERE id IN
                      (SELECT id FROM import_candidates WHERE job = ?1 AND privacy != ?2
-                      LIMIT ?3)",
-            )?
-            .execute(params![job, Privacy::Private.code(), room as i64])? as u64;
+                      LIMIT ?3)
+                 RETURNING hash, substr(hash_v2, 1, 20)",
+            )?;
+            let mut rows = stmt.query(params![job, Privacy::Private.code(), room as i64])?;
+            while let Some(r) = rows.next()? {
+                gone.extend(candidate_hashes(r)?);
+                out.candidates += 1;
+            }
+        }
+        crate::pair_use::forget(&tx, &gone)?;
         if out.torrents > 0 {
             annotate_removal(&tx, &j, out.torrents)?;
         }
@@ -1265,6 +1274,13 @@ impl Store {
         tx.commit()?;
         Ok(out)
     }
+}
+
+/// The swarm hashes of a deleted candidate's row: its hash and truncated
+/// v2 hash.
+pub(crate) fn candidate_hashes(r: &rusqlite::Row<'_>) -> rusqlite::Result<Vec<[u8; 20]>> {
+    let (v1, v2): (Vec<u8>, Option<Vec<u8>>) = (r.get(0)?, r.get(1)?);
+    Ok(crate::pair_use::own(&v1, v2.as_deref()))
 }
 
 /// Adds `deleted` to the job's removal annotation, written at the first
@@ -1466,6 +1482,7 @@ impl Store {
         }
         let mut jobs = std::collections::BTreeSet::new();
         let mut done = Vec::new();
+        let mut gone = Vec::new();
         for r in refiled {
             let Some(held) = r.filtered.held else {
                 continue;
@@ -1489,8 +1506,14 @@ impl Store {
             }
             // The hold's trigger deleted it when the hashes are its own;
             // this makes sure whatever the caller passed.
-            tx.prepare_cached("DELETE FROM import_candidates WHERE id = ?1")?
-                .execute([r.id])?;
+            let deleted = tx
+                .prepare_cached(
+                    "DELETE FROM import_candidates WHERE id = ?1
+                     RETURNING hash, substr(hash_v2, 1, 20)",
+                )?
+                .query_row([r.id], candidate_hashes)
+                .optional()?;
+            gone.extend(deleted.unwrap_or_default());
             let (filtered, quarantined) = match held {
                 Held::Tombstone => (1, 0),
                 Held::Quarantine => (0, 1),
@@ -1510,6 +1533,7 @@ impl Store {
             jobs.insert(job);
             done.push(r.id);
         }
+        crate::pair_use::forget(&tx, &gone)?;
         for job in jobs {
             tx.prepare_cached(
                 "UPDATE import_jobs SET phase = ?2, revision = revision + 1
@@ -2003,7 +2027,9 @@ fn held_over_stored(
     };
     deleted.extend(crate::write_holds(tx, &own_hits(&own, decision.hits), &[])?);
     if !about_own {
+        let gone = crate::pair_use::hashes_of(tx, id)?;
         deleted.extend(crate::delete_stored_ids(tx, &[id])?);
+        crate::pair_use::forget(tx, &gone)?;
     }
     Ok(())
 }
@@ -3398,6 +3424,7 @@ mod tests {
         for (rule, fl, stays) in [("L-3", 0, true), ("P-1", flags::REMOTE_UNVERIFIED, false)] {
             let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
             stored_at(&store, [5; 20], fl);
+            crate::pairs::record(&store.conn, &[[5; 20], [7; 20]]).unwrap();
             // Another torrent, stored under the hash the candidate claims
             // as its v2.
             stored_at(&store, [6; 20], 0);
@@ -3421,6 +3448,8 @@ mod tests {
             );
             let left = |s: &Store| n(s, "SELECT count(*) FROM torrents");
             assert_eq!(left(&store), if stays { 2 } else { 1 }, "{rule}");
+            let paired = n(&store, "SELECT count(*) FROM swarm_pair_keys");
+            assert_eq!(paired, 2, "{rule}: [5] is stored or held");
             assert_eq!(n(&store, "SELECT count(*) FROM filter_hits"), 1, "{rule}");
             // No hold under the claimed hash: the next start's sweep
             // leaves the other torrent.
@@ -3432,6 +3461,31 @@ mod tests {
             store.sweep_held_stored().unwrap();
             assert_eq!(left(&store), if stays { 2 } else { 1 }, "{rule}");
         }
+        // A row stored under the claimed hash alone goes, with the pair of
+        // its own hashes, which nothing uses then.
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        stored_at(&store, [6; 20], flags::REMOTE_UNVERIFIED);
+        crate::pairs::record(&store.conn, &[[6; 20], [8; 20]]).unwrap();
+        let hits = [hit("P-1")];
+        commit(
+            &mut store,
+            ImportCandidate {
+                hash: InfoHash([5; 20]),
+                hash_v2: Some(lodestar_metainfo::InfoHashV2(v2)),
+                name: Some(b"c"),
+                size: None,
+                privacy: Privacy::Unknown,
+                source_at: None,
+                decision: Decision {
+                    hits: &hits,
+                    marks: 0,
+                    matched: None,
+                    core_beneath: false,
+                },
+            },
+        );
+        assert_eq!(n(&store, "SELECT count(*) FROM torrents"), 0);
+        assert_eq!(n(&store, "SELECT count(*) FROM swarm_pair_keys"), 0);
         // A hybrid candidate whose two hashes are both the stored row's own,
         // found by either: a hash rule's hold deletes the row and holds
         // both hashes.

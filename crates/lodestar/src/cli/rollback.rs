@@ -500,6 +500,9 @@ fn mark_hot_stale(staged: &Path) -> Outcome {
 /// Applies the store's deletions and holds to the staged copy (see
 /// [`snapshots::purge_for_restore`]) and syncs it.
 fn purge_staged(live: &lodestar_store::rusqlite::Connection, staged: &Path, now: i64) -> Outcome {
+    println!(
+        "Checking the copy against its torrents. This can take a few minutes on a large library."
+    );
     let purged = snapshots::purge_for_restore(live, staged, now).map_err(|e| {
         Failure::Failed(format!(
             "removing deleted torrents from the copy {}: {e}",
