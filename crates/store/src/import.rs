@@ -1823,7 +1823,7 @@ fn adult_claimed(
 /// Whether a hold is by a hash rule: the floor's hash entries (CS-1a,
 /// CS-1b), a dropping list (`L-<id>`) or a worker's floor report. Such a
 /// hold is about the hash, whatever text came with it.
-fn by_hash_rule(rule: &str) -> bool {
+pub(crate) fn by_hash_rule(rule: &str) -> bool {
     matches!(rule, "CS-1a" | "CS-1b")
         || rule
             .strip_prefix("L-")

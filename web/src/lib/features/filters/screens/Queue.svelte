@@ -15,7 +15,7 @@
 	import Mono from '$lib/ui/labels/Mono.svelte';
 	import { formatCount } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
-	import { missed } from '$lib/ui/part/part';
+	import { missed, part } from '$lib/ui/part/part';
 	import { confirmAbuse, falsePositive, release } from './ops';
 	import type { Model, Queue } from './model.svelte';
 	import type { Ask } from './types';
@@ -26,7 +26,10 @@
 	let more = $state.raw<Queue['quarantine']>([]);
 	let failed = $state(false);
 	let revealHash = $state('');
+	let revealListed = $state(false);
 	let revealOpen = $state(false);
+	/** The core's drops that were judged on a listing are shown: they load on the press. */
+	let listed = $state(false);
 	let Reveal = $state.raw<typeof import('../flows/RevealNameDialog.svelte').default>();
 	let ctl: AbortController | undefined;
 
@@ -73,11 +76,12 @@
 	const rows = $derived(
 		queue ? [...queue.quarantine, ...more].filter((r) => model.adult || !r.adult_hold) : []
 	);
-	async function reveal(hash: string) {
+	async function reveal(hash: string, fromListing: boolean) {
 		const flows = await import('../flows-door').then((door) => door.load()).catch(missed);
 		if (!flows) return;
 		Reveal = flows.RevealNameDialog;
 		revealHash = hash;
+		revealListed = fromListing;
 		revealOpen = true;
 	}
 </script>
@@ -107,9 +111,16 @@
 						>{m.filters_queue_too_large()}</span
 					>
 				{/if}
+				{#if r.listed}
+					<span class="text-muted-text" data-testid="queue-listed-{r.hash}"
+						>{m.filters_queue_listed()}</span
+					>
+				{/if}
 				{#if r.sealed}
-					<Button dense onclick={() => reveal(r.hash)} data-testid="queue-reveal-{r.hash}"
-						>{m.filters_queue_reveal()}</Button
+					<Button
+						dense
+						onclick={() => reveal(r.hash, r.listed === true)}
+						data-testid="queue-reveal-{r.hash}">{m.filters_queue_reveal()}</Button
 					>
 				{/if}
 				<Button
@@ -155,6 +166,17 @@
 			>
 		</div>
 	{/if}
+	{#if listed}
+		{#await part(import('./ListedDrops.svelte')) then ListedDrops}
+			<ListedDrops {model} />
+		{/await}
+	{:else}
+		<div>
+			<Button onclick={() => (listed = true)} data-testid="listed-show"
+				>{m.filters_listed_show()}</Button
+			>
+		</div>
+	{/if}
 	<!-- Per-rule counts include the adult-only rules, so they show only with 18+ on. -->
 	{#if queue && model.adult && queue.decisions_30d.length}
 		<h3 class="text-body font-semibold">{m.filters_decisions_heading()}</h3>
@@ -173,5 +195,5 @@
 </section>
 
 {#if Reveal}
-	<Reveal hash={revealHash} bind:open={revealOpen} />
+	<Reveal hash={revealHash} listed={revealListed} bind:open={revealOpen} />
 {/if}

@@ -507,6 +507,20 @@ fn a_workers_report_stands_again_for_the_rest_of_its_time() {
     }
 }
 
+/// The drop by sizes that takes an entry's row says nothing of what was
+/// read: the mark that row had was of a decision by the hash.
+#[test]
+fn a_drop_that_takes_an_entrys_row_has_no_listing_mark() {
+    let mut s = mem();
+    confirm(&mut s, A, SIG);
+    confirm(&mut s, B, SIG);
+    write(&mut s, &[A], "CS-1a", Held::Tombstone, &[], 30);
+    assert_eq!(s.tombstone_row(&A).unwrap().unwrap().listed, Some(false));
+    assert!(take_back(&mut s, &[A]).is_empty());
+    let t = s.tombstone_row(&A).unwrap().unwrap();
+    assert_eq!((t.rule.as_str(), t.listed), ("CS-8a", None));
+}
+
 /// No release removes a worker's report: under a drop by sizes, or a row of
 /// your own entry, it stands again however that row was released.
 #[test]

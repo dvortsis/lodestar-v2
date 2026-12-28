@@ -738,7 +738,7 @@ pub fn refile_candidates_marking(
             filtered: lodestar_store::Filtered {
                 hashes: &h.hashes,
                 rule: &h.rule,
-                action: h.action,
+                action: h.action | lodestar_store::LISTED,
                 held: Some(h.held),
                 sealed: h.sealed.as_deref(),
                 evidence: &h.evidence,

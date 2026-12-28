@@ -11,11 +11,13 @@
 
 	interface Props {
 		hash: string;
+		/** The sealed name came from a source's listing. Said before the password, and with the name. */
+		listed?: boolean;
 		open: boolean;
 		onclose?: () => void;
 	}
 
-	let { hash, open = $bindable(), onclose }: Props = $props();
+	let { hash, listed = false, open = $bindable(), onclose }: Props = $props();
 
 	const flow = createChangeFlow();
 
@@ -40,6 +42,10 @@
 	});
 </script>
 
+{#snippet origin()}
+	{#if listed}<p data-testid="reveal-listed">{m.filters_reveal_listed()}</p>{/if}
+{/snippet}
+
 <ChangeDialog
 	{flow}
 	bind:open
@@ -47,8 +53,10 @@
 	applyLabel={m.filters_flows_reveal_apply()}
 	{onclose}
 >
+	{#snippet extra()}{@render origin()}{/snippet}
 	{#snippet result(response)}
 		<div class="flex flex-col gap-3">
+			{@render origin()}
 			<p class="text-muted-text">{m.filters_flows_reveal_lead()}</p>
 			<div class="flex flex-col gap-1">
 				<span class="text-small font-medium">{m.filters_flows_reveal_name()}</span>

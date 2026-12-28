@@ -40,6 +40,7 @@ pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
     (27, V27),
     (28, V28),
     (29, V29),
+    (30, V30),
 ];
 
 /// X-cluster-reconcile-keys (`docs/decisions/2026-12-19-X-cluster-reconcile-keys.md`):
@@ -120,6 +121,21 @@ CREATE TRIGGER claim_sig_removed AFTER DELETE ON torrent_claims BEGIN
     DELETE FROM claim_sigs WHERE sig = claim_sig(old.data)
         AND torrent_id = old.torrent_id AND source_id = old.source_id;
 END;
+";
+
+/// X-claim-origin-shown (`docs/decisions/2026-12-27-X-claim-origin-shown.md`):
+/// whether what a hold's rule read, and the name sealed with it, came from
+/// a source's listing (1) or the torrent's own metadata (0). NULL for a
+/// hold from before this. `tombstones_listed` lists the core's drops that
+/// read a listing, newest first ([`crate::filter`]).
+///
+/// Additive only: an older build refuses the newer store, and a rollback
+/// to a copy from before V30 only forgets which it was.
+const V30: &str = "
+ALTER TABLE quarantine ADD COLUMN listed INTEGER;
+ALTER TABLE tombstones ADD COLUMN listed INTEGER;
+CREATE INDEX tombstones_listed ON tombstones (at DESC, hash, rule)
+    WHERE listed = 1 AND substr(rule, 1, 3) = 'CS-';
 ";
 
 /// X-filter17-fix (`docs/decisions/2026-12-26-X-filter17-fix.md`): what
@@ -2359,12 +2375,12 @@ mod tests {
 
     /// Older builds opening this build's store refuse it as newer and
     /// change nothing: no migration, no snapshot, the file as it was. The
-    /// v0.5.1 code path (migrations through V12) and V13–V28 builds all
-    /// refuse a V29 store, and so do their read-only connections.
+    /// v0.5.1 code path (migrations through V12) and V13–V29 builds all
+    /// refuse a V30 store, and so do their read-only connections.
     #[test]
     fn older_builds_refuse_a_newer_store_untouched() {
         let latest = latest_schema_version();
-        assert_eq!(latest, 29);
+        assert_eq!(latest, 30);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lodestar.db");
         drop(crate::Store::open(&path, crate::StoreConfig::default()).unwrap());
@@ -2669,6 +2685,34 @@ mod tests {
         assert_eq!(count(&conn), 1);
         conn.execute_batch("DELETE FROM torrents").unwrap();
         assert_eq!(count(&conn), 0);
+    }
+
+    /// V30 on a V29 store: its holds stay, and don't say what they read.
+    #[test]
+    fn v30_leaves_older_holds_unmarked() {
+        const V: usize = 30;
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn, 0).unwrap();
+        crate::claim_sigs::register(&conn).unwrap();
+        migrate_with(&mut conn, None, &MIGRATIONS[..V - 1]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO tombstones (hash, rule, at) VALUES (randomblob(20), 'CS-3a', 7);
+             INSERT INTO quarantine (hash, rule, at, expires_at)
+                 VALUES (randomblob(20), 'CS-3a', 7, 9);",
+        )
+        .unwrap();
+        migrate_with(&mut conn, None, &MIGRATIONS[..V]).unwrap();
+        assert_eq!(version(&conn), V as i64);
+        for table in ["tombstones", "quarantine"] {
+            let n: i64 = conn
+                .query_row(
+                    &format!("SELECT count(*) FROM {table} WHERE listed IS NULL"),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, 1, "{table}");
+        }
     }
 
     /// V29 on a V28 store with a hold, a floor signature and a drop by

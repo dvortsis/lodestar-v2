@@ -410,7 +410,7 @@ pub(crate) struct Plan {
 impl Plan {
     /// The newest schema version this table knows. A new migration must
     /// say here what its schema means for the purge.
-    pub(crate) const KNOWN_THROUGH: i64 = 29;
+    pub(crate) const KNOWN_THROUGH: i64 = 30;
 
     /// Per schema version (see the PR's table and `docs/decisions`):
     ///
@@ -540,6 +540,8 @@ impl Plan {
             // V29 (X-filter17-fix) adds why CS-8a dropped a hash, hashes
             // and signatures only, kept as the tombstones are, and the
             // sizes beside a hold's signature, which go with it.
+            // V30 (X-claim-origin-shown) adds a mark to each hold, no hashes
+            // or names: nothing more to purge.
             15..=Self::KNOWN_THROUGH => Some(Plan {
                 torrents: true,
                 filter: true,
@@ -2127,12 +2129,17 @@ fn purge_one(
             // tombstone, replacing any but a local floor row that isn't a
             // drop by sizes with its cause recorded (a worker's floor
             // report gives way: it lasts only its hold time).
+            let (column, take) = if crate::filter::has_listed(&tx)? {
+                (", listed", ", listed = excluded.listed")
+            } else {
+                ("", "")
+            };
             tx.execute(
                 &format!(
-                    "INSERT INTO tombstones (hash, rule, at)
-                     SELECT hash, rule, at FROM quarantine
+                    "INSERT INTO tombstones (hash, rule, at{column})
+                     SELECT hash, rule, at{column} FROM quarantine
                      WHERE expires_at <= ?1 AND substr(rule, -length(?2)) = ?2 AND NOT {}
-                     ON CONFLICT (hash) DO UPDATE SET rule = excluded.rule, at = excluded.at
+                     ON CONFLICT (hash) DO UPDATE SET rule = excluded.rule, at = excluded.at{take}
                      WHERE NOT {} OR {}",
                     crate::filter::kept_hold_sql("rule"),
                     crate::filter::local_floor_sql("tombstones.rule"),
@@ -2567,6 +2574,8 @@ fn carry_holds(tx: &Connection, live: &Connection, lists: &ListPlan) -> rusqlite
     }
     // The sizes, and workers' reports under a drop by sizes (V29).
     crate::size_drops::carry(tx, live)?;
+    // Which of its holds read a source's listing (V30).
+    crate::filter::carry_listed(tx, live, |rule| lists.rule(rule))?;
     // Core switches: a rule is on unless it's listed off, so one the copy
     // has off goes back on when the store has it on (listed or not).
     // Switching one off takes the warning and the password (§20.11); a
@@ -4214,7 +4223,7 @@ mod tests {
                     filtered: &[crate::Filtered {
                         hashes: &[h],
                         rule,
-                        action: 3,
+                        action: 3 | crate::LISTED,
                         held: Some(held),
                         sealed: None,
                         evidence,
@@ -4230,6 +4239,14 @@ mod tests {
                 store.confirm_cs(&h, 0, T).unwrap();
             }
         }
+        store
+            .connection()
+            .execute(
+                "INSERT INTO quarantine (hash, rule, at, expires_at, listed)
+                 VALUES (?1, 'CS-3a', ?2, ?3, 1)",
+                params![&[43u8; 20][..], T, T + 30 * DAY],
+            )
+            .unwrap();
 
         let copy = dir.path().join("causes.tmp");
         // The copy's own drop, by a signature only its floor has.
@@ -4252,6 +4269,15 @@ mod tests {
         assert_eq!(
             rows(&copy, "SELECT sig, files, bytes FROM cs_sigs ORDER BY sig"),
             ["5 Null Null", "400 3 9000"]
+        );
+        assert_eq!(
+            rows(&copy, "SELECT hash, listed FROM tombstones ORDER BY hash"),
+            ["h0 Null", "h41 1", "h42 Null"],
+            "a mark comes with the hold it's of"
+        );
+        assert_eq!(
+            rows(&copy, "SELECT hash, rule, listed FROM quarantine"),
+            ["h43 CS-3a 1"]
         );
         let mut back = Store::open(&copy, StoreConfig::default()).unwrap();
         assert_eq!(back.release_unfounded(|_| {}).unwrap(), 0);
@@ -6889,6 +6915,93 @@ mod tests {
         assert_eq!(
             rows(&copy, "SELECT sub_id, data FROM subscription_data"),
             ["2 h10"]
+        );
+    }
+
+    /// A hold's mark follows it when the copy knows its list by another id,
+    /// whether or not the copy holds the hash too, and never goes to the
+    /// hold of the list that has the store's id there.
+    #[test]
+    fn a_blocklists_marks_follow_its_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _db) = live(dir.path());
+        let mark = |c: &Connection, listed: u8| {
+            c.execute_batch(&format!(
+                "UPDATE tombstones SET listed = {listed}; UPDATE quarantine SET listed = {listed};"
+            ))
+            .unwrap();
+        };
+        let c = store.connection();
+        blocklist(c, 1, "a", false);
+        blocklist(c, 2, "b", false);
+        let copy = dir.path().join("marks.tmp");
+        let conn = fixture(&copy, Plan::KNOWN_THROUGH);
+        blocklist(&conn, 2, "a", false);
+        blocklist(&conn, 1, "b", false);
+        // In both, in the store alone, and in the copy alone.
+        for h in [10, 11] {
+            tombstone(c, h, "L-1");
+            quarantine(c, [h + 10; 20], "L-1", b"n", T + 20 * DAY);
+        }
+        for (h, rule) in [(10, "L-2"), (12, "L-1")] {
+            tombstone(&conn, h, rule);
+            quarantine(&conn, [h + 10; 20], rule, b"n", T + 20 * DAY);
+        }
+        mark(c, 1);
+        mark(&conn, 0);
+        drop(conn);
+        purge_for_restore(c, &copy, T).unwrap().unwrap();
+        for (table, by) in [("tombstones", 0), ("quarantine", 10)] {
+            assert_eq!(
+                rows(
+                    &copy,
+                    &format!("SELECT hash, rule, listed FROM {table} ORDER BY hash")
+                ),
+                [
+                    format!("h{} L-2 1", 10 + by),
+                    format!("h{} L-2 1", 11 + by),
+                    format!("h{} L-1 0", 12 + by),
+                ],
+                "{table}"
+            );
+        }
+    }
+
+    /// An adult hold whose quarantine ended in the copy becomes a tombstone
+    /// with its own mark, whatever the row it replaces had.
+    #[test]
+    fn an_adult_hold_ended_in_a_copy_keeps_its_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _db) = live(dir.path());
+        let copy = dir.path().join("ended-marks.tmp");
+        let conn = fixture(&copy, Plan::KNOWN_THROUGH);
+        for (h, before, now) in [(10u8, Some(0), 1), (11, Some(1), 0), (12, None, 1)] {
+            if let Some(before) = before {
+                conn.execute(
+                    "INSERT INTO tombstones (hash, rule, at, listed) VALUES (?1, 'user', ?2, ?3)",
+                    params![&[h; 20][..], T - 40 * DAY, before],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO quarantine (hash, rule, at, expires_at, listed)
+                 VALUES (?1, 'CS-5a+adult', ?2, ?2, ?3)",
+                params![&[h; 20][..], T - DAY, now],
+            )
+            .unwrap();
+        }
+        drop(conn);
+        purge_for_restore(store.connection(), &copy, T).unwrap();
+        assert_eq!(
+            rows(
+                &copy,
+                "SELECT hash, rule, listed FROM tombstones ORDER BY hash"
+            ),
+            [
+                "h10 CS-5a+adult 1",
+                "h11 CS-5a+adult 0",
+                "h12 CS-5a+adult 1"
+            ]
         );
     }
 

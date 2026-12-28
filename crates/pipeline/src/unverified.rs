@@ -43,7 +43,7 @@ use lodestar_store::claims::{self, Claims};
 use lodestar_store::unverified::{
     MAX_PAGE, Network, NewUnverified, Put, RefiledClaims, RefiledUnverified, UnverifiedItem,
 };
-use lodestar_store::{Filtered, Held, Prepared, SearchableCodes, SourceId, Store, flags};
+use lodestar_store::{Filtered, Held, LISTED, Prepared, SearchableCodes, SourceId, Store, flags};
 
 use crate::readings::Other;
 use crate::source_adult::AdultSources;
@@ -408,6 +408,9 @@ pub struct Hold {
     /// this node verified, judged on its own name and files. `None` for
     /// every hold claims earn.
     pub sig: Option<lodestar_store::hold_sig::Payload>,
+    /// Decided on what a source's listing says, not on the torrent's own
+    /// metadata ([`lodestar_store::LISTED`]).
+    pub listed: bool,
 }
 
 // No name, sealed or not: it may be one a rule holds.
@@ -434,7 +437,7 @@ impl Hold {
         Filtered {
             hashes: &self.hashes,
             rule: &self.rule,
-            action: self.action,
+            action: self.action | if self.listed { LISTED } else { 0 },
             held: Some(self.held),
             sealed: self.sealed.as_deref(),
             evidence: &self.evidence,
@@ -927,6 +930,7 @@ fn hold_of(
         adult_hold: fix == Some(true) && adult_hold(&d),
         core,
         sig: None,
+        listed: true,
     })
 }
 
@@ -2201,6 +2205,7 @@ mod tests {
             adult_hold: false,
             core: true,
             sig: None,
+            listed: true,
         };
         let s = format!("{h:?}");
         assert!(!s.contains("sealed-secret") && !s.contains("115"), "{s}");
