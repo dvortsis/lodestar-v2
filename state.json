@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-27T22:56:01Z",
+  "updated_at": "2026-12-28T00:27:22Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-27T22:56:01Z",
+  "last_heartbeat": "2026-12-28T00:27:22Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -9534,11 +9534,11 @@
         "status": "watch; act if it repeats in CI"
       }
     ],
-    "last_heartbeat_note": "2026-12-27T21:39Z: #1841 and #1842 merged. The last qualification missed on its rate (Balanced asked its own limit of 200 a second all day); X-cr-balanced-rate and X-serve-memory-return come before the next one. No red jobs in 4 h.",
+    "last_heartbeat_note": "2026-12-28T00:27Z: #1843 to #1845 merged. The records are #1847; the crawler test's tools (#1846) and PURGE-H9 follow. The full 10M benchmark starts at 03:17Z.",
     "last_green": {
-      "commit": "e39de7f84bde9076a6b8940fafa29bd1776c002f",
-      "at": "2026-12-27T21:39Z",
-      "note": "#1841; every workflow green. cfbb4853 (#1842) is running."
+      "commit": "6f293f362ced284fe09bbf51b367fd1a54a30f0d",
+      "at": "2026-12-28T00:27Z",
+      "note": "#1843; every workflow green. 58645523 (#1844) and d6e8b509 (#1845) are running."
     }
   },
   "ops": [
@@ -11940,35 +11940,37 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-27T22:56:01Z",
+    "updated": "2026-12-28T00:27:22Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-claim-origin-shown",
+        "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "The review's points are done; last full run on today's main, then its pull request",
-        "since": "2026-12-27T18:41:01Z",
+        "doing": "Free: the review now says when a text came from a source's listing (merged); its session is archived next",
+        "since": "2026-12-28T00:27:22Z",
         "owner": "runner",
-        "session": "session_01MMjhnAFX6CPmqfDsodJPEh"
+        "session": "session_01MMjhnAFX6CPmqfDsodJPEh",
+        "status": "idle"
       },
       {
         "slot": 2,
-        "slice": "UI-look",
+        "slice": "",
         "role": "build",
-        "agent": "session_01MMjhnCPFV2Xp9bBrq4aLc5",
-        "doing": "A first look at the new design for 1.1, on a branch of its own",
-        "since": "2026-12-27T22:56:01Z",
+        "agent": "claude",
+        "doing": "Free: the first look at the new design is done; its session is archived",
+        "since": "2026-12-28T00:27:22Z",
         "owner": "runner",
-        "session": "session_01MMjhnCPFV2Xp9bBrq4aLc5"
+        "session": "session_01MMjhnCPFV2Xp9bBrq4aLc5",
+        "status": "idle"
       },
       {
         "slot": 3,
-        "slice": "X-cr-balanced-rate",
+        "slice": "X-cr-balanced-rate-36h",
         "role": "build",
         "agent": "claude",
-        "doing": "Balanced asks 250 questions a second with 128 lookup slots; the pull request is being finished",
-        "since": "2026-12-27T21:39:53Z",
+        "doing": "The crawler test's tools for 36 hours: the review's points are being fixed",
+        "since": "2026-12-28T00:27:22Z",
         "owner": "runner",
         "session": "session_01MMjhnAAC7unWF5zsptM2Xj"
       },
@@ -11988,20 +11990,20 @@
         "slice": "M8-DOC-3b-5",
         "role": "build",
         "agent": "claude",
-        "doing": "STORE-02 and PIPE-02 are merged; the guide's part for the candidate comes at the candidate",
+        "doing": "The guide's part for the release candidate comes at the candidate",
         "since": "2026-12-27T21:39:53Z",
         "owner": "runner",
         "session": "session_01MMjhnAUYRtDGSa1h77KTLN"
       },
       {
         "slot": 6,
-        "slice": "X-sec-PURGE-H4",
+        "slice": "X-sec-PURGE-H9",
         "role": "build",
         "agent": "claude",
-        "doing": "PURGE-H4: third read by the fresh reviewer",
+        "doing": "PURGE-H9: written; taking today's main in, then its review",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
-        "since": "2026-12-27T09:41:53Z"
+        "since": "2026-12-28T00:27:22Z"
       },
       {
         "slot": 7,
@@ -12019,7 +12021,7 @@
         "slice": "X-serve-memory-return",
         "role": "build",
         "agent": "claude",
-        "doing": "Lodestar gives freed memory back sooner: code and measurements under way",
+        "doing": "Lodestar gives freed memory back sooner: a milder setting is being measured",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
         "since": "2026-12-27T21:39:53Z"
@@ -12164,7 +12166,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-27T22:56:01Z",
+  "heartbeat": "2026-12-28T00:27:22Z",
   "updated": "2026-12-24T05:39:52Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
@@ -13302,5 +13304,5 @@
     "state": "handed back to the runner at 2026-12-13T04:48:40Z; Duet builds paused on the owner's word (2026-12-13T02:54Z)",
     "at": "2026-12-13T04:32Z"
   },
-  "last_heartbeat_note": "2026-12-27T21:39Z: #1841 and #1842 merged. The last qualification missed on its rate (Balanced asked its own limit of 200 a second all day); X-cr-balanced-rate and X-serve-memory-return come before the next one. No red jobs in 4 h."
+  "last_heartbeat_note": "2026-12-28T00:27Z: #1843 to #1845 merged. The records are #1847; the crawler test's tools (#1846) and PURGE-H9 follow. The full 10M benchmark starts at 03:17Z."
 }
