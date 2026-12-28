@@ -803,6 +803,11 @@ impl Supervisor {
         if let Some((key, value)) = crate::thp::child_env(crate::thp::from_env()) {
             command.env(key, value);
         }
+        // It reads its delay for giving freed memory back then too; a value
+        // of yours stands (X-serve-memory-return).
+        if let Some(ms) = crate::allocator::purge_delay(crate::allocator::SERVE_MS) {
+            command.env(crate::allocator::PURGE_DELAY, ms);
+        }
         // No parent-death signal outside Linux: the child's standard input
         // is a pipe whose only writer is this process's (close-on-exec, so
         // the child never holds it). It ends when this process dies,
