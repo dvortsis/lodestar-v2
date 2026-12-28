@@ -6,17 +6,17 @@
 
 ## How long it takes
 
-No full run has finished yet: so far there was one short check, and the weekly runs were cancelled or failed. These are estimates from runs at 100,000 and 400,000 torrents on a machine like testerbox (4 cores, 15 GB):
+The first full run, on `main` on 2026-12-28 (03:17Z to 07:14Z), took this long on testerbox:
 
-| Part | About |
+| Part | Took |
 |---|---|
-| Building the tools, and the short check | 15 min |
-| Building the library and both indexes | 3 to 5 h. It grew a little faster than the library: 1.0 ms a torrent at 100,000, 1.14 ms at 400,000 |
-| Sizes | seconds |
-| Speeds, twice: as shipped and in low-resource mode | 10 to 20 min each |
-| The library's checksum | a few minutes |
+| Building the tools, and the short check | 10 min |
+| Building the library and both indexes, and the sizes | 2 h 45 min |
+| Speeds, twice: as shipped and in low-resource mode | 44 min for both |
+| The library's checksum | 5 min |
+| A worker's memory | 11 min |
 | Four workers' ingest and grants | 2 min |
-| **In all** | **4 to 6 h; under 1½ h when the library can be used again** |
+| **In all** | **3 h 57 min; by these figures under 1½ h when the library can be used again** |
 
 **Disk:** about 25 GiB for the library, and as much again while its indexes are built (an estimate). The job prints the free space but doesn't check it: have 60 GiB free.
 
@@ -28,6 +28,8 @@ No full run has finished yet: so far there was one short check, and the weekly r
 4. **The runner** reads the summary, and commits the line `Dataset digest line: …` as `bench/datasets/10m.digest` on `main` and the release line. Later runs then use the library again instead of building it, as long as the store's format and the generator stay the same.
 
 It shows how long it really takes, and whether a figure is over its limit while there's time to fix it.
+
+**Done on 2026-12-28: it failed** on search speed and memory; the sizes passed (`docs/decisions/2026-12-28-runner-records-r67.md`). Each miss is fixed, or decided by the owner, before the candidate is cut. The library's line is in `bench/datasets/10m.digest`.
 
 ## With the candidate
 
