@@ -23,8 +23,8 @@
 # Nothing crawls unless the first leak test passed.
 #
 # Output is fixed names only (`ok|fail <name>`, `count <name> <n>`, `saw <stop>: ...`, what made
-# the watch stop at a container, and `hour <n>: ...`, the rate of each closed hour) and the
-# verdict's own text: no address, port, path or torrent name.
+# the watch stop at a container or the dry run's verdict fail, and `hour <n>: ...`, the rate of each
+# closed hour) and the verdict's own text: no address, port, path or torrent name.
 #
 # Exit: the verdict's (0 PASS, 3 FAIL, 4 NO VERDICT, 5 withheld); 1 when there's none.
 set -uo pipefail
@@ -179,11 +179,27 @@ compose_check() {  # name folder
 }
 
 # ---------------------------------------------------------------- the dry run
-CHECK_VERDICT='(.invalid | index("rehearsal")) and .lines != null and (.invalid - ["other_version", "run_record_unusable", "wrong_image",
-  "wrong_commit", "records_dont_match", "settings_not_confirmed", "evidence_unreadable", "evidence_unforeseen"] == .invalid) and (.failed_checks - ["declared_preset",
-  "declared_switches", "safe_restart_on", "preset_stayed_declared", "switches_stayed_declared", "effective_switches_recorded",
-  "configuration_identity_recorded", "declaration_entry_found", "witness_host_mounted_outside_data_dir", "host_checklist_complete",
-  "ntp_synchronized", "required_series_present"] == .failed_checks)'
+# What the rehearsal's verdict.json must not say. Each name is one of these fixed ones, never the file's own
+# text. "fine" when there's none, so an empty file can't pass.
+CHECK_VERDICT='def among($names): if type == "array" then . as $seen | $names[] | select(. as $n | $seen | index($n) != null)
+  else error("no list") end;
+[(if (.invalid | index("rehearsal")) != null then empty else "not_a_rehearsal" end), (if .lines == null then "no_lines" else empty end),
+  (.invalid | among(["other_version", "run_record_unusable", "wrong_image", "wrong_commit", "records_dont_match",
+    "settings_not_confirmed", "evidence_unreadable", "evidence_unforeseen"])),
+  (.failed_checks | among(["declared_preset", "declared_switches", "safe_restart_on", "preset_stayed_declared",
+    "switches_stayed_declared", "effective_switches_recorded", "configuration_identity_recorded", "declaration_entry_found",
+    "witness_host_mounted_outside_data_dir", "host_checklist_complete", "ntp_synchronized", "required_series_present"]))
+] | if . == [] then "fine" else join(" ") end'
+OTHER_VERSION='.other_version | "slots \([.slots[] | floor | tostring] | join(" ")), expected \(.slots_expected | floor), intervals over the rate \(.intervals_over_rate | floor)"'
+check_verdict() {  # verdict.py's exit code, its verdict.json; says what's wrong, so one stopped dry run is enough
+  local wrong numbers
+  wrong=$(jq -er "$CHECK_VERDICT" "$2") || wrong=report_unreadable
+  [[ $1 == 4 ]] || wrong="exit_$1 $wrong"
+  [[ $wrong != fine ]] || return 0
+  echo "saw check_verdict: ${wrong% fine}"
+  if [[ " $wrong " == *" other_version "* ]] && numbers=$(jq -er "$OTHER_VERSION" "$2"); then echo "saw other_version: $numbers"; fi
+  return 1
+}
 if [[ $mode == check ]]; then
   scratch=$REPORT/check
   [[ ! -e $scratch && ! -e $REPORT/checked ]] || die check_fresh
@@ -233,8 +249,7 @@ if [[ $mode == check ]]; then
   # The verdict must read it all, find every setting in effect, and refuse to judge a rehearsal.
   # With nobody to reach, the checks that each switch did something can't pass, so they're not asked.
   "${PY[@]}" "$HERE/verdict.py" "$scratch" --out "$scratch/verdict" >/dev/null
-  [[ $? == 4 ]] || die check_verdict
-  jq -e "$CHECK_VERDICT" "$scratch/verdict/verdict.json" >/dev/null || die check_verdict
+  check_verdict "$?" "$scratch/verdict/verdict.json" || die check_verdict
   echo "ok check_verdict"
   # The watch's look at a closed hour, on made-up hours in this rehearsal's own format.
   "${PY[@]}" "$HERE/watch.py" early "$scratch" || die check_early_stop
