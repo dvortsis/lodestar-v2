@@ -3,14 +3,15 @@
 **The owner's decision** (2026-12-28, about 05:00Z, in the runner session): "Start moving dev sessions to claude duet. Up to 6 concurrent sessions." and "Duet will take over as runner".
 
 - **Duet is "the runner"** wherever `CLAUDE.md`, `runner/README.md`, `runner/standards.md` and `docs/owner-decisions.md` say so, merging included. At most **six** build sessions at once; that replaces eight (§2.127).
-- **It starts when Duet says so:** Duet sends the old runner session "taken over at <UTC time>" and sets `runner_session` in `state.json` to its own session id. Until then the old session is the runner and Duet merges nothing. From then on the old session merges nothing.
+- **It started at 2026-12-28T05:19Z:** Duet set `runner_session` in `state.json` to its own session, session_01MMjhnB1NabG7qqzGfcLyRM. The old session merges nothing since then and has removed its merge marker.
+- **The merge marker:** the hook lets only a session with `~/.lodestar-runner` merge. In the runner's own container: `echo "session_01MMjhnB1NabG7qqzGfcLyRM" > ~/.lodestar-runner` (`runner/README.md`, "Who merges"). The file is lost with the container.
 - **Private security notes** go by direct message only, to the one session Duet names. Nothing here hints at them. This file says "private notes" where something is missing on purpose.
 - The hand-overs of 2026-11-30 and 2026-12-20 are in this file's git history. `DUET-SLOTS.md` is history too.
 
 ## 1. Where the build stands
 - **Released:** 0.6.0 (2026-12-24), 0.6.1 (2026-12-25, security). **Next: 1.0, then 1.1 with the new design.** What 0.6.1 fixed stays private; the private notes say until when.
 - **main** is `be721b3a`, green with every test. The store is at V30.
-- **One pull request is open:** #1851, X-sec-PURGE-H9, reviewed and approved at `fc306ac7`. The old runner merges it when it's green. Leave #632, #821, #920 and #1231 alone.
+- **One pull request is open:** #1851, X-sec-PURGE-H9, reviewed and approved at `fc306ac7`. Duet merges it when it's green. Leave #632, #821, #920 and #1231 alone.
 - **testerbox** runs the full Bench 10M, started by hand at 2026-12-28T03:17Z; it may take up to 23 h. No full run has finished before. GitHub's own schedule may queue a second one hours late: cancel that one.
 
 ## 2. The way to 1.0, in order
@@ -40,6 +41,8 @@ The old runner's sessions finish and aren't refilled. New work starts in Duet's 
 | 5 | session_01MMjhnAUYRtDGSa1h77KTLN | idle | M8-DOC-3b-5: a script of 133 places is prepared; it also holds unpushed private work, so don't archive it before asking the old runner |
 | 6 | session_01MMjhn9967votNowqnLYsCH | finishing #1851 | companions, their pins and gluetun's rules |
 | 8 | session_01MMjhnCTTFYSPvMWKH7a8r5 | idle | memory of `serve`, the harness in `tools/memh`, M8-DOC-3a-3 |
+
+**Their titles are from their first slices,** all merged long ago: slot 3 is "R-sec-cut", 5 "X-sec-SD-09 (held)", 6 "X-sec-S6-01-09", 8 "X-va-legal-summary". None has unfinished work under those names.
 
 Slots 1, 2, 4 and 7 are free and their sessions archived. **Easiest for the two guide slices:** ask sessions 5 and 8 to finish them, since they're prepared, and count them in the six. Or start new ones from `runner/slices.yaml`.
 
