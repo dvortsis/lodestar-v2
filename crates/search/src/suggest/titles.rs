@@ -1709,6 +1709,7 @@ mod tests {
         );
         assert!(got("the darkest ", PLAIN).is_empty());
         assert!(s.lookup("", PLAIN, 10).is_empty());
+        assert!(s.lookup("the dar", PLAIN, 0).is_empty());
     }
 
     #[test]
@@ -1748,6 +1749,7 @@ mod tests {
         assert!(s.memory_bytes() > s.fst.as_fst().size());
         // A narrow prefix scans.
         assert_eq!(s.lookup("beta 4", PLAIN, 20).len(), 11);
+        assert!(s.lookup("alpha", PLAIN, 0).is_empty());
         s.big.clear();
         assert_eq!(s.lookup("beta 4", PLAIN, 20).len(), 11);
     }
