@@ -17,12 +17,14 @@
 # The run: the first leak test; the host guard; Lodestar in gluetun's network namespace, on a new
 # folder, with every crawler setting explicit; first-run setup, accepting only the Legal Notice
 # version the run entry names; then the collector (60 min of warm-up, 24 h, and 12 h more for the
-# memory line; the candidate's stops at 24 h), the host's samples and the watch. At the end, or the
+# memory line; the candidate's stops at 24 h), the host's samples and the watch. The watch also ends
+# the run once a closed hour shows that its rate can't pass any more. At the end, or the
 # watch's first stop: Lodestar stopped, the guard released, the second leak test, the verdict.
 # Nothing crawls unless the first leak test passed.
 #
-# Output is fixed names only (`ok|fail <name>`, `count <name> <n>`, and `saw <stop>: ...`, what made
-# the watch stop at a container) and the verdict's own text: no address, port, path or torrent name.
+# Output is fixed names only (`ok|fail <name>`, `count <name> <n>`, `saw <stop>: ...`, what made
+# the watch stop at a container, and `hour <n>: ...`, the rate of each closed hour) and the
+# verdict's own text: no address, port, path or torrent name.
 #
 # Exit: the verdict's (0 PASS, 3 FAIL, 4 NO VERDICT, 5 withheld); 1 when there's none.
 set -uo pipefail
@@ -234,6 +236,8 @@ if [[ $mode == check ]]; then
   [[ $? == 4 ]] || die check_verdict
   jq -e "$CHECK_VERDICT" "$scratch/verdict/verdict.json" >/dev/null || die check_verdict
   echo "ok check_verdict"
+  # The watch's look at a closed hour, on made-up hours in this rehearsal's own format.
+  "${PY[@]}" "$HERE/watch.py" early "$scratch" || die check_early_stop
   docker stop -t 60 "$name" >/dev/null && [[ $(docker inspect -f '{{.State.ExitCode}}' "$name") == 0 ]] || die check_clean_stop
   echo "$CHECKED" >"$REPORT/checked"
   echo "ok check"
@@ -422,8 +426,8 @@ case $stop in
   none) ;;
   # Lodestar's own failure: the collector sees it too, and records how it ended.
   lodestar_*) collector_ends 240 ;;
-  # A symptom, or a stop on purpose: the collector ends before anything is taken down.
-  scrape_*|collector_lost|watch_error|backstop|stopped_by_hand) : >"$REPORT/run/stop.request"; collector_ends "${QUAL_COLLECTOR_WAIT:-120}" ;;
+  # A symptom, a rate that can't pass any more, or a stop on purpose: the collector ends before anything is taken down.
+  scrape_*|collector_lost|watch_error|backstop|stopped_by_hand|rate_*) : >"$REPORT/run/stop.request"; collector_ends "${QUAL_COLLECTOR_WAIT:-120}" ;;
   # The VPN or the machine: the crawl stops first.
   *) stop_lodestar ;;
 esac

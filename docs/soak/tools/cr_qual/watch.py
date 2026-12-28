@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""The crawler qualification run's watch: stops the run at the first gap, and says why.
+"""The crawler qualification run's watch: stops the run at the first gap, or once its rate can't
+pass any more, and says why.
 
   python3 -I watch.py run --entry ID --run DIR --out DIR --data DIR --collector-pid PID
   python3 -I watch.py env balanced|aggressive     Lodestar's settings, one VAR=value a line
   python3 -I watch.py qualified REPORT_DIR        what a passed run had in effect, for the candidate's
   python3 -I watch.py probe CONTAINER --data DIR  the dry run's check that it can read this machine
+  python3 -I watch.py hours REPORT_DIR N          the rates of the first N closed hours, as `run` asks for them
+  python3 -I watch.py early REPORT_DIR            the dry run's check that a slow run is stopped, and no other
 
 `run` is started by qual.sh beside collect.py, as root on the test machine. It ends when the
 collector does, or at the first thing that voids the run, and writes OUT/watch.json, whole and
@@ -19,6 +22,9 @@ What it reads:
   every 10 s   both containers and their Docker events, Docker itself, and the free space
   each sample  the collector's: a failed one is a gap. Lodestar is then asked for /healthz
                for up to 3 minutes, to tell a missed reading from a hang.
+  each hour    of the 24 h window, once it's closed: verdict.py's own figures and rule (`early_stop`),
+               in a process of its own, so the tunnel is looked at meanwhile. One line for the
+               hour is printed. While anything is in doubt the run goes on.
 
 Nothing it writes or prints carries an address, a path or a container's name.
 """
@@ -27,11 +33,13 @@ import argparse
 from datetime import datetime, timezone
 import http.client
 import json
+import math
 import os
 from pathlib import Path
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -46,6 +54,7 @@ PAUSE_RECORDED = 10             # seconds of silence before it's a pause at all
 SENDING = 1000                  # bytes sent in a tick that only a crawl sends
 HUNG_AFTER, HANG_STOP = 120, 180  # no answer for this long is a hang; and then the run ends
 GAP = verdict.analyze_cr.MAX_GAP
+HOURS_WAIT = 300                # seconds the dry run gives one look at the closed hours
 DOCKER_TRIES = 3                # unreadable checks in a row before the run ends
 MIN_FREE = 10 * 2 ** 30
 HEALTH = ("127.0.0.1", 8090)
@@ -86,7 +95,7 @@ class System:
     def __init__(self, run_dir, data, collector_pid, proc="/proc", docker_pid="/run/docker.pid"):
         self.run_dir, self.data, self.collector_pid = Path(run_dir), data, collector_pid
         self.proc, self.docker_pid = Path(proc), Path(docker_pid)
-        self.offset, self.last = 0, None
+        self.offset, self.last, self.looking = 0, None, None
 
     def now(self):
         """The time of day, for what's written down and for Docker's events."""
@@ -200,6 +209,30 @@ class System:
     def result(self):
         return verdict.read_json(self.run_dir / "result.json")
 
+    def look_at_hours(self, hours):
+        """Starts verdict.py's look at the first `hours` closed hours. One that still runs is
+        dropped: the new one covers its hours too."""
+        self.drop_look()
+        self.looking = subprocess.Popen([sys.executable, "-I", str(Path(__file__).resolve()), "hours", str(self.run_dir.parent),
+                                         str(hours)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+
+    def hours_seen(self):
+        """What the look found, once; None while it runs, and {} when it failed."""
+        if self.looking is None or self.looking.poll() is None:
+            return None
+        done, self.looking = self.looking, None
+        try:
+            found = json.loads(done.communicate()[0])
+        except ValueError:
+            return {}
+        return found if done.returncode == 0 and isinstance(found, dict) else {}
+
+    def drop_look(self):
+        if self.looking is not None:
+            self.looking.kill()
+            self.looking.communicate()
+            self.looking = None
+
 
 class Watch:
     def __init__(self, system, entry):
@@ -214,6 +247,8 @@ class Watch:
         self.hung = False
         self.vpn_ok = self.host_ok = None
         self.saw = None  # what the last look at a container showed, for the log
+        self.closed = self.asked = self.said = 0  # hours: closed, looked at, and printed
+        self.judged_on = None  # the closed hours a stop for the rate rests on
 
     def at(self, clock):
         """The time of day of a moment on the monotonic clock."""
@@ -330,6 +365,8 @@ class Watch:
             if self.exit is not None:
                 if self.exit in self.own | {self.sys.uplink()}:  # the launch's address too
                     raise Stop("exit_changed")  # the machine's own connection; the verdict says so
+            marks = row.get("boundary")  # the hour marks this reading passed; mark k closes hour k
+            self.closed = max([self.closed, *(k for k in marks if type(k) is int)] if isinstance(marks, list) else [self.closed])
             self.good_row = self.good_row or good
             if self.good_row and not good and self.failing_since is None:
                 self.failing_since = now
@@ -342,6 +379,35 @@ class Watch:
                 raise Stop("lodestar_hung")
         elif now - self.last_row > GAP:
             raise Stop("scrape_gap")
+
+    # -- the rate
+    def check_rate(self):
+        """Ends the run once the closed hours of the 24 h window show that its rate can't pass. A
+        look that failed, or evidence with anything wrong in it, decides nothing."""
+        due = min(self.closed, verdict.WINDOW_HOURS)  # the hours after the window have no rate line
+        if due > self.asked:
+            self.asked = due
+            self.sys.look_at_hours(due)
+        if self.failing_since is not None or self.unreadable or self.silent_since is not None:
+            return  # what's found waits until that is settled
+        found = self.sys.hours_seen()
+        if found is None:
+            return
+        for text in hour_lines(found, self.asked, self.said):
+            print(text, flush=True)
+        self.said = max(self.said, len(found.get("rates") or []))
+        if found.get("stop") in verdict.EARLY_STOPS and found.get("unsure") == []:
+            self.judged_on = found["hours"]
+            raise Stop(found["stop"])
+
+    def look_at_rate(self):
+        """`check_rate`, whose own faults never end a run: only the rate it found does."""
+        try:
+            self.check_rate()
+        except Stop:
+            raise
+        except Exception as error:  # noqa: BLE001: a good run isn't worth less for it
+            print(f"look at the hours failed ({type(error).__name__})", file=sys.stderr)
 
     def collector_end(self):
         """The stop code for a collector that ended; None for a finished window, and for an end
@@ -414,6 +480,8 @@ class Watch:
                 self.tick(full)
                 if ended and self.unreadable == 0:  # else a few more tries, up to watch_error
                     return self.collector_end()
+                if not ended:
+                    self.look_at_rate()
                 self.sys.sleep(TICK)
         except Stop as stop:
             return str(stop)
@@ -430,9 +498,24 @@ class Watch:
         pauses = list(self.pauses)
         if self.pausing():
             pauses.append((self.at(self.silent_since), round(self.sent_at - self.silent_since, 1)))
-        return {"schema": 1, "entry_id": self.entry, "watched_from": iso(stamp(self.since)), "watched_to": iso(stamp(now)), "stop": stop, "vpn_ok": self.vpn_ok, "host_ok": self.host_ok,
+        early = {"hours": self.judged_on} if stop in verdict.EARLY_STOPS else {}
+        return {**early, "schema": 1, "entry_id": self.entry, "watched_from": iso(stamp(self.since)), "watched_to": iso(stamp(now)), "stop": stop, "vpn_ok": self.vpn_ok, "host_ok": self.host_ok,
                 "hung_before_stop": self.hung if stop is not None else False,
                 "pauses": [{"utc": iso(t), "seconds": s} for t, s in pauses]}
+
+
+def hour_lines(found, asked, said):
+    """For the log, one line for each closed hour not printed yet: numbers and the analyzer's own
+    check names only."""
+    rates, unsure = found.get("rates") or [], [n for n in found.get("unsure") or [] if n in verdict.known_checks()]
+    out = [f"hour {k}: {verdict.shown(rate, False)} a minute" for k, rate in enumerate(rates, 1) if k > said]
+    if out:
+        out[-1] += f", mean so far {verdict.shown(found.get('mean'), False)}"
+    elif not rates:
+        out = [f"hour {asked}: not read"]
+    if out and unsure:
+        out[-1] += ", not judged: " + " ".join(unsure)
+    return out
 
 
 def write_whole(path, doc):
@@ -525,6 +608,85 @@ def probe(system, container, since):
     return failed
 
 
+# -- the dry run's check on the early stop
+def made_up(source, folder, rates):
+    """A run that never was, in the real run's format: the rehearsal's own last reading once a
+    minute, an hour of warm-up and then one hour for each of `rates`, with the counters of new
+    torrents raised to give it. So a reading these tools can't take shows here, not in hour 6."""
+    source, folder = Path(source), Path(folder)
+    (folder / "run/metrics").mkdir(parents=True)
+    run = verdict.read_json(source / "run/run.json")
+    run["settings"] = {**{k: v for k, v in run["settings"].items() if k not in ("hour_seconds", "tail_hours")},
+                       "rehearsal": False, "baseline_hours": verdict.WINDOW_HOURS, "warmup_minutes": 60}
+    (folder / "run/run.json").write_text(json.dumps(run), encoding="utf-8")
+    (folder / "qual.json").write_bytes((source / "qual.json").read_bytes())
+    rows = [r for r in verdict.analyze_cr.load_rows(source / "run", "comb") if r["ok"]]
+    last, mark = rows[-1], next(r["row"] for r in rows if r["row"].get("boundary"))
+    plain = {k: v for k, v in last["row"].items() if k not in {"boundary", "public_ip", "uplink", "egress", "api"}}
+    moving = {("searchable_new_total", (("origin", "network"),)), ("discovery_to_searchable_seconds_count", ()),
+              *(("discovery_to_searchable_seconds_bucket", (("le", e),)) for e in collect.LATENCY_EDGES)}
+    fixed = {(n, k): v for n, series in last["snap"].items() for k, v in series.items() if (n, k) not in moving}
+    began = last["values"]["start_time_seconds"]
+    with (folder / "run/samples.jsonl").open("w", encoding="utf-8") as f:
+        for i in range(60 * (len(rates) + 1) + 2):
+            now, crawled = began + 5 + 60 * i, max(0, i - 60)  # minutes since the warm-up
+            found = math.floor(sum(r * min(60, max(0, crawled - 60 * k)) for k, r in enumerate(rates)))
+            row = {**plain, "sequence": i, "elapsed_seconds": 5.0 + 60 * i, "time": iso(stamp(now))}
+            if i == 0:
+                row.update({k: rows[0]["row"][k] for k in ("public_ip", "uplink", "egress") if k in rows[0]["row"]})
+            elif i >= 60 and i % 60 == 0:
+                row.update({k: mark[k] for k in ("public_ip", "uplink", "egress", "api") if k in mark}, boundary=[i // 60 - 1])
+                if isinstance((row.get("api") or {}).get("imports"), dict):
+                    row["api"] = {**row["api"], "imports": {**row["api"]["imports"], "to_unix": now + 60}}
+            f.write(json.dumps(row) + "\n")
+            text = ("lodestar_%s%s %.3f\n" % (n, "{%s}" % ",".join(f'{a}="{b}"' for a, b in k) if k else "", v)
+                    for (n, k), v in [*fixed.items(), *((m, found) for m in moving)])
+            (folder / f"run/metrics/{i:05d}.prom").write_text("".join(text), encoding="utf-8")
+
+
+# The hours' rates, and what the watch has to find as each of them closes.
+MADE_UP = (([82.0] * verdict.MEAN_FROM_HOUR, [None] * (verdict.MEAN_FROM_HOUR - 1) + ["rate_mean_lost"]),
+           ([110.0, 110.0, 66.0], [None, None, "rate_hour_low"]),
+           ([75.0] + [110.0] * verdict.MEAN_FROM_HOUR, [None] * (verdict.MEAN_FROM_HOUR + 1)))
+
+
+def early_check(report):
+    """The dry run's check on the early stop: the watch's own look, at made-up hours, and the
+    verdict on a run that ends there. The failed parts by name. With nobody to reach, no switch
+    shows an effect, so only readings that are missing or unusable count here, and none that the
+    rehearsal's own verdict already named."""
+    expected = set((verdict.read_json(Path(report) / "verdict/verdict.json") or {}).get("failed_checks") or [])
+    failed, unread = set(), set()
+    for rates, want in MADE_UP:
+        with tempfile.TemporaryDirectory() as folder:
+            made_up(report, folder, rates)
+            system = System(Path(folder) / "run", folder, 0)
+            for hours, stop in enumerate(want, 1):
+                system.look_at_hours(hours)
+                until = system.clock() + HOURS_WAIT
+                while (found := system.hours_seen()) is None and system.clock() < until:
+                    system.sleep(0.1)
+                system.drop_look()
+                found = found or {}
+                read = found.get("rates") or []
+                if len(read) != hours or any(abs(a - b) > 3 for a, b in zip(read, rates)):
+                    failed.add("hours_read")
+                elif found["stop"] != stop:
+                    failed.add("hours_judged")
+                elif stop:
+                    watch = Watch(system, verdict.read_json(Path(folder) / "qual.json")["entry_id"])
+                    watch.judged_on = hours
+                    write_whole(Path(folder) / "watch.json", watch.record(stop))
+                    told = verdict.judge_folder(folder)
+                    if verdict.early_words(hours, stop) not in told["headline"] or verdict.problems(told):
+                        failed.add("verdict")
+                unread |= {n for n in found.get("unread") or [] if n not in expected and n in verdict.known_checks()}
+    if unread:
+        failed.add("hours_whole")
+        print(f"saw hours_unread: {' '.join(sorted(unread))}")
+    return sorted(failed)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -542,7 +704,20 @@ def main(argv=None):
     b.add_argument("container")
     b.add_argument("--data", required=True)
     b.add_argument("--since", required=True, type=int, help="before the container started, in seconds since 1970")
+    h = sub.add_parser("hours")
+    h.add_argument("report", type=Path)
+    h.add_argument("hours", type=int)
+    c = sub.add_parser("early")
+    c.add_argument("report", type=Path)
     args = parser.parse_args(argv)
+    if args.command == "hours":
+        os.nice(19)  # beside a crawl that is being measured
+        print(json.dumps(verdict.so_far(args.report, args.hours)))
+        return 0
+    if args.command == "early":
+        failed = early_check(args.report)
+        print("\n".join(f"fail early_{f}" for f in failed) or "ok early_stop")
+        return 1 if failed else 0
     if args.command == "probe":
         failed = probe(System(args.data, args.data, 0), args.container, args.since)
         print("\n".join(f"fail watch_{f}" for f in failed) or "ok watch_probe")
@@ -556,7 +731,8 @@ def main(argv=None):
     if args.command == "env":
         print("\n".join(settings(args.preset)))
         return 0
-    watch = Watch(System(args.run, args.data, args.collector_pid), args.entry)
+    system = System(args.run, args.data, args.collector_pid)
+    watch = Watch(system, args.entry)
 
     def on_signal(_number, _frame):
         # The backstop leaves its mark before it stops the unit.
@@ -564,6 +740,7 @@ def main(argv=None):
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(number, on_signal)
     stop = watch.loop()
+    system.drop_look()
     write_whole(args.out / "watch.json", watch.record(stop))
     if watch.told(stop):
         print(watch.told(stop))

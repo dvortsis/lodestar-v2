@@ -15,6 +15,7 @@ import io
 import http.server
 import json
 import os
+import random
 import re
 import shutil
 import signal
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -572,6 +574,313 @@ class CutTailTests(RunBase):
                 run["settings"]["tail_hours"] = hours
                 (root / "run/run.json").write_text(json.dumps(run))
                 self.assertEqual(verdict.judge_folder(root)["verdict"], "NO VERDICT")
+
+
+class HourlySim(Sim):
+    """A 36 h run with a rate of its own in each hour of the window, 100 a minute before it and after."""
+
+    def __init__(self, rates, tail=12, **kw):
+        super().__init__(rate=1.0, **kw)
+        self.rates, self.tail = rates, tail
+
+    def searchable(self, e):
+        crawled = max(0.0, e - FIRST) / 60
+        found = 100 * min(e, FIRST) / 60 + sum(r * min(60, max(0, crawled - 60 * k)) for k, r in enumerate(self.rates))
+        return super().searchable(60 * (found + 100 * max(0, crawled - 60 * len(self.rates))))
+
+
+def hours_of(rates):
+    """What the rule reads of a run whose closed hours had `rates`."""
+    return {"numerator": {"hourly": [{"net_per_min": r} for r in rates], "window": {"mean_net_per_min": sum(rates) / len(rates)}}}
+
+
+def stopped_at(rates):
+    """The closed hour at which the rule ends a run with `rates`, and why; None if it never does."""
+    return next(((n, why) for n in range(1, len(rates) + 1) if (why := verdict.early_stop(hours_of(rates[:n])))), None)
+
+
+class EarlyRuleTests(unittest.TestCase):
+    """X-qual-fail-early: when the closed hours show that a run's rate can't pass any more."""
+
+    def test_the_numbers_are_the_ones_agreed(self):
+        self.assertEqual((verdict.WINDOW_HOURS, verdict.MEAN_FROM_HOUR, verdict.MEAN_ROOM, verdict.HOUR_MIN, verdict.MEAN_MIN),
+                         (24, 6, 1.25, 70.0, 100.0))
+
+    def test_an_hour_at_69_9_ends_it_and_one_at_70_doesnt(self):
+        self.assertEqual(stopped_at([110.0, 110.0, 69.9]), (3, "rate_hour_low"))
+        self.assertEqual(stopped_at([69.9]), (1, "rate_hour_low"))  # no hour is excused
+        self.assertIsNone(stopped_at([110.0, 110.0, 70.0]))
+        self.assertIsNone(stopped_at([70.0] + [110.0] * 23))
+
+    def test_a_run_like_g_cr_qual_2_ends_at_the_hour_the_rule_says(self):
+        """Its mean was 82.03. The better its best hour, the longer the rule waits."""
+        for best, hour in ((82.03, 6), (84, 6), (86, 8), (88, 9), (90, 11), (92, 12), (95, 13)):
+            rates = [(82.03 * 24 - best) / 23] * 24
+            rates[1] = best
+            self.assertEqual(stopped_at(rates), (hour, "rate_mean_lost"), best)
+
+    def test_the_mean_is_left_alone_before_the_sixth_hour_and_within_its_room(self):
+        self.assertIsNone(stopped_at([70.0] * 5))
+        self.assertEqual(stopped_at([70.0] * 6), (6, "rate_mean_lost"))
+        # After six hours at x, the 18 left need (2400 - 6x) / 18, which is 1.25x at x = 84.2105.
+        self.assertEqual(stopped_at([84.21] * 6), (6, "rate_mean_lost"))
+        self.assertIsNone(stopped_at([84.22] * 6))
+
+    def test_at_the_windows_end_the_mean_itself_decides(self):
+        self.assertIsNone(stopped_at([100.0] * 24))
+        self.assertIsNone(stopped_at([90.0] * 12 + [110.0] * 12))
+        self.assertEqual(stopped_at([100.0] * 23 + [99.9]), (24, "rate_mean_lost"))
+
+    def test_hours_that_arent_known_decide_nothing(self):
+        for rates in ([], [None] * 6, [50.0, None], [50.0] * 25):
+            segment = {"numerator": {"hourly": [{"net_per_min": r} for r in rates], "window": {"mean_net_per_min": 50.0}}}
+            self.assertIsNone(verdict.early_stop(segment), rates)
+        for segment in ({}, {"numerator": None}, {"numerator": {"hourly": [{"net_per_min": 50.0}], "window": {}}}):
+            self.assertIsNone(verdict.early_stop(segment), segment)
+
+    def test_a_run_that_would_pass_is_only_ended_if_it_speeds_up_by_more_than_its_room(self):
+        """The search for a wrong stop: made-up runs that end at a mean of exactly 100 or a little
+        over, no hour under 70. The hour rule never ends one. The mean's does only when the hours
+        left average more than 1.25 times the best one before them."""
+        rng = random.Random(20261228)
+
+        def ramp(first, last):
+            start, over = rng.uniform(0.7, 1), rng.randint(first, last)
+            return [(start + (1 - start) * min(1, k / over)) * rng.gauss(1, 0.08) for k in range(24)]
+
+        def walk():
+            level, out = 1.0, []
+            for _ in range(24):
+                level *= rng.uniform(0.85, 1.18)
+                out.append(level)
+            return out
+        shapes = {"steady": lambda: [rng.gauss(1, 0.1) for _ in range(24)], "slow start": lambda: ramp(1, 6),
+                  "long rise": lambda: ramp(7, 23), "wandering": walk}
+        wrong = dict.fromkeys(shapes, 0)
+        for shape, draw in shapes.items():
+            passing = 0
+            while passing < 1500:
+                rates = draw()
+                mean = rng.choice((100.0, rng.uniform(100, 110)))
+                scale = mean / (sum(rates) / 24)
+                rates = [r * scale for r in rates]
+                if min(rates) < 70 or sum(rates) / 24 < 100:
+                    continue
+                passing += 1
+                found = stopped_at(rates)
+                if found:
+                    n, why = found
+                    wrong[shape] += 1
+                    self.assertEqual(why, "rate_mean_lost", rates)
+                    self.assertGreater(sum(rates[n:]) / (24 - n), 1.25 * max(rates[:n]) - 1e-6, rates)
+        self.assertEqual((wrong["steady"], wrong["slow start"]), (0, 0), wrong)
+        self.assertLess(sum(wrong.values()), 6000 * 0.05, wrong)
+
+    def test_the_known_limit_of_the_rule(self):
+        """Six hours at the floor and 18 at 110 end at exactly 100, and are ended at hour 6."""
+        rates = [70.0] * 6 + [110.0] * 18
+        self.assertEqual(sum(rates) / 24, 100.0)
+        self.assertEqual(stopped_at(rates), (6, "rate_mean_lost"))
+
+
+class EarlyStopTests(RunBase):
+    """The verdict on a run that its watch ended early, on whole made-up runs cut at an hour mark."""
+
+    SLOW, LOW = [82.0] * 24, [110.0, 110.0, 66.0] + [110.0] * 21
+
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.temp.cleanup)
+        cls.slow, cls.low = (write_run(Path(cls.temp.name) / name, HourlySim(rates), host=False)
+                             for name, rates in (("slow", cls.SLOW), ("low", cls.LOW)))
+
+    def cut(self, whole, hours, stop, change=lambda rows: rows, watch=None, end=None, qual=None, **result):
+        """The run as it's left when its watch ends it two readings after `hours` closed hours."""
+        root = next(self.copies_of(whole))
+        rows = [json.loads(l) for l in (root / "run/samples.jsonl").read_text().splitlines()]
+        rows = change([r for r in rows if r["elapsed_seconds"] <= FIRST + hours * 3600 + 120])
+        (root / "run/samples.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        last = datetime.fromisoformat(rows[-1]["time"].replace("Z", "+00:00"))
+        at = lambda minutes: (last + timedelta(minutes=minutes)).isoformat()
+        for name, more in (("run/result.json", {"samples": len(rows), "ended": at(0.5), "reason": "operator_stop", **result}),
+                           ("watch.json", {"stop": stop, "hours": hours, "watched_to": at(0), **(watch or {})}),
+                           ("qual.json", qual or {}), ("end.json", {"stopped_utc": at(1), **(end or {})})):
+            (root / name).write_text(json.dumps({**json.loads((root / name).read_text()), **more}))
+        return root
+
+    def judged_at(self, *a, **kw):
+        report = verdict.judge_folder(self.cut(*a, **kw))
+        self.assertEqual(verdict.problems(report), [])
+        return report
+
+    def statuses(self, report):
+        return {k: l["status"] for k, l in report["lines"].items()}
+
+    def test_a_mean_out_of_reach_is_a_fail_with_the_rest_not_measured(self):
+        code, text, out = self.main(self.cut(self.slow, 6, "rate_mean_lost"))
+        report = json.loads((out / "verdict.json").read_text())
+        self.assertEqual((code, report["verdict"], report["judged_at_step"], report["invalid"]), (3, "FAIL", 3, []))
+        self.assertEqual(text.splitlines()[0],
+                         "FAIL, stopped early after hour 6 of 24 because the 24 h mean can't reach 100 a minute any more")
+        self.assertEqual(self.statuses(report), {"mean": "missed", "worst_hour": "not_measured", "p50_backlog": "not_measured",
+                                                 "p95_clear": "not_measured", "memory_slope": "not_measured"})
+        self.assertEqual(report["next"], "runner_decides")
+        self.assertAlmostEqual(report["stopped_early"]["mean_so_far"], 82, delta=1)
+        self.assertAlmostEqual(report["stopped_early"]["needed_after"], 106, delta=0.5)
+        self.assertEqual(len(report["hourly_net_per_min"]), 6)
+        self.assertIn("A mean over a part of the window doesn't say where the whole would have ended.", text)
+        self.assertNotIn("| met |", text)
+        self.assertNotIn("Aggressive", text)
+
+    def test_a_low_hour_is_a_fail_that_says_so(self):
+        report = self.judged_at(self.low, 3, "rate_hour_low")
+        self.assertEqual((report["verdict"], report["headline"], report["next"]),
+                         ("FAIL", "FAIL, stopped early after hour 3 of 24 because an hour was under 70 a minute", "runner_decides"))
+        self.assertEqual(self.statuses(report), {"mean": "not_measured", "worst_hour": "missed", "p50_backlog": "not_measured",
+                                                 "p95_clear": "not_measured", "memory_slope": "not_measured"})
+        self.assertEqual(report["lines"]["worst_hour"]["hours_under"], 1)
+        self.assertEqual((report["memory_context"]["hours_to"], report["memory_context"]["mib_per_1000_stored"]), (36, None))
+
+    def test_after_all_24_hours_only_memory_is_open(self):
+        report = self.judged_at(self.slow, 24, "rate_mean_lost")
+        self.assertEqual(self.statuses(report), {"mean": "missed", "worst_hour": "met", "p50_backlog": "met", "p95_clear": "met",
+                                                 "memory_slope": "not_measured"})
+        self.assertEqual((report["verdict"], report["next"]), ("FAIL", "runner_decides"))
+
+    def test_a_part_of_the_run_gives_each_hour_the_whole_runs_figure(self):
+        """So a run that would pass by the full rules is never ended for an hour, and the reverse."""
+        for whole in (self.slow, self.low):
+            full = verdict.judge_folder(whole)["hourly_net_per_min"]
+            for hours in (1, 3, 6, 17, 24):
+                self.assertEqual(verdict.so_far(whole, hours)["rates"], full[:hours])
+
+    def test_any_other_fault_still_gives_no_verdict(self):
+        for kw in ({"watch": {"pauses": [{"utc": "2026-11-03T08:00:00Z", "seconds": 31}]}}, {"end": {"exit_code": None}, "shutdown": {}},
+                   {"qual": {"fresh_folder": False}}, {"finalization_complete": False}, {"qual": {"commit": "9" * 40}}):
+            with self.subTest(kw=kw):
+                report = self.judged_at(self.slow, 6, "rate_mean_lost", **kw)
+                self.assertEqual((report["verdict"], set(self.statuses(report).values())), ("NO VERDICT", {"not_judged"}))
+        root = self.cut(self.slow, 6, "rate_mean_lost")
+        (root / "leak2.log").write_text(LEAKED)
+        self.assertEqual(verdict.judge_folder(root)["verdict"], "NO VERDICT")
+
+    def test_lodestars_own_failure_still_comes_first(self):
+        report = self.judged_at(self.slow, 6, "rate_mean_lost", end={"exit_code": 101}, shutdown={"exit_code": 101})
+        self.assertEqual((report["verdict"], report["judged_at_step"], report["lodestar_failure"]["what"]),
+                         ("FAIL", 1, "lodestar_exited"))
+        killed = self.judged_at(self.slow, 6, "rate_mean_lost", end={"exit_code": 137}, shutdown={"exit_code": 137})
+        self.assertEqual((killed["verdict"], killed["notes"][-1]), ("FAIL", "killed_after_the_window"))
+
+    def test_the_watchs_word_alone_is_never_a_miss_and_never_a_pass(self):
+        for whole, hours, stop in ((self.slow, 5, "rate_mean_lost"), (self.slow, 6, "rate_hour_low"), (self.low, 2, "rate_hour_low"),
+                                   (self.low, 6, "rate_mean_lost")):
+            report = self.judged_at(whole, hours, stop)
+            self.assertEqual((report["verdict"], report["stopped_early"]), ("NO VERDICT", None), (hours, stop))
+            self.assertIn("early_stop_not_shown", report["invalid"])
+        report = verdict.judge_folder(self.cut(self.slow, 5, "rate_mean_lost", watch={"hours": 6}))
+        self.assertIn("early_stop_not_shown", report["invalid"])  # an hour that wasn't closed
+
+    def test_the_record_of_an_early_stop_names_its_hours_and_no_other_does(self):
+        for more, usable in (({"stop": "rate_hour_low", "hours": 3}, True), ({"stop": "rate_hour_low"}, False),
+                             ({"stop": "rate_hour_low", "hours": 25}, False), ({"stop": "rate_hour_low", "hours": 0}, False),
+                             ({"stop": "rate_hour_low", "hours": True}, False), ({"stop": "disk_low", "hours": 3}, False),
+                             ({"hours": 3}, False)):
+            self.assertEqual(verdict.check_watch({**WATCH, **more}) is not None, usable, more)
+
+    def test_a_gap_never_counts_as_a_slow_hour(self):
+        """The third hour loses its readings, or the counters in them: nothing may be decided."""
+        def without(rows, gone):
+            return [r for r in rows if not gone(r["elapsed_seconds"] - FIRST)]
+        spoil = {"scrape_gaps_within_180s": lambda rows: without(rows, lambda e: 7500 < e < 10000),
+                 "no_failed_scrape_in_window": lambda rows: [{**r, "metrics_ok": r["elapsed_seconds"] != FIRST + 9000} for r in rows],
+                 "boundary_scrapes_on_time": lambda rows: without(rows, lambda e: 10800 <= e < 10900)}
+        for name, change in spoil.items():
+            with self.subTest(name=name):
+                root = self.cut(self.low, 4, "rate_hour_low", change)
+                rows = [json.loads(l) for l in (root / "run/samples.jsonl").read_text().splitlines()]
+                metrics = root / "run/metrics"  # readings are numbered in a row, whatever is missing
+                for i, r in enumerate(rows):
+                    if r["sequence"] != i:
+                        shutil.copy(metrics / f"{r['sequence']:05d}.prom", metrics / f"{i:05d}.prom")
+                        r["sequence"] = i
+                (root / "run/samples.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+                self.assertIn(name, verdict.so_far(root, 3)["unsure"])
+                self.assertEqual(verdict.judge_folder(root)["verdict"], "NO VERDICT")
+
+    def test_the_candidates_run_is_ended_alike_but_not_at_its_own_end(self):
+        had = {"commit": "9" * 40, "entry_id": "G-cr-qual-2", "preset": "balanced", "switches": {**verdict.SWITCHES, "safe_restart": True}}
+        sim = HourlySim(self.SLOW, tail=0)
+        whole = self.run_of(sim, host=False, qual={"entry_id": CRAWL, "qualified": had}, watch={"entry_id": CRAWL}, end={"entry_id": CRAWL})
+        run = json.loads((whole / "run/run.json").read_text())
+        run["config"].update(SHIPPED)
+        (whole / "run/run.json").write_text(json.dumps(run))
+        report = self.judged_at(whole, 6, "rate_mean_lost")
+        self.assertEqual((report["verdict"], report["next"], report["memory_context"]["hours_to"]), ("FAIL", "new_candidate", 24))
+        self.assertEqual([verdict.so_far(whole, h)["stop"] for h in (5, 6, 23, 24)], [None, "rate_mean_lost", "rate_mean_lost", None])
+        self.assertEqual(verdict.so_far(self.slow, 24)["stop"], "rate_mean_lost")  # 12 more hours would follow
+
+    def test_the_watchs_own_look_reads_a_run_that_still_goes_on(self):
+        """The real process, on a run with no end yet and a reading half written."""
+        root = self.cut(self.slow, 6, "rate_mean_lost")
+        (root / "run/result.json").unlink()
+        with (root / "run/samples.jsonl").open("a") as f:
+            f.write('{"sequence": 4')
+        system = watching.System(root / "run", root, 0)
+        self.addCleanup(system.drop_look)
+
+        def seen():
+            until = time.monotonic() + 60
+            while (found := system.hours_seen()) is None and time.monotonic() < until:
+                time.sleep(0.05)
+            return found
+        system.look_at_hours(3)
+        system.look_at_hours(6)  # the first one is dropped
+        found = seen()
+        self.assertEqual((found["hours"], len(found["rates"]), found["stop"], found["unsure"]), (6, 6, "rate_mean_lost", []))
+        self.assertIsNone(system.hours_seen())  # told once
+        (root / "qual.json").unlink()
+        real = subprocess.Popen
+        with mock.patch.object(subprocess, "Popen", lambda *a, **kw: real(*a, **{**kw, "stderr": subprocess.DEVNULL})):
+            system.look_at_hours(6)
+        self.assertEqual(seen(), {})
+
+
+class DryRunEarlyTests(RunBase):
+    """`watch.py early`, on a rehearsal as the dry run's collector leaves it."""
+
+    def rehearsal(self):
+        sim = Sim(hours=1, hour_s=120, warm_min=1, rehearsal=True, rate=0.0)
+        sim.bundle, sim.utp_in, sim.grants, sim.qps, sim.first_failure = dict.fromkeys(sim.bundle, 0.0), 0.0, 0.0, 0.0, 0
+        root = self.run_of(sim, leak1=None, leak2=None, host=False)
+        self.main(root)
+        return root
+
+    def early(self, root):
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text):
+            code = watching.main(["early", str(root)])
+        return code, text.getvalue().splitlines()
+
+    def test_it_passes_on_a_rehearsal(self):
+        self.assertEqual(self.early(self.rehearsal()), (0, ["ok early_stop"]))
+
+    def test_it_names_what_fails(self):
+        root = self.rehearsal()
+        with mock.patch.object(watching.System, "look_at_hours", lambda self, hours: None), \
+                mock.patch.object(watching, "HOURS_WAIT", 0):
+            self.assertEqual(self.early(root), (1, ["fail early_hours_read"]))
+        rates, want = watching.MADE_UP[1]
+        with mock.patch.object(watching, "MADE_UP", ((rates, [None] * len(want)),)):
+            self.assertEqual(self.early(root), (1, ["fail early_hours_judged"]))
+        with mock.patch.object(watching, "MADE_UP", (watching.MADE_UP[1],)), \
+                mock.patch.object(watching.verdict, "judge_folder", lambda _: {"headline": "FAIL"}):
+            self.assertEqual(self.early(root), (1, ["fail early_verdict"]))
+        run = json.loads((root / "run/run.json").read_text())
+        run["clock"]["ntp_start"]["synchronized"] = False  # and the rehearsal's own verdict didn't name it
+        (root / "run/run.json").write_text(json.dumps(run))
+        with mock.patch.object(watching, "MADE_UP", (watching.MADE_UP[1],)):
+            self.assertEqual(self.early(root), (1, ["saw hours_unread: ntp_synchronized", "fail early_hours_whole"]))
 
 
 class OtherVersionTests(RunBase):
@@ -1654,6 +1963,7 @@ class Machine:
         self.receiving = self.present = self.docker_ok = self.collecting = True
         self.row = {"metrics_ok": True, "health": 200}
         self.reason, self.sampled = "baseline_window_complete", 0.0
+        self.rates, self.unsure, self.marks, self.looks, self.found = None, [], 0, [], None  # with rates: an hour each
 
     def now(self):
         return self.t + cr.T0.timestamp() + self.corrected
@@ -1698,7 +2008,25 @@ class Machine:
         if not self.collecting or self.t - self.sampled < 60:
             return []
         self.sampled = self.t
+        if self.rates is not None and self.t >= 3600 * self.marks:
+            self.marks += 1
+            return [{**self.row, "boundary": [self.marks - 1]}]
         return [dict(self.row)]
+
+    def look_at_hours(self, hours):
+        self.looks.append(hours)
+        self.found = self.t + 8, hours
+
+    def hours_seen(self):
+        if self.found is None or self.t < self.found[0]:
+            return None
+        hours, self.found = self.found[1], None
+        segment = hours_of(self.rates[:hours])
+        return {"hours": hours, "rates": self.rates[:hours], "mean": segment["numerator"]["window"]["mean_net_per_min"],
+                "stop": verdict.early_stop(segment), "unsure": self.unsure}
+
+    def drop_look(self):
+        self.found = None
 
     def answers(self):
         return self.healthy
@@ -2181,6 +2509,51 @@ class RealWatchTests(unittest.TestCase):
     def test_no_reading_for_over_180_s_is_a_gap(self):
         self.stops(self.set(collecting=False), "scrape_gap", True, True)
 
+    def hourly(self, rates, end=30 * 3600, at=None, **state):
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text):
+            doc = self.watch(end, at, rates=rates, **state)
+        return doc, text.getvalue().splitlines()
+
+    def test_a_rate_that_cant_pass_ends_the_run_with_everything_healthy(self):
+        for rates, hours, stop in (([82.0] * 24, 6, "rate_mean_lost"), ([110.0, 69.9] + [110.0] * 22, 2, "rate_hour_low")):
+            doc, _ = self.hourly(rates)
+            self.assertEqual((doc["stop"], doc["hours"], doc["vpn_ok"], doc["host_ok"]), (stop, hours, True, True))
+            self.assertEqual(self.machine.looks, list(range(1, hours + 1)))
+            self.assertLess(self.machine.t - 3600 * hours, 180)  # within a reading and a look of the hour's end
+
+    def test_hours_24_to_36_never_end_it_for_the_rate(self):
+        doc, lines = self.hourly([110.0] * 24 + [10.0] * 12, end=36 * 3600)
+        self.assertEqual((doc["stop"], self.machine.looks), (None, list(range(1, 25))))
+        self.assertNotIn("hours", doc)
+        self.assertEqual((len(lines), lines[-1]), (24, "hour 24: 110.00 a minute, mean so far 110.00"))
+
+    def test_nothing_is_decided_while_anything_is_in_doubt(self):
+        doc, lines = self.hourly([50.0] * 3, end=3 * 3600 + 900, unsure=["scrape_gaps_within_180s", "not a check: /etc"])
+        self.assertEqual(doc["stop"], None)
+        self.assertEqual(lines[0], "hour 1: 50.00 a minute, mean so far 50.00, not judged: scrape_gaps_within_180s")
+        # A VPN that falls silent while the look runs is settled first, whatever the hour showed.
+        start = {}
+        look = Machine.look_at_hours
+        with mock.patch.object(Machine, "look_at_hours", lambda m, h: (look(m, h), setattr(m, "receiving", False), start.setdefault("t", m.t))):
+            doc, lines = self.hourly([50.0] * 3)
+        self.assertEqual((doc["stop"], doc["vpn_ok"], lines), ("vpn_silent", False, []))
+        self.assertGreater(self.machine.t - start["t"], 30)
+
+    def test_a_look_that_fails_ends_nothing_and_the_next_one_tells_both_hours(self):
+        real = Machine.hours_seen
+
+        def seen(machine):
+            found = real(machine)
+            return {} if found and found["hours"] == 1 else found
+        with mock.patch.object(Machine, "hours_seen", seen):
+            doc, lines = self.hourly([90.0, 95.5, 100.0], end=3 * 3600 + 900)
+        with mock.patch.object(Machine, "look_at_hours", side_effect=OSError), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.hourly([50.0] * 3, end=3 * 3600 + 900)[0]["stop"], None)
+        self.assertEqual((doc["stop"], lines), (None, [
+            "hour 1: not read", "hour 1: 90.00 a minute", "hour 2: 95.50 a minute, mean so far 92.75",
+            "hour 3: 100.00 a minute, mean so far 95.16"]))
+
     def test_what_the_collectors_own_end_means(self):
         for reason, want in (("operator_stop", "stopped_by_hand"), ("disk_reserve_reached", "disk_low"),
                              ("collector_error", "collector_lost"), (None, "collector_lost"),
@@ -2481,9 +2854,9 @@ if sys.argv[1] in ("env", "qualified"):
         sys.exit(watch.main(sys.argv[1:]))
     print("\n".join(watch.settings(sys.argv[2])))
     sys.exit()
-if sys.argv[1] == "probe":
-    open(os.environ["S"] + "/log", "a").write("probe\n")
-    sys.exit(int(os.environ.get("PROBE", "0")))
+if sys.argv[1] in ("probe", "early"):
+    open(os.environ["S"] + "/log", "a").write(sys.argv[1] + "\n")
+    sys.exit(int(os.environ.get(sys.argv[1].upper(), "0")))
 out, stop = sys.argv[sys.argv.index("--out") + 1], os.environ.get("STOP", "none")
 end = time.monotonic() + 30
 while time.monotonic() < end and not os.path.exists(os.environ["S"] + "/collect-args"):
@@ -2715,6 +3088,14 @@ class ScriptTests(unittest.TestCase):
             self.assertEqual(code, 4)
             self.order("collector ended, lodestar up", "docker stop -t 60 lodestar", "verdict")
 
+    def test_a_rate_that_cant_pass_ends_the_run_in_the_ordinary_way(self):
+        for stop in sorted(verdict.EARLY_STOPS):
+            self.setUp()
+            code, out = self.run_it(STOP=stop, VERDICT="3")
+            self.assertEqual((code, [l for l in out if l.startswith("fail")]), (3, []))
+            self.order("collector ended, lodestar up", "docker stop -t 60 lodestar", "guard off", "leak test 2", "verdict")
+            self.assertCleanedUp()
+
     def test_lodestars_own_failure_is_left_for_the_collector_to_see(self):
         code, _ = self.run_it(STOP="lodestar_exited", VERDICT="3")
         self.assertEqual(code, 3)
@@ -2945,7 +3326,7 @@ class ScriptTests(unittest.TestCase):
                 self.assertEqual(self.check({**self.REPORTED, **change})[1][-1], "fail check_verdict")
         self.setUp()
         self.assertEqual(self.check(SERVED="4")[0], 1)
-        for env, want in (({"PROBE": "1"}, "check_watch"), ({"NO_COMPOSE": "1"}, "check_compose"),
+        for env, want in (({"PROBE": "1"}, "check_watch"), ({"EARLY": "1"}, "check_early_stop"), ({"NO_COMPOSE": "1"}, "check_compose"),
                           ({"COMPOSED": "sha256:other"}, "check_compose")):
             self.setUp()
             self.assertEqual(self.check(**env)[1][-1], "fail " + want)

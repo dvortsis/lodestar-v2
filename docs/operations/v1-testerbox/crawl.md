@@ -6,18 +6,20 @@
 
 **Who runs it:** testerbox's session, at testerbox's console, one step at a time, under a run entry from the runner. Nothing here starts without the entry. **The owner has nothing to do:** the VPN connection is up and stays up.
 
-**The tools** are the qualification run's (`docs/soak/tools/cr_qual/`), and so are the [rules](../crawler-qual/README.md#rules): fixed names and counts only in reports, all crawl traffic through the tunnel, a gap is a stop, nothing is retried, no check is loosened, times are UTC.
+**The tools** are the qualification run's (`docs/soak/tools/cr_qual/`), and so are the [rules](../crawler-qual/README.md#rules): fixed names, counts and the hours' rates only in reports, all crawl traffic through the tunnel, a gap is a stop, nothing is retried, no check is loosened, times are UTC.
 
 ## Time and disk
 
 | Part | Time |
 |---|---|
 | Steps 1 to 3, as soon as the candidate's image is public: checks, clone, image, dry run | about 30 min |
-| Step 4: leak test, 60 min of warm-up, 24 h, leak test, verdict | about 26 h |
+| Step 4: leak test, 60 min of warm-up, 24 h, leak test, verdict | about 26 h. If it's too slow, less: 2½ h at the soonest |
 | Step 5: the smoke query | 10 min |
 | Step 6: report and clean-up | 10 min |
 
 **Disk:** 60 GiB free at the start. The run stops below 10 GiB.
+
+**A candidate that is too slow ends early,** by itself, with a verdict of FAIL: when one of the 24 hours is under 70 a minute, or, once 6 hours are closed, when the hours left would have to average more than 1.25 times the best hour so far to bring the mean to 100. The verdict's first line says after which hour, and which of the two it was.
 
 ## Step 1: names, checks and the pause
 
@@ -115,7 +117,7 @@ install -m 0644 "$V/compose.yaml" "$V/block-lib.sh" "$S/"; install -m 0755 "$V/l
 
 ## Step 3: the dry run
 
-About 5 minutes. It doesn't touch the VPN. It starts the image without any setting on a scratch folder, on a Docker network with no way out, and stops if the qualified settings aren't the ones in effect.
+About 5 minutes. It doesn't touch the VPN. It starts the image without any setting on a scratch folder, on a Docker network with no way out, and stops if the qualified settings aren't the ones in effect. It also checks on made-up hours that a slow run is ended early and a good one isn't.
 
 ```sh
 . /opt/lodestar-v1-crawl-report/names && echo loaded                              # loaded
@@ -162,9 +164,10 @@ cat "$R/qual.log"      # ok preflight, ok leak1, ok guard_held, ok lodestar_heal
 **Everything you need is on this page. "Step 6" is always this sheet's.** The qualification's own sheet has other paths and other hours. Never run a block from it here.
 
 - **`ExecStopPost`** stops Lodestar even if the script itself is killed.
-- **Look in every few hours:** `systemctl is-active cr-qual` reads `active`. Change nothing, and don't read rates.
+- **Look in every few hours:** `systemctl is-active cr-qual` reads `active`. Change nothing.
+- **Rates: read only the `hour` lines in `qual.log`.** One comes a few minutes after each closed hour of the first 24: `hour 7: 104.21 a minute, mean so far 101.87`. They're there to show progress. **Nobody decides anything from them by hand:** the watch ends the run by itself when its rate can't pass any more. If a line ends in `not judged:` and names, or says `not read`, the watch decides nothing from that hour and goes on. Send the runner that line, and change nothing.
 - **To stop early:** `touch "$R/run/stop.request"`. The end still runs, and the result is NO VERDICT.
-- **When it ends,** `cat "$R/qual.log"`: `ok lodestar_stopped`, `ok guard_released`, `ok leak2`, then the verdict.
+- **When it ends,** also early, `cat "$R/qual.log"`: `ok lodestar_stopped`, `ok guard_released`, `ok leak2`, then the verdict.
 
 **If it stopped before anything was measured,** there's no `$R/run` folder: for example a failed check, `fail leak1` or `fail crawler_running`. There is no verdict, so don't run the end alone. Report `qual.log`'s lines, and `leak1.log`'s if there is one (it holds only fixed names and counts). Then go to step 6 below.
 

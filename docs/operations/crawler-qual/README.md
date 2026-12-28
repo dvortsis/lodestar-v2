@@ -16,14 +16,20 @@
 
 **The rate and the latency are judged on hours 0 to 24,** and only memory needs the 12 hours after them. Twelve hours of memory can't tell a slope of 1.55 from 2.0. The crawl has to go on as before in those 12 hours: a pause or a changed setting is NO VERDICT, and with fewer than 70 torrents a minute stored over them, a memory slope under the limit doesn't count as met, which is NO VERDICT too. A slope over it stays a miss. The verdict also shows the slope over hours 12 to 24 and the growth for each 1,000 stored torrents, and judges neither (`docs/decisions/2026-12-27-X-cr-balanced-rate-36h.md`).
 
+**A run whose rate can't pass any more ends early,** by itself, with a verdict of FAIL (`docs/decisions/2026-12-28-X-qual-fail-early.md`). The watch looks at each hour of the first 24 once it's closed. It ends the run when:
+- an hour is under 70 a minute; or
+- at least 6 hours are closed, and the hours left would have to average more than 1.25 times the best hour so far to bring the mean to 100. At the end of hour 24, a mean under 100 is enough.
+
+The verdict's first line then says after which hour, and which of the two it was. What wasn't measured says "not measured". Hours 24 to 36 never end a run for their rate.
+
 **The files** are in `docs/soak/tools/cr_qual/`:
 - `qual.sh`: the dry run and the run;
-- `watch.py`: stops the run at the first gap;
+- `watch.py`: stops the run at the first gap, or once its rate can't pass any more;
 - `verdict.py`: the verdict;
 - `crawl_changes.py`: for the runner, after the run ("After a PASS", below).
 
 ## Rules
-- **Reports hold only what the tools print:** `ok`, `fail` and `count` lines, `verdict.md` and `verdict.json`. Never an address, a server name, a path, a torrent name, a raw log, a database or a binary. `$R/errors.log` stays on testerbox.
+- **Reports hold only what the tools print:** `ok`, `fail`, `saw`, `count` and `hour` lines, `verdict.md` and `verdict.json`. Never an address, a server name, a path, a torrent name, a raw log, a database or a binary. `$R/errors.log` stays on testerbox.
 - **Nobody but the owner sees the VPN login.** The session checks only `wg0.conf`'s owner, mode and size.
 - **No step here takes the VPN connection away.** Never remove the VPN container, `wg0.conf` or the stack's folder: only the owner can make them again.
 - **All crawl traffic goes through the tunnel,** with the fleet's reviewed stack, its leak test at both ends and its host guard for the whole crawl.
@@ -40,7 +46,7 @@
 |---|---|
 | Ahead of the run, steps 1 to 3: checks, clone, image build, dry run | 1 to 2 h, then testerbox goes back to its other work |
 | Step 4: the pause, and a look at the VPN connection | a few minutes, once no bench job runs |
-| Step 5: leak test, 60 min of warm-up, 36 h, leak test, verdict | about 38 h |
+| Step 5: leak test, 60 min of warm-up, 36 h, leak test, verdict | about 38 h. A run that is too slow ends early: 2½ h at the soonest, for a first hour under 70, and from about 7½ h for the mean |
 | Step 6: the clean-up | 10 min |
 
 **Disk:** 60 GiB free on `/opt`'s disk at the start. The run stops below 10 GiB.
@@ -137,7 +143,7 @@ The last line replaces the stack's three files with this commit's. The running V
 
 ## Step 3: the dry run, and its report
 
-It takes about 10 minutes, and neither needs nor touches the VPN. It creates the run's own containers with Compose, without starting them, to show that Compose takes the image by its id. Then it runs the same image with the same settings on a scratch folder, on a Docker network with no way out, runs the watch's own checks on it straight after its start, and takes the collector and the verdict through a short rehearsal. It removes what it made, except its logs.
+It takes about 10 minutes, and neither needs nor touches the VPN. It creates the run's own containers with Compose, without starting them, to show that Compose takes the image by its id. Then it runs the same image with the same settings on a scratch folder, on a Docker network with no way out, runs the watch's own checks on it straight after its start, and takes the collector and the verdict through a short rehearsal. Last, it checks on made-up hours that a slow run is ended early and a good one isn't. It removes what it made, except its logs.
 
 ```sh
 . /opt/lodestar-qual-report/names && echo loaded                                  # loaded
@@ -227,9 +233,10 @@ cat "$R/qual.log"      # ok preflight, ok leak1, ok guard_held, ok lodestar_heal
 ```
 
 - **`ExecStopPost`** stops Lodestar even if the script itself is killed.
-- **Look in every few hours:** `systemctl is-active cr-qual` reads `active`. Change nothing, and don't read rates.
+- **Look in every few hours:** `systemctl is-active cr-qual` reads `active`. Change nothing.
+- **Rates: read only the `hour` lines in `qual.log`.** One comes a few minutes after each closed hour of the first 24: `hour 7: 104.21 a minute, mean so far 101.87`. They're there to show progress. **Nobody decides anything from them by hand:** the watch ends the run by itself when its rate can't pass any more. If a line ends in `not judged:` and names, or says `not read`, the watch decides nothing from that hour and goes on. Send the runner that line, and change nothing.
 - **To stop early:** `touch "$R/run/stop.request"`. The end still runs, and the result is NO VERDICT, also in the last 12 hours.
-- **When it ends,** `cat "$R/qual.log"`: `ok lodestar_stopped`, `ok guard_released`, `ok leak2`, then the verdict.
+- **When it ends,** also early, `cat "$R/qual.log"`: `ok lodestar_stopped`, `ok guard_released`, `ok leak2`, then the verdict.
 
 - **Read the verdict's own words, not the exit code:** the first line of `verdict.md` and `next` in `verdict.json`. A PASS can still wait for the runner: `next` is then `runner_confirms`, for example when Lodestar had to be killed at the end.
 

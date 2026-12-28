@@ -370,7 +370,9 @@ To install with the named volume:
     docker inspect --format '{{.State.Health.Status}}' lodestar
     ```
 
-   **Result:** The command prints `healthy` after about 30 seconds. `healthy` means that Lodestar answers, its sources run and it can write to its database. It doesn't mean Lodestar is finding torrents. The status pill on the **Search** screen and **Insights** show that ([section 5.3](05-use-lodestar.md#53-browse-discover-and-insights)). If the command prints `unhealthy`, read the log with `docker compose logs lodestar`. A full disk is one cause.
+   **Result:** The command prints `healthy` after about 30 seconds. `healthy` means that Lodestar answers, its sources run and it can write to its database. **(Newer than v0.6.1)** Of the sources, only the crawler counts: **Settings → Sources** shows when another one has a problem.
+
+   `healthy` doesn't mean Lodestar is finding torrents. The status pill on the **Search** screen and **Insights** show that ([section 5.3](05-use-lodestar.md#53-browse-discover-and-insights)). If the command prints `unhealthy`, read the log with `docker compose logs lodestar`. A full disk is one cause.
 
 > [!WARNING]
 > Keep the data on local SSD or NVMe storage. Don't put the volume on a network share or a [FUSE](glossary.md#fuse) filesystem. The database is [SQLite](glossary.md#sqlite) and misbehaves there. Lodestar will refuse to start if its data folder is on a share where the database can't work properly **(planned)**.
@@ -508,7 +510,10 @@ To create the admin password:
     Scroll the box to read all of it. Then select **I have read the Legal Notice**, and **Continue**.
 
 5. Paste the token, then select **Continue**.
-6. Choose a password from your password manager, enter it twice, and select **Create password and sign in**.
+6. Let your password manager make a random password of at least 16 characters, and save it there. Enter it in **New admin password** and **Confirm password**, then select **Create password and sign in**.
+
+   This password is all that stands between Lodestar and anyone who can open its page. Nobody is likely to guess a long, random one. No password manager? Use at least four random words: [section 3.2](03-keep-lodestar-safe.md#32-protect-the-setup-token-and-the-password) says how to choose them.
+
    **Result:** Lodestar signs you in. It prints no token again.
 7. Answer **Do you use a VPN?** (newer than v0.6.1; v0.6.1 doesn't ask, and starts crawling now). Until you answer, Lodestar contacts nobody on the BitTorrent network.
 
@@ -544,7 +549,7 @@ To read the notice again later, open **More** → **About**. The **Legal** secti
 
 After an update from v0.5.1, Lodestar shows the notice once more, because it has changed since. The same goes for v0.5.1's release candidates. Read it and select **I have read it, continue**. It shows again only when a later version changes the notice in substance. Apps that use an API key or a feed link keep working meanwhile.
 
-**Newer than v0.6.1:** when the notice shows again, it opens on the same summary as in setup. Select **Read the full Legal Notice** and read it. Then select **I have read the Legal Notice**, and **Continue**.
+**Newer than v0.6.1:** the notice has changed again, so an update from v0.6.1 shows it once more too. It then opens on the same summary as in setup. Select **Read the full Legal Notice** and read it. Then select **I have read the Legal Notice**, and **Continue**.
 
 > [!NOTE]
 > **Worked example**
@@ -560,7 +565,7 @@ After an update from v0.5.1, Lodestar shows the notice once more, because it has
 > **Key takeaways**
 > - Map **Data** to a pool path such as `/mnt/cache/appdata/lodestar`.
 > - Give Lodestar a **PUID** only it uses, such as `1500`, keep **PGID** `100`, and never use `0`.
-> - Create the admin password straight after the first start.
+> - Create the admin password straight after the first start. Make it long and random: at least 16 characters.
 
 <!-- nav:start -->
 ---
