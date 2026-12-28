@@ -702,6 +702,26 @@ impl Kept {
         Ok(())
     }
 
+    /// Deletes the journal's rows from before `before` in `conn`, but for
+    /// those the pass didn't know.
+    fn let_go(&self, conn: &mut Connection, before: i64) -> rusqlite::Result<()> {
+        let tx = crate::begin_write(conn)?;
+        {
+            let mut old = tx.prepare("SELECT hash, at FROM snapshot_deletions WHERE at < ?1")?;
+            let rows: Vec<([u8; 20], i64)> = old
+                .query_map([before], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut delete = tx.prepare("DELETE FROM snapshot_deletions WHERE hash = ?1")?;
+            for row in rows.iter().filter(|row| self.settled(row)) {
+                delete.execute([&row.0[..]])?;
+            }
+        }
+        let keys = crate::pair_use::gone_keys(&tx, before)?;
+        let settled = keys.iter().filter(|k| self.settled_gone(k));
+        crate::pair_use::drop_gone_keys(&tx, settled, before)?;
+        tx.commit()
+    }
+
     fn knows(&self, row: &([u8; 20], i64)) -> bool {
         use std::hash::BuildHasher;
         self.deleted.contains(&self.hasher.hash_one(row))
@@ -1264,10 +1284,14 @@ impl Store {
             } else {
                 cutoff
             };
-            let cleared = self
-                .conn
-                .execute("DELETE FROM snapshot_deletions WHERE at < ?1", [before])
-                .and_then(|_| crate::pair_use::drop_gone(&self.conn, before));
+            let cleared = match &self.snapshot_marks.4 {
+                // A backup under way may need what came late.
+                Some(known) if blocked => known.let_go(&mut self.conn, before),
+                _ => self
+                    .conn
+                    .execute("DELETE FROM snapshot_deletions WHERE at < ?1", [before])
+                    .and_then(|_| crate::pair_use::drop_gone(&self.conn, before)),
+            };
             match cleared {
                 Ok(()) if !blocked => self.snapshot_marks.4 = Some(Kept::nothing(before)),
                 Ok(()) => {}
@@ -6470,6 +6494,48 @@ mod tests {
         assert_eq!(store.purge_snapshots(T + 3_600, 0).torrents, 1);
     }
 
+    /// While a backup is under way and there's no snapshot yet, the journal's
+    /// oldest rows go, but for one that came late: the backup is looked at
+    /// for it once it's there.
+    #[test]
+    fn a_late_row_waits_for_a_backup_under_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, db) = live(dir.path());
+        assert_eq!(store.purge_snapshots(T, 0), PurgeReport::default());
+        let partial =
+            backups::folder(&db).join(format!("{}{STAMP}{}", backups::PREFIX, backups::PARTIAL));
+        std::fs::create_dir_all(&partial).unwrap();
+        let held = hold_as_backup(&partial);
+        let gone = |s: &Store| crate::pair_use::gone(s.connection()).unwrap().len();
+        let put = |s: &Store, at: i64| {
+            journal_row(s, [1; 20], at);
+            let c = s.connection();
+            c.execute(
+                "INSERT INTO settings (key, value) VALUES ('pairs.gone:' || ?1 || ':a', ?2)",
+                params![at, &[7u8; 20][..]],
+            )
+            .unwrap();
+        };
+        put(&store, 0);
+        store.purge_snapshots(T + 3_600, 0);
+        assert_eq!(journal(&store), [([1; 20], 0)]);
+        assert_eq!(gone(&store), 1);
+        store
+            .connection()
+            .execute_batch(
+                "DELETE FROM snapshot_deletions;
+                 DELETE FROM settings WHERE key LIKE 'pairs.gone:%';",
+            )
+            .unwrap();
+        // One that came in time goes at the journal's age.
+        put(&store, T + 60);
+        store.purge_snapshots(T + 60 + JOURNAL_SECS, 0);
+        assert_eq!((journal(&store).len(), gone(&store)), (1, 1));
+        store.purge_snapshots(T + 61 + JOURNAL_SECS, 0);
+        assert_eq!((journal(&store).len(), gone(&store)), (0, 0));
+        drop(held);
+    }
+
     /// A late row that can't be dated again stays, and the next pass tries
     /// again.
     #[test]
@@ -6484,6 +6550,14 @@ mod tests {
         stamp(&store, 0);
         store
             .connection()
+            .execute(
+                "INSERT INTO settings (key, value) VALUES ('pairs.gone:0:a', ?1)",
+                [&[7u8; 20][..]],
+            )
+            .unwrap();
+        let gone = |s: &Store| crate::pair_use::gone(s.connection()).unwrap();
+        store
+            .connection()
             .execute_batch(
                 "CREATE TEMP TRIGGER refuse BEFORE UPDATE ON main.snapshot_deletions
                  BEGIN SELECT RAISE(ABORT, 'refused'); END",
@@ -6493,6 +6567,7 @@ mod tests {
             let r = store.purge_snapshots(now + n * 3_600, 0);
             assert_eq!((r.torrents, r.warnings.len()), (0, 1), "{:?}", r.warnings);
             assert_eq!(journal(&store), [([1; 20], 0)]);
+            assert_eq!(gone(&store), [([7; 20], 0)]);
         }
         store
             .connection()
@@ -6500,6 +6575,7 @@ mod tests {
             .unwrap();
         let r = store.purge_snapshots(now + 3 * 3_600, 0);
         assert_eq!((r.torrents, r.warnings.len()), (1, 0));
+        assert_eq!(gone(&store), [([7; 20], now + 3 * 3_600)]);
     }
 
     /// A pass while the clock is set back leaves no mark ahead of it, also

@@ -1404,6 +1404,21 @@ async fn a_purge_stops_the_source_survives_a_crash_and_finishes_when_run_again()
         ["api_key"],
         "not finished"
     );
+    // A deletion the journal holds, dated long before any snapshot.
+    let journalled = |s: &Store| -> i64 {
+        s.connection()
+            .query_row("SELECT count(*) FROM snapshot_deletions", [], |r| r.get(0))
+            .unwrap()
+    };
+    let journal = |s: &Store| {
+        s.connection()
+            .execute(
+                "INSERT INTO snapshot_deletions (hash, at) VALUES (zeroblob(20), 0)",
+                [],
+            )
+            .unwrap();
+    };
+    journal(&check);
     drop(check);
 
     // After a restart it stays off, says so, and can't be enabled yet.
@@ -1427,7 +1442,16 @@ async fn a_purge_stops_the_source_survives_a_crash_and_finishes_when_run_again()
     while let Some(from) = cursor {
         cursor = control.purge_step(id, from).await.unwrap().next;
     }
+    // The writer's own first pass lets the journal go. What comes after it
+    // is for the writer's next: the purge's pass leaves it.
+    let store = control.store();
+    until("the writer's first pass", || {
+        journalled(&store.lock().unwrap()) == 0
+    })
+    .await;
+    journal(&store.lock().unwrap());
     control.finish_purge(id).await.unwrap();
+    assert_eq!(journalled(&store.lock().unwrap()), 1);
     let view = &control.sources().unwrap()[0];
     assert!(!view.purge_pending);
     assert_eq!(view.state, SourceState::Purged);

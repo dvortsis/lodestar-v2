@@ -81,7 +81,8 @@ pub(crate) fn record_removal(tx: &Connection, job: JobKey) -> rusqlite::Result<(
 }
 
 /// The removals the snapshot on `conn` is due: those recorded that `before`
-/// says are for it, and the jobs to look for in `live`.
+/// says are for it, and the jobs without such a record to look for in
+/// `live`.
 pub(super) fn due<'a>(
     conn: &Connection,
     live: Option<&Connection>,
@@ -98,7 +99,7 @@ pub(super) fn due<'a>(
         && has_table(conn, "import_candidates")?
     {
         for job in gone_live(conn, live)? {
-            if !records.imports.iter().any(|(j, _)| *j == job) {
+            if !(records.imports.iter()).any(|&(j, at)| j == job && before(at)) {
                 out.push(Due::ImportGone { job });
             }
         }
@@ -741,6 +742,44 @@ mod tests {
             let r = store.purge_snapshots(T + 2 * DAY + 1, 0);
             assert!(r.purged.is_empty(), "{:?}", r.purged);
         }
+    }
+
+    /// A record dated too early to be for a snapshot leaves it to the
+    /// comparison.
+    #[test]
+    fn a_record_dated_too_early_leaves_it_to_the_comparison() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, db) = live(dir.path());
+        scene(store.connection());
+        let snap = take(&store, &db);
+        remove(&mut store, 1, 100);
+        let c = store.connection();
+        let dated = c
+            .execute(
+                "UPDATE settings SET value = ?1 WHERE key LIKE 'imports.removed.%'",
+                [T - 3 * DAY],
+            )
+            .unwrap();
+        assert_eq!(dated, 1);
+        c.execute("UPDATE snapshot_deletions SET at = ?1", [T])
+            .unwrap();
+        pass(&mut store, T + DAY);
+        assert_eq!(held(&snap), AFTER);
+    }
+
+    /// The record is kept as long as a snapshot it could be for.
+    #[test]
+    fn a_removals_record_goes_with_the_last_snapshot_it_could_be_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _db) = live(dir.path());
+        scene(store.connection());
+        remove(&mut store, 1, 100);
+        let key = format!("{REMOVED_KEY}{ONE}");
+        let at = number(store.connection(), &key).unwrap().unwrap();
+        pass(&mut store, at + super::super::JOURNAL_SECS);
+        assert_eq!(number(store.connection(), &key).unwrap(), Some(at));
+        pass(&mut store, at + super::super::JOURNAL_SECS + 1);
+        assert_eq!(number(store.connection(), &key).unwrap(), None);
     }
 
     /// The record is written when a removal reaches its end, by a second run
