@@ -2145,7 +2145,7 @@ impl Control {
             };
             let mut own = Store::open(&path, config)?;
             // Filter hits age out on the writer's own tick, not here.
-            let report = own.purge_snapshots(now, i64::MIN);
+            let report = own.purge_snapshots_once(now, i64::MIN);
             Ok::<_, SourceError>((report.purged.len() as u64, report.unfinished() as u64))
         })
         .await

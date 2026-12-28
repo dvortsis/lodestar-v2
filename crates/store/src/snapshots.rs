@@ -51,8 +51,11 @@
 //! schema doesn't hold them back (this build can never purge it, and it
 //! expires at 90 days like the rest); a failed unlink does, and one whose
 //! purge failed, or whose pair records a pass had no time for, holds back
-//! the rows since its last whole pass. A snapshot's own journal, copied with it and added to by its purge,
-//! follows: a row goes once the live store has let go of it.
+//! the rows since its last whole pass. A row that turns up dated before the
+//! last pass, as after the clock was set back, is dated again ([`Kept`]),
+//! so it's looked up like a new one. A snapshot's own journal, copied with
+//! it and added to by its purge, follows: a row goes once the live store
+//! has let go of it.
 //!
 //! Writes use `secure_delete` and the WAL, then a TRUNCATE checkpoint and
 //! a switch back to the rollback journal, so no pre-image of a purged page
@@ -105,7 +108,8 @@ const RECHECK_MARGIN: i64 = 600;
 /// A full pass runs at least this often, and whenever the clock went back
 /// since the last pass: a hold recorded with a time older than the last
 /// pass less [`RECHECK_MARGIN`] (the clock stepped back, or the machine
-/// slept between reading the time and committing) is still found.
+/// slept between reading the time and committing) is still found. For a
+/// deletion journalled so, the next pass does ([`Kept`]).
 const FULL_EVERY: i64 = 86_400;
 
 /// How long opening a snapshot waits for a lock. Nothing else should hold
@@ -621,17 +625,97 @@ impl PurgeReport {
 /// ([`PurgeReport::stuck`]). The third, for a snapshot whose claims every
 /// pass that looked since found uncheckable for a lasting reason, when that
 /// was first seen ([`CONFIRM_SECS`]). A pass that returns before looking
-/// at any snapshot clears it. Last, for the one snapshot (with when it was
-/// taken) a pass's time ran out on, how far the walk over what its pair
+/// at any snapshot clears it. The fourth, for the one snapshot (with when
+/// it was taken) a pass's time ran out on, how far the walk over what its pair
 /// records are used for got ([`crate::pair_use::Follow`]): it holds them
-/// all, so there's one at a time.
+/// all, so there's one at a time. Last, what the last pass left of the
+/// deletion journal's older rows ([`Kept`]), and whether the store does one
+/// pass alone ([`Store::purge_snapshots_once`]).
 #[derive(Debug, Default)]
 pub(crate) struct Marks(
     HashMap<PathBuf, Mark>,
     HashMap<PathBuf, (i64, &'static str)>,
     HashMap<PathBuf, Sighting>,
     Option<(PathBuf, Option<i64>, crate::pair_use::Walk)>,
+    Option<Kept>,
+    bool,
 );
+
+/// What a pass knew of the deletion journal's rows from before `before` that
+/// it left there: a row from before it that isn't among these came after the
+/// pass, from a clock set back since.
+#[derive(Debug)]
+pub(crate) struct Kept {
+    before: i64,
+    hasher: std::hash::RandomState,
+    /// Hashed, as there can be many: `(hash, at)`.
+    deleted: HashSet<u64>,
+    gone: HashSet<String>,
+}
+
+impl Kept {
+    /// After a pass that left no row from before `before`.
+    fn nothing(before: i64) -> Kept {
+        Kept {
+            before,
+            hasher: std::hash::RandomState::new(),
+            deleted: HashSet::new(),
+            gone: HashSet::new(),
+        }
+    }
+
+    /// Dates the rows of `live` the pass didn't know `now`, there and in the
+    /// journal of `conn`: every snapshot then looks them up in this pass,
+    /// whenever it was taken, and none goes before the next.
+    fn redate(&self, conn: &mut Connection, live: &mut Live, now: i64) -> rusqlite::Result<()> {
+        let deleted: Vec<usize> = (live.deleted.iter().enumerate())
+            .filter(|(_, row)| row.1 < self.before && !self.knows(row))
+            .map(|(i, _)| i)
+            .collect();
+        let gone: Vec<String> = (live.gone_keys.iter())
+            .filter(|k| crate::pair_use::gone_at(k) < self.before && !self.gone.contains(*k))
+            .cloned()
+            .collect();
+        if deleted.is_empty() && gone.is_empty() {
+            return Ok(());
+        }
+        let tx = crate::begin_write(conn)?;
+        for &i in &deleted {
+            let (hash, at) = &live.deleted[i];
+            tx.prepare_cached("UPDATE snapshot_deletions SET at = ?3 WHERE hash = ?1 AND at = ?2")?
+                .execute(params![&hash[..], at, now])?;
+        }
+        let mut dated = Vec::new();
+        for k in &gone {
+            dated.push(crate::pair_use::redate_gone(&tx, k, now)?);
+        }
+        let values = crate::pair_use::gone(&tx)?;
+        tx.commit()?;
+        for i in deleted {
+            live.deleted[i].1 = now;
+        }
+        for k in &gone {
+            live.gone_keys.remove(k);
+        }
+        live.gone_keys.extend(dated);
+        live.gone = values;
+        Ok(())
+    }
+
+    fn knows(&self, row: &([u8; 20], i64)) -> bool {
+        use std::hash::BuildHasher;
+        self.deleted.contains(&self.hasher.hash_one(row))
+    }
+
+    /// Whether the pass knew a row, or it's dated since.
+    fn settled(&self, row: &([u8; 20], i64)) -> bool {
+        row.1 >= self.before || self.knows(row)
+    }
+
+    fn settled_gone(&self, key: &String) -> bool {
+        crate::pair_use::gone_at(key) >= self.before || self.gone.contains(key)
+    }
+}
 
 /// When a lasting error was first seen: the wall clock, which can step,
 /// and the monotonic clock the one-hour wait is measured on.
@@ -843,6 +927,27 @@ impl Live {
         })
     }
 
+    /// Deletes the journal's rows from before `before` in `conn`: those
+    /// read, so none that came since.
+    fn let_go(&self, conn: &mut Connection, before: i64) -> rusqlite::Result<()> {
+        let old = |at: i64| at < before;
+        if !(self.deleted.iter().any(|(_, at)| old(*at))
+            || (self.gone_keys.iter()).any(|k| old(crate::pair_use::gone_at(k))))
+        {
+            return Ok(());
+        }
+        let tx = crate::begin_write(conn)?;
+        {
+            let mut delete =
+                tx.prepare_cached("DELETE FROM snapshot_deletions WHERE hash = ?1 AND at = ?2")?;
+            for (hash, at) in self.deleted.iter().filter(|(_, at)| old(*at)) {
+                delete.execute(params![&hash[..], at])?;
+            }
+        }
+        crate::pair_use::drop_gone_keys(&tx, self.gone_keys.iter(), before)?;
+        tx.commit()
+    }
+
     fn read_holds(
         conn: &Connection,
         since: i64,
@@ -926,6 +1031,16 @@ impl Store {
     /// store or a read-only connection.
     pub fn purge_snapshots(&mut self, now: i64, hits_before: i64) -> PurgeReport {
         self.purge_snapshots_at(now, hits_before, Instant::now())
+    }
+
+    /// One pass by a store opened for it, beside the writer's: it looks up
+    /// everything, but lets nothing of the deletion journal go. Only the
+    /// writer's passes know which of its rows came late ([`Kept`]).
+    pub fn purge_snapshots_once(&mut self, now: i64, hits_before: i64) -> PurgeReport {
+        self.snapshot_marks.5 = true;
+        let report = self.purge_snapshots(now, hits_before);
+        self.snapshot_marks.5 = false;
+        report
     }
 
     /// [`purge_snapshots`](Store::purge_snapshots) with the monotonic clock
@@ -1031,9 +1146,12 @@ impl Store {
                 return report;
             }
         };
+        // One ahead of the clock says nothing, now or once the clock has
+        // caught up with it: what's journalled until then may be dated
+        // before it.
         self.snapshot_marks
             .0
-            .retain(|path, _| all.iter().any(|s| &s.path == path));
+            .retain(|path, m| m.through <= now && all.iter().any(|s| &s.path == path));
         self.snapshot_marks
             .1
             .retain(|path, _| all.iter().any(|s| &s.path == path));
@@ -1104,19 +1222,6 @@ impl Store {
                 report.expired.push(snap);
             }
         }
-        if let Err(e) = self.conn.execute(
-            "DELETE FROM snapshot_deletions WHERE at < ?1",
-            [now.saturating_sub(JOURNAL_SECS)],
-        ) {
-            report.warnings.push(format!(
-                "dropping old snapshot deletion evidence failed: {e}"
-            ));
-        }
-        if let Err(e) = crate::pair_use::drop_gone(&self.conn, now.saturating_sub(JOURNAL_SECS)) {
-            report.warnings.push(format!(
-                "dropping old evidence of dropped records failed: {e}"
-            ));
-        }
         // A purge older than every snapshot it could match is done with.
         for prefix in [crate::sources::PURGED_KEY, imports::REMOVED_KEY] {
             if let Err(e) = self.conn.execute(
@@ -1151,19 +1256,28 @@ impl Store {
         else {
             // No snapshot left to hold a deletion, unless an unlink failed.
             self.snapshot_marks.2.clear();
-            if !blocked
-                && let Err(e) = self
-                    .conn
-                    .execute("DELETE FROM snapshot_deletions WHERE at < ?1", [cutoff])
-                    .and_then(|_| crate::pair_use::drop_gone(&self.conn, cutoff))
-            {
-                report
+            if self.snapshot_marks.5 {
+                return report;
+            }
+            let before = if blocked {
+                now.saturating_sub(JOURNAL_SECS)
+            } else {
+                cutoff
+            };
+            let cleared = self
+                .conn
+                .execute("DELETE FROM snapshot_deletions WHERE at < ?1", [before])
+                .and_then(|_| crate::pair_use::drop_gone(&self.conn, before));
+            match cleared {
+                Ok(()) if !blocked => self.snapshot_marks.4 = Some(Kept::nothing(before)),
+                Ok(()) => {}
+                Err(e) => report
                     .warnings
-                    .push(format!("clearing snapshot deletion evidence failed: {e}"));
+                    .push(format!("clearing snapshot deletion evidence failed: {e}")),
             }
             return report;
         };
-        let live = match Live::read(&self.conn, since, self.config.pair_key.as_ref()) {
+        let mut live = match Live::read(&self.conn, since, self.config.pair_key.as_ref()) {
             Ok(l) => l,
             Err(e) => {
                 report.warnings.push(format!(
@@ -1175,6 +1289,25 @@ impl Store {
                 return report;
             }
         };
+        // A row dated before the last pass that it didn't know may have been
+        // looked up in no snapshot. Before the journal's old rows go, as it
+        // can be dated as old as those. If it can't be dated again, nothing
+        // goes this pass.
+        let known = self.snapshot_marks.4.take();
+        if let Some(known) = &known
+            && let Err(e) = known.redate(&mut self.conn, &mut live, now)
+        {
+            blocked = true;
+            (report.warnings).push(format!("dating late deletion evidence failed: {e}"));
+        } else if !self.snapshot_marks.5 {
+            // Those no snapshot can match any more.
+            let old = now.saturating_sub(JOURNAL_SECS);
+            if let Err(e) = live.let_go(&mut self.conn, old) {
+                report.warnings.push(format!(
+                    "dropping old snapshot deletion evidence failed: {e}"
+                ));
+            }
+        }
         // One time budget for the claims deletes across the pass, drawn down
         // only by them (the other purges have their own, below); and a
         // different snapshot first each hour, so a backlog in one can't
@@ -1402,35 +1535,43 @@ impl Store {
             );
         }
         // Every snapshot that could hold them has lost the rows from before
-        // its last whole pass; one that failed, or ran out of time, holds
-        // those since. A row added or moved forward meanwhile (by time), or
-        // recorded since the cutoff, stays.
+        // its last whole pass (a late row is dated again above). One that
+        // failed, or ran out of time, holds those since. A row added or
+        // moved forward meanwhile (by time), or recorded since the cutoff,
+        // stays.
         let cutoff = holding
             .iter()
             .map(|s| self.snapshot_marks.through(s, now))
             .fold(cutoff, |to, through| {
                 to.min(through.saturating_sub(RECHECK_MARGIN))
             });
-        if !blocked {
-            let acknowledged = (|| -> rusqlite::Result<()> {
-                let tx = crate::begin_write(&mut self.conn)?;
-                {
-                    let mut delete = tx.prepare_cached(
-                        "DELETE FROM snapshot_deletions WHERE hash = ?1 AND at = ?2",
-                    )?;
-                    for (hash, at) in live.deleted.iter().filter(|(_, at)| *at < cutoff) {
-                        delete.execute(params![&hash[..], at])?;
-                    }
-                }
-                crate::pair_use::drop_gone_keys(&tx, live.gone_keys.iter(), cutoff)?;
-                tx.commit()
-            })();
-            if let Err(e) = acknowledged {
-                report.warnings.push(format!(
+        let mut let_go = i64::MIN;
+        if !blocked && !self.snapshot_marks.5 {
+            match live.let_go(&mut self.conn, cutoff) {
+                Ok(()) => let_go = cutoff,
+                Err(e) => report.warnings.push(format!(
                     "acknowledging snapshot deletion evidence failed: {e}"
-                ));
+                )),
             }
         }
+        // Rows a pass read but couldn't date again stay unknown.
+        let before = now.saturating_sub(RECHECK_MARGIN);
+        let hasher = std::hash::RandomState::new();
+        let knew = known.as_ref();
+        self.snapshot_marks.4 = Some(Kept {
+            before,
+            deleted: (live.deleted.iter())
+                .filter(|row| (let_go..before).contains(&row.1))
+                .filter(|row| knew.is_none_or(|k| k.settled(row)))
+                .map(|row| std::hash::BuildHasher::hash_one(&hasher, row))
+                .collect(),
+            hasher,
+            gone: (live.gone_keys.iter())
+                .filter(|k| (let_go..before).contains(&crate::pair_use::gone_at(k)))
+                .filter(|k| knew.is_none_or(|n| n.settled_gone(k)))
+                .cloned()
+                .collect(),
+        });
         report
     }
 }
@@ -6172,6 +6313,238 @@ mod tests {
             ..snap
         };
         assert_eq!(marks.through(&other, T + 9), i64::MIN);
+    }
+
+    /// A row journalled with a time from before the last pass, as after the
+    /// clock was set back and forward again, is looked up in every snapshot
+    /// before it goes: the deletion's and the dropped pair's. It's dated
+    /// again once, not each pass.
+    #[test]
+    fn a_row_dated_behind_the_last_pass_is_looked_up_first() {
+        let h = |n: u8| [n; 20];
+        let now = T + DAY;
+        // Two hours behind, before the snapshots' own time, and older than
+        // the journal goes back; also with another snapshot that can't be
+        // read, which holds the journal back.
+        for (behind, locked) in [now - 3_600, T - 3 * DAY, 0]
+            .into_iter()
+            .flat_map(|b| [(b, false), (b, true)])
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut store, db) = live(dir.path());
+            for n in [1, 2] {
+                insert_torrent(store.connection(), i64::from(n), h(n), "t");
+            }
+            let pair = [h(0x71), h(0x72)];
+            crate::pairs::record(store.connection(), &pair).unwrap();
+            let snap = take(&store, &db, Plan::KNOWN_THROUGH + 1, T);
+            let other = take(&store, &db, Plan::KNOWN_THROUGH + 2, T);
+            let lock = Connection::open(&other).unwrap();
+            if locked {
+                lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
+            }
+            let warned = usize::from(locked);
+            let mut hour = 0;
+            let mut pass = |store: &mut Store| {
+                let at = now + 3_600 * hour;
+                hour += 1;
+                (at, store.purge_snapshots(at, 0))
+            };
+            let ks = |c: &Connection| -> Vec<Vec<u8>> {
+                let mut stmt = c.prepare("SELECT k FROM swarm_pair_keys").unwrap();
+                let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+                rows.collect::<rusqlite::Result<_>>().unwrap()
+            };
+            store.delete_torrents(&[h(1)]).unwrap();
+            stamp(&store, T + 1);
+            // What a snapshot that can't be read holds back.
+            let mut held = Vec::new();
+            if locked {
+                held.push((h(1), T + 1));
+            }
+            for torrents in [2 - warned, 0] {
+                let (_, r) = pass(&mut store);
+                assert_eq!((r.torrents, r.warnings.len()), (torrents, warned));
+                assert_eq!(journal(&store), held);
+            }
+
+            store.delete_torrents(&[h(2)]).unwrap();
+            let c = store.connection();
+            c.execute(
+                "UPDATE snapshot_deletions SET at = ?1 WHERE hash = ?2",
+                params![behind, &h(2)[..]],
+            )
+            .unwrap();
+            let gone = ks(c).concat();
+            assert_eq!(gone.len(), 40);
+            c.execute("DELETE FROM swarm_pair_keys", []).unwrap();
+            c.execute(
+                "INSERT INTO settings (key, value) VALUES ('pairs.gone:' || ?1 || ':a', ?2)",
+                params![behind, gone],
+            )
+            .unwrap();
+            let gone = |s: &Store| -> Vec<i64> {
+                let rows = crate::pair_use::gone(s.connection()).unwrap();
+                rows.into_iter().map(|(_, at)| at).collect()
+            };
+            let (at, r) = pass(&mut store);
+            assert_eq!((r.torrents, r.warnings.len()), (2 - warned, warned));
+            assert!(ks(&Connection::open(&snap).unwrap()).is_empty());
+            held.push((h(2), at));
+            assert_eq!(journal(&store), held, "{behind}");
+            assert_eq!(gone(&store), [at, at], "{behind}");
+            for _ in 0..2 {
+                let (_, r) = pass(&mut store);
+                assert_eq!((r.torrents, r.warnings.len()), (0, warned));
+                let left = if locked { &held[..] } else { &[] };
+                assert_eq!(journal(&store), left, "known since");
+                assert_eq!(gone(&store), vec![at; 2 * warned]);
+            }
+
+            if locked {
+                lock.execute_batch("ROLLBACK").unwrap();
+            }
+            drop(lock);
+            let (_, r) = pass(&mut store);
+            assert_eq!((r.torrents, r.warnings.len()), (2 * warned, 0));
+            assert!(ks(&Connection::open(&other).unwrap()).is_empty());
+            assert_eq!(journal(&store), []);
+            assert!(gone(&store).is_empty());
+        }
+    }
+
+    /// A store's one pass beside the writer's looks everything up, but the
+    /// journal stays for the writer's, which knows what came late.
+    #[test]
+    fn one_pass_alone_lets_nothing_of_the_journal_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, db) = live(dir.path());
+        for n in 1..=3 {
+            insert_torrent(store.connection(), i64::from(n), [n; 20], "t");
+        }
+        take(&store, &db, 10, T);
+        let now = T + DAY;
+        assert_eq!(store.purge_snapshots(now, 0), PurgeReport::default());
+        let rows = [
+            ([1; 20], 0),
+            ([2; 20], T - 3 * DAY),
+            ([3; 20], now - 2 * RECHECK_MARGIN),
+        ];
+        store.delete_torrents(&rows.map(|(h, _)| h)).unwrap();
+        for (h, at) in rows {
+            let c = store.connection();
+            c.execute(
+                "UPDATE snapshot_deletions SET at = ?1 WHERE hash = ?2",
+                params![at, &h[..]],
+            )
+            .unwrap();
+        }
+        let mut own = Store::open(&db, StoreConfig::default()).unwrap();
+        let r = own.purge_snapshots_once(now + 60, 0);
+        assert_eq!((r.torrents, r.unfinished()), (1, 0));
+        assert_eq!(journal(&store), rows);
+        drop(own);
+        let r = store.purge_snapshots(now + 3_600, 0);
+        assert_eq!((r.torrents, r.unfinished()), (2, 0));
+        store.purge_snapshots(now + 7_200, 0);
+        assert_eq!(journal(&store), []);
+        // With no snapshot left, too.
+        assert!(remove_any(&list(&db).unwrap()[0]).1.is_empty());
+        journal_row(&store, [4; 20], T);
+        let mut own = Store::open(&db, StoreConfig::default()).unwrap();
+        own.purge_snapshots_once(now + 7_260, 0);
+        assert_eq!(journal(&store), [([4; 20], T)]);
+    }
+
+    /// A pass that finds no snapshot knows what it left as well: a row that
+    /// comes late after it is looked up in the first snapshot taken since.
+    #[test]
+    fn a_late_row_after_a_pass_with_no_snapshot_is_looked_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, db) = live(dir.path());
+        insert_torrent(store.connection(), 1, [1; 20], "t");
+        assert_eq!(store.purge_snapshots(T, 0), PurgeReport::default());
+        take(&store, &db, 10, T + 60);
+        store.delete_torrents(&[[1; 20]]).unwrap();
+        stamp(&store, T - 3 * DAY);
+        assert_eq!(store.purge_snapshots(T + 3_600, 0).torrents, 1);
+    }
+
+    /// A late row that can't be dated again stays, and the next pass tries
+    /// again.
+    #[test]
+    fn a_late_row_that_cant_be_dated_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, db) = live(dir.path());
+        insert_torrent(store.connection(), 1, [1; 20], "t");
+        take(&store, &db, 10, T);
+        let now = T + DAY;
+        assert_eq!(store.purge_snapshots(now, 0), PurgeReport::default());
+        store.delete_torrents(&[[1; 20]]).unwrap();
+        stamp(&store, 0);
+        store
+            .connection()
+            .execute_batch(
+                "CREATE TEMP TRIGGER refuse BEFORE UPDATE ON main.snapshot_deletions
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END",
+            )
+            .unwrap();
+        for n in 1..=2 {
+            let r = store.purge_snapshots(now + n * 3_600, 0);
+            assert_eq!((r.torrents, r.warnings.len()), (0, 1), "{:?}", r.warnings);
+            assert_eq!(journal(&store), [([1; 20], 0)]);
+        }
+        store
+            .connection()
+            .execute_batch("DROP TRIGGER refuse")
+            .unwrap();
+        let r = store.purge_snapshots(now + 3 * 3_600, 0);
+        assert_eq!((r.torrents, r.warnings.len()), (1, 0));
+    }
+
+    /// A pass while the clock is set back leaves no mark ahead of it, also
+    /// on a snapshot it can't finish: what's deleted until the clock is right
+    /// again is looked up there.
+    #[test]
+    fn a_pass_while_the_clock_is_back_leaves_no_later_mark() {
+        let h = |n: u8| [n; 20];
+        for then in ["fails", "runs out of time"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut store, db) = live(dir.path());
+            insert_torrent(store.connection(), 1, h(1), "t");
+            crate::pairs::record(store.connection(), &[h(0x71), h(0x72)]).unwrap();
+            let snap = take(&store, &db, Plan::KNOWN_THROUGH + 1, T);
+            let now = T + DAY;
+            assert_eq!(store.purge_snapshots(now, 0), PurgeReport::default());
+
+            let back = now - 7_200;
+            crate::pair_use::forget(store.connection(), &[h(0x71)]).unwrap();
+            stamp(&store, back - 60);
+            let lock = Connection::open(&snap).unwrap();
+            if then == "fails" {
+                lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
+            } else {
+                crate::pair_use::BEFORE_PAGE.set(Some(Box::new(|| true)));
+            }
+            assert_eq!(store.purge_snapshots(back, 0).unfinished(), 1, "{then}");
+            crate::pair_use::BEFORE_PAGE.set(None);
+            if then == "fails" {
+                lock.execute_batch("ROLLBACK").unwrap();
+            }
+            drop(lock);
+
+            store.delete_torrents(&[h(1)]).unwrap();
+            store
+                .connection()
+                .execute(
+                    "UPDATE snapshot_deletions SET at = ?1 WHERE hash = ?2",
+                    params![back + 60, &h(1)[..]],
+                )
+                .unwrap();
+            let r = store.purge_snapshots(now + 3_600, 0);
+            assert_eq!((r.torrents, r.unfinished()), (1, 0), "{then}");
+            assert_eq!(journal(&store), [], "{then}");
+        }
     }
 
     /// A deletion committed just after a snapshot's whole pass, though dated

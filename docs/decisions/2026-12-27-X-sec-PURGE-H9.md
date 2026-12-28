@@ -11,3 +11,4 @@ Fix for the important finding PURGE-H9 (store file). Its detail is held (`docs/s
 - **What a wrong answer could cost at the worst:** waiting records of an import, without details yet, missing after a rollback to that snapshot. Running that import again brings them back. Stored torrents aren't touched.
 - **Copies outside the data folder** aren't followed, as for a source's purge: backups written with `--to`, and copies you made.
 - **A source's purge counts each snapshot the next pass goes on with** among what it reports as left (runner), beside the problems it met. A backup whose folder can't be held is passed over without keeping the others waiting.
+- **The deletion journal keeps an entry until every snapshot has looked it up,** also when the clock was set back while Lodestar ran (runner): a pass that finds an entry dated before the last pass, which that pass didn't know, gives it the current time, so every snapshot looks it up like a new one.
