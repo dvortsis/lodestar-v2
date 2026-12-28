@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-28T03:19:40Z",
+  "updated_at": "2026-12-28T03:38:26Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-28T03:19:40Z",
+  "last_heartbeat": "2026-12-28T03:38:26Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -9536,9 +9536,9 @@
     ],
     "last_heartbeat_note": "#1846, #1847, #1848 merged; Bench 10M started by hand at 03:17Z; #1850 approved, checks running; X-sec-PURGE-H9 in review.",
     "last_green": {
-      "commit": "4444d0d8d04c0b359a5745790b5bd8aceb4b2283",
-      "at": "2026-12-28T03:19Z",
-      "note": "#1848 with every test"
+      "commit": "b323293108f91ae1b297fe6e2099038161e08936",
+      "at": "2026-12-28T03:38:26Z",
+      "note": "skills only since 4444d0d8, which ran every test"
     }
   },
   "ops": [
@@ -11940,7 +11940,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-28T03:19:40Z",
+    "updated": "2026-12-28T03:38:26Z",
     "items": [
       {
         "slot": 1,
@@ -11950,7 +11950,7 @@
         "doing": "Free: the last filter work is merged; its session is archived",
         "since": "2026-12-28T00:27:22Z",
         "owner": "runner",
-        "session": "session_01MMjhnAFX6CPmqfDsodJPEh",
+        "session": "none (archived 2026-12-28)",
         "status": "idle"
       },
       {
@@ -11966,13 +11966,14 @@
       },
       {
         "slot": 3,
-        "slice": "X-cr-balanced-rate-36h",
+        "slice": "",
         "role": "build",
         "agent": "claude",
         "doing": "Kept: the 36-hour test's tools are merged; it helps when the run starts, then compares",
         "since": "2026-12-28T00:27:22Z",
         "owner": "runner",
-        "session": "session_01MMjhnAAC7unWF5zsptM2Xj"
+        "session": "session_01MMjhnAAC7unWF5zsptM2Xj",
+        "status": "idle"
       },
       {
         "slot": 4,
