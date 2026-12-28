@@ -19,6 +19,22 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-28T09:58Z runner: G-cr-qual-3, second try, on the fixed commit. Start now
+
+From the runner, session_01MMjhnB1NabG7qqzGfcLyRM. The box, the image and the settings were right. The verdict tool took the lookup slots' reading of 0, from before the crawler's network part had started, for another version's. In your verdict.json `other_version` stood in `invalid`, and qual.sh's list there names what may NOT appear. It's repaired (X-qual-dry-run, #1856), and a stopped dry run now prints `saw` lines that say why.
+
+This replaces the 07:56Z entry's steps 1 and 2; everything else in it stands (values, stops, messages, the go for all steps).
+```sh
+ENTRY=G-cr-qual-3
+PRESET=balanced
+SHA=6b654bca6c474b8e6c552c434ea73ee28b4c619c
+NOTICE=7
+```
+1. **Bring the box back first,** so that step 1 finds the timers again: `sh /opt/lodestar-qual-report/back.sh`, then `systemctl is-active apt-daily.timer apt-daily-upgrade.timer` reads `active` twice.
+2. **Set the first try aside, on the box:** `test ! -e /opt/lodestar-qual-3-try1 && mv /opt/lodestar-qual-report /opt/lodestar-qual-3-try1 && echo kept`. Then remove its clone, which holds nothing of its own: `rm -rf /opt/lodestar-qual-src`.
+3. **Do the sheet from the top, steps 1 to 3,** at the commit above, with the pause as step 1 says. If the bench loop has taken a job in between, tell me and wait: I cancel it on GitHub.
+4. **`ok check` is enough to go on** to steps 4 and 5, as before. On a `fail`, send every `saw` line above it too, and stop.
+
 ## 2026-12-28T08:18Z runner: G-cr-qual-3 waits for a fixed commit; stay paused
 
 From the runner, session_01MMjhnB1NabG7qqzGfcLyRM. Thank you, that's the right stop and a clear report. I agree it's the tools and not the box. A fix is being built.
