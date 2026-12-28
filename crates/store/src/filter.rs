@@ -43,7 +43,7 @@ pub struct Filtered<'a> {
     pub hashes: &'a [[u8; 20]],
     pub rule: &'a str,
     /// The engine's action code, for `filter_hits`, plus [`SHADOW`] for
-    /// what a rule in shadow mode would have done.
+    /// what a rule in shadow mode would have done, and [`LISTED`].
     pub action: u8,
     pub held: Option<Held>,
     /// The sealed name, for quarantine.
@@ -82,6 +82,13 @@ pub struct FilterHit {
 /// Marks a filter hit as shadow mode: logged, not applied (§20.3).
 pub const SHADOW: u8 = 0x80;
 
+/// On [`Filtered::action`]: the decision read a source's listing (a claim
+/// or an import's record), not the torrent's own metadata. Kept beside the
+/// hold as its `listed` column, never in `filter_hits`. A decision by the
+/// hash alone reads neither, so its hold is marked only for the name
+/// sealed with it.
+pub const LISTED: u8 = 0x40;
+
 /// Hashes per query of [`Store::latest_hits`]: under SQLite's variable
 /// limit.
 pub const LATEST_HITS_CHUNK: usize = 500;
@@ -109,6 +116,15 @@ pub(crate) fn kept_hold_sql(col: &str) -> String {
     format!(
         "({col} = '{a}' OR substr({col}, 1, {n}) = '{a}+')",
         n = a.len() + 1
+    )
+}
+
+/// The quarantine rows whose expiry has passed, `?1` the time, that an
+/// expiry deletes: each hash and rule.
+pub(crate) fn expiring_sql() -> String {
+    format!(
+        "SELECT hash, rule FROM quarantine WHERE expires_at <= ?1 AND NOT {}",
+        kept_hold_sql("rule")
     )
 }
 
@@ -943,6 +959,20 @@ pub(crate) fn floor_hold_sql(col: &str) -> String {
     format!("({} OR {})", local_floor_sql(col), worker_floor_sql(col))
 }
 
+/// Whether a release that lifted the hold rows `rows` of a hash lets its
+/// pair go: not when one of them was the child-safety core's or a
+/// floor-marked list's ([`crate::pair_use::lets_go`]).
+fn pair_released(tx: &Connection, rows: &[&[crate::pairs::RowKey]]) -> Result<bool> {
+    let mut any = false;
+    for (rule, _) in rows.iter().copied().flatten() {
+        any = true;
+        if !crate::pair_use::lets_go(tx, rule)? {
+            return Ok(false);
+        }
+    }
+    Ok(any)
+}
+
 /// A release's tombstone delete: never a worker's floor report. (The
 /// locked floor's own rows are released as before; their rules refuse the
 /// key again when it's next seen, which nothing here can do for a
@@ -976,6 +1006,20 @@ fn uncover_released(
 /// ([`Filtered::adult_hold`]) in `quarantine` and `tombstones`. Reads
 /// strip it, so callers see plain rule ids.
 const ADULT_HOLD: &str = "+adult";
+
+/// A core rule's drop that read a source's listing: the condition of
+/// V30's `tombstones_listed`.
+const LISTED_DROP: &str = "listed = 1 AND substr(rule, 1, 3) = 'CS-'";
+
+/// [`Store::listed_drops`]' query, which its index answers alone, from
+/// where the page starts: `listed` is 1 by the condition.
+fn listed_drops_sql() -> String {
+    format!(
+        "SELECT hash, rule, at, 1 FROM tombstones
+         WHERE {LISTED_DROP} AND at <= ?2 AND (at < ?2 OR hash > ?1)
+         ORDER BY at DESC, hash LIMIT ?3"
+    )
+}
 
 /// The start of the child-safety core's rule ids.
 const CORE_PREFIX: &str = "CS-";
@@ -1063,6 +1107,9 @@ pub struct Quarantined {
     pub expires_at: i64,
     /// It becomes a tombstone at `expires_at` ([`Filtered::adult_hold`]).
     pub adult_hold: bool,
+    /// Whether what was judged, and the sealed name with it, came from a
+    /// source's listing ([`LISTED`]); `None` when it isn't known.
+    pub listed: Option<bool>,
 }
 
 /// One quarantine row ([`Store::quarantine_between`]), for releasing it
@@ -1083,6 +1130,8 @@ pub struct Tombstone {
     pub at: i64,
     /// Left by an adult hold's quarantine ([`Filtered::adult_hold`]).
     pub adult_hold: bool,
+    /// As [`Quarantined::listed`].
+    pub listed: Option<bool>,
 }
 
 fn hash20(v: Vec<u8>) -> Result<[u8; 20]> {
@@ -1120,11 +1169,14 @@ pub(crate) fn write_with_sigs(
     // hold time, so the key stays held under a rule that doesn't expire
     // (X-sec-S6-02-03 part 2b).
     let mut tomb = tx.prepare_cached(&format!(
-        "INSERT OR REPLACE INTO tombstones (hash, rule, at)
-         SELECT ?1, coalesce((
-             SELECT rule FROM tombstones
+        "WITH firmer AS (
+             SELECT rule, listed FROM tombstones
              WHERE hash = ?1 AND (({} > {} AND NOT {}) OR {}) AND NOT {}
-         ), ?2), ?3",
+         )
+         INSERT OR REPLACE INTO tombstones (hash, rule, at, listed)
+         SELECT ?1, coalesce((SELECT rule FROM firmer), ?2), ?3,
+                CASE WHEN EXISTS (SELECT 1 FROM firmer)
+                    THEN (SELECT listed FROM firmer) ELSE ?4 END",
         hold_rank_sql("rule"),
         hold_rank_sql("?2"),
         adult_over_drop_sql("?2", "rule", "?1", true),
@@ -1135,13 +1187,14 @@ pub(crate) fn write_with_sigs(
     // ([`hold_rank`]).
     let mut quarantine = tx.prepare_cached(&format!(
         "INSERT OR REPLACE INTO quarantine
-             (hash, rule, sealed, at, expires_at, sig, files, bytes)
+             (hash, rule, sealed, at, expires_at, sig, files, bytes, listed)
          SELECT ?1, ?2, ?3, ?4, ?5,
                 coalesce(?6, (SELECT sig FROM quarantine WHERE hash = ?1)),
                 CASE WHEN ?6 IS NULL
                     THEN (SELECT files FROM quarantine WHERE hash = ?1) ELSE ?7 END,
                 CASE WHEN ?6 IS NULL
-                    THEN (SELECT bytes FROM quarantine WHERE hash = ?1) ELSE ?8 END
+                    THEN (SELECT bytes FROM quarantine WHERE hash = ?1) ELSE ?8 END,
+                ?9
          WHERE NOT EXISTS (
              SELECT 1 FROM quarantine WHERE hash = ?1 AND {} > {}
          )",
@@ -1152,7 +1205,15 @@ pub(crate) fn write_with_sigs(
         let Some(first) = f.hashes.first() else {
             continue;
         };
-        hit.execute(params![&first[..], f.rule, f.action, f.at, f.evidence])?;
+        hit.execute(params![
+            &first[..],
+            f.rule,
+            f.action & !LISTED,
+            f.at,
+            f.evidence
+        ])?;
+        let listed =
+            f.action & LISTED != 0 && (f.sealed.is_some() || !crate::import::by_hash_rule(f.rule));
         let rule = held_rule(f.rule, f.adult_hold);
         let sig = sigs
             .iter()
@@ -1169,7 +1230,7 @@ pub(crate) fn write_with_sigs(
         for h in f.hashes {
             match f.held {
                 Some(Held::Tombstone) => {
-                    tomb.execute(params![&h[..], rule, f.at])?;
+                    tomb.execute(params![&h[..], rule, f.at, listed])?;
                 }
                 Some(Held::Quarantine) => {
                     quarantine.execute(params![
@@ -1181,6 +1242,7 @@ pub(crate) fn write_with_sigs(
                         sig.map(|p| p.sig as i64),
                         sig.and_then(|p| p.files).map(column),
                         sig.and_then(|p| p.bytes).map(column),
+                        listed,
                     ])?;
                 }
                 None => {}
@@ -1470,6 +1532,66 @@ fn keys_added(tx: &Transaction<'_>, added: &[u64], aside: Option<&SigAside>) -> 
         gate_core(tx)?;
     }
     Ok(())
+}
+
+/// Whether `c`'s holds have a place for [`LISTED`] (V30).
+pub(crate) fn has_listed(c: &Connection) -> rusqlite::Result<bool> {
+    c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('tombstones') WHERE name = 'listed')
+            AND EXISTS (SELECT 1 FROM pragma_table_info('quarantine') WHERE name = 'listed')",
+        [],
+        |r| r.get(0),
+    )
+}
+
+/// A rollback's copy takes the live store's marks for the holds it took
+/// from it, where both have a place for them (V30). `named` gives a live
+/// hold's rule as the copy names it.
+pub(crate) fn carry_listed(
+    tx: &Connection,
+    live: &Connection,
+    named: impl Fn(String) -> String,
+) -> rusqlite::Result<()> {
+    if !has_listed(tx)? || !has_listed(live)? {
+        return Ok(());
+    }
+    for table in ["tombstones", "quarantine"] {
+        let mut put = tx.prepare(&format!(
+            "UPDATE {table} SET listed = ?2 WHERE hash = ?1 AND rule = ?3 AND at = ?4"
+        ))?;
+        let mut stmt = live.prepare(&format!("SELECT hash, listed, rule, at FROM {table}"))?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            put.execute(params![
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, Option<i64>>(1)?,
+                named(r.get(2)?),
+                r.get::<_, i64>(3)?
+            ])?;
+        }
+    }
+    Ok(())
+}
+
+/// The hold a refile writes on a stored torrent, read before the torrent
+/// is deleted: [`LISTED`] when an import stored its metadata and nothing
+/// has verified it since.
+pub(crate) fn refiled_hold<'a>(tx: &Transaction<'_>, r: &Refiled<'a>) -> Result<Filtered<'a>> {
+    let mut f = r.filtered;
+    // An import a remote worker's record completed reads as verified, but
+    // this node checked nothing.
+    const UNCHECKED: i64 = crate::flags::IMPORTED | crate::flags::REMOTE_UNVERIFIED;
+    let flags: Option<i64> = tx
+        .prepare_cached("SELECT flags FROM torrents WHERE id = ?1")?
+        .query_row([r.id], |r| r.get(0))
+        .optional()?;
+    if flags.is_some_and(|f| f & UNCHECKED == UNCHECKED)
+        || crate::import::quality(tx, r.id)?
+            .is_some_and(|q| q.verification != crate::import::Verification::Verified)
+    {
+        f.action |= LISTED;
+    }
+    Ok(f)
 }
 
 /// Adds the payload signature of stored torrent `r` to `sigs` when its
@@ -1983,6 +2105,9 @@ impl Store {
         let gone = crate::pairs::release_copies(&tx, "tombstones", hash, &tomb)?;
         crate::pairs::release_copies(&tx, "quarantine", hash, &quar)?;
         uncover_released(&tx, hash, &gone, &tomb)?;
+        if pair_released(&tx, &[&tomb, &quar])? {
+            crate::pair_use::forget(&tx, std::slice::from_ref(hash))?;
+        }
         tx.commit()?;
         if n > 0 {
             self.scrub_wal();
@@ -2012,10 +2137,13 @@ impl Store {
             // would otherwise compile again for every row.
             let mut delete = tx.prepare_cached("DELETE FROM torrents WHERE id = ?1")?;
             let mut log = tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?;
+            let mut gone = Vec::new();
             for id in &ids {
+                gone.extend(crate::pair_use::hashes_of(&tx, *id)?);
                 delete.execute([id])?;
                 log.execute([id])?;
             }
+            crate::pair_use::forget(&tx, &gone)?;
         }
         tx.commit()?;
         if !ids.is_empty() {
@@ -2038,7 +2166,7 @@ impl Store {
     ) -> Result<Vec<Quarantined>> {
         let (at, hash) = before.map_or((i64::MAX, None), |(at, h)| (at, Some(h.to_vec())));
         let mut stmt = self.conn.prepare_cached(
-            "SELECT hash, rule, sealed, at, expires_at FROM quarantine
+            "SELECT hash, rule, sealed, at, expires_at, listed FROM quarantine
              WHERE ?1 IS NULL OR at < ?2 OR (at = ?2 AND hash > ?1)
              ORDER BY at DESC, hash LIMIT ?3",
         )?;
@@ -2049,11 +2177,12 @@ impl Store {
                 r.get(2)?,
                 r.get(3)?,
                 r.get(4)?,
+                r.get(5)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (hash, rule, sealed, at, expires_at) = row?;
+            let (hash, rule, sealed, at, expires_at, listed) = row?;
             let (rule, adult_hold) = split_rule(rule);
             out.push(Quarantined {
                 hash: hash20(hash)?,
@@ -2062,6 +2191,7 @@ impl Store {
                 at,
                 expires_at,
                 adult_hold,
+                listed,
             });
         }
         Ok(out)
@@ -2074,10 +2204,19 @@ impl Store {
     /// also tombstoned isn't released: the tombstone refuses it. A
     /// kept hold ([`KEPT_RULES`]) stays held, and only its sealed name goes
     /// (§2.16): it keeps its hash, rule, times and payload signature.
-    /// Returns the released hashes and how many hits were removed.
+    /// Returns the released hashes, with those paired with one, and how
+    /// many hits were removed.
     pub fn purge_filter(&mut self, now: i64, hits_before: i64) -> Result<(Vec<[u8; 20]>, usize)> {
         let tx = crate::begin_write(&mut self.conn)?;
         let mut expired = Vec::new();
+        let mut ended: Vec<([u8; 20], String)> = Vec::new();
+        {
+            let mut stmt = tx.prepare(&expiring_sql())?;
+            for row in stmt.query_map(params![now], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get(1)?)))? {
+                let (h, rule) = row?;
+                ended.push((hash20(h)?, rule));
+            }
+        }
         {
             let mut stmt = tx.prepare(&format!(
                 "SELECT hash FROM quarantine
@@ -2097,10 +2236,11 @@ impl Store {
             // drop by sizes that records its cause ([`adult_over_drop_sql`]).
             tx.execute(
                 &format!(
-                    "INSERT INTO tombstones (hash, rule, at)
-                     SELECT hash, rule, at FROM quarantine
+                    "INSERT INTO tombstones (hash, rule, at, listed)
+                     SELECT hash, rule, at, listed FROM quarantine
                      WHERE expires_at <= ?1 AND substr(rule, -length(?2)) = ?2 AND NOT {}
-                     ON CONFLICT (hash) DO UPDATE SET rule = excluded.rule, at = excluded.at
+                     ON CONFLICT (hash) DO UPDATE SET rule = excluded.rule, at = excluded.at,
+                         listed = excluded.listed
                      WHERE NOT {} OR {}",
                     kept_hold_sql("rule"),
                     local_floor_sql("tombstones.rule"),
@@ -2122,6 +2262,10 @@ impl Store {
             [now],
         )?;
         tx.execute(&expire_kept_names_sql(), [now])?;
+        // With those paired with one, which the hold covered: read before a
+        // pair goes.
+        expired.extend(crate::pairs::outside(&tx, &expired)?);
+        crate::pair_use::hold_ended(&tx, ended.iter().map(|(h, r)| (*h, r.as_str())))?;
         let hits = tx.execute("DELETE FROM filter_hits WHERE at < ?1", [hits_before])?;
         tx.commit()?;
         // Every purge scrubs (hourly on the writer), not only one that
@@ -2136,7 +2280,8 @@ impl Store {
     /// transactions of up to [`MARK_CHUNK`](crate::MARK_CHUNK) rows, so
     /// ingest isn't kept waiting, and calls `released` after each with the
     /// hashes no longer held by anything (another rule may still hold
-    /// one, as may what the row covered, [`crate::size_drops::uncover`]).
+    /// one, as may what the row covered, [`crate::size_drops::uncover`])
+    /// and those paired with one, whose pair may be gone by then.
     /// Returns how many were released.
     pub fn release_rules(
         &mut self,
@@ -2184,10 +2329,17 @@ impl Store {
                             free.push(*h);
                         }
                     }
+                    total += free.len();
+                    // With the hashes paired with them, read before a pair
+                    // goes: the hold covered those too.
+                    free.extend(crate::pairs::outside(&tx, &free)?);
+                    crate::pair_use::hold_ended(
+                        &tx,
+                        deleted.iter().map(|(h, _)| (*h, rule.as_str())),
+                    )?;
                     tx.commit()?;
                     deleted_any |= !deleted.is_empty();
                     released(&free);
-                    total += free.len();
                     if deleted.len() < crate::MARK_CHUNK {
                         break;
                     }
@@ -2343,6 +2495,7 @@ impl Store {
     pub fn release_many(&mut self, hashes: &[[u8; 20]]) -> Result<Vec<bool>> {
         let tx = self.conn.transaction()?;
         let mut had = Vec::with_capacity(hashes.len());
+        let mut ended = Vec::new();
         {
             let mut tomb = tx.prepare_cached(&release_tombstone_sql())?;
             // A kept hold is lifted only by its own release (`release`),
@@ -2367,8 +2520,12 @@ impl Store {
                         crate::size_drops::uncover(&tx, g, *at, true)?;
                     }
                 }
+                if pair_released(&tx, &[&rows.0, &rows.1])? {
+                    ended.push(*h);
+                }
             }
         }
+        crate::pair_use::forget(&tx, &ended)?;
         tx.commit()?;
         if had.iter().any(|&h| h) {
             self.scrub_wal();
@@ -2489,25 +2646,55 @@ impl Store {
         adult: bool,
         limit: usize,
     ) -> Result<Vec<Tombstone>> {
-        let (at, hash) = before.map_or((i64::MAX, None), |(at, h)| (at, Some(h.to_vec())));
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT hash, rule, at FROM tombstones
+        let sql = "SELECT hash, rule, at, listed FROM tombstones
              WHERE (?1 IS NULL OR at < ?2 OR (at = ?2 AND hash > ?1))
                AND (NOT ?4 OR substr(rule, -length(?5)) = ?5)
-             ORDER BY at DESC, hash LIMIT ?3",
-        )?;
-        let rows = stmt.query_map(params![hash, at, limit as i64, adult, ADULT_HOLD], |r| {
-            Ok((r.get::<_, Vec<u8>>(0)?, r.get(1)?, r.get(2)?))
+             ORDER BY at DESC, hash LIMIT ?3";
+        let hash = before.map(|(_, h)| h.to_vec());
+        let at = before.map_or(i64::MAX, |(at, _)| at);
+        self.tombstone_page(sql, params![hash, at, limit as i64, adult, ADULT_HOLD])
+    }
+
+    /// The child-safety core's drops that read a source's listing
+    /// ([`LISTED`]), newest first, after `before`: one page.
+    pub fn listed_drops(
+        &self,
+        before: Option<(i64, [u8; 20])>,
+        limit: usize,
+    ) -> Result<Vec<Tombstone>> {
+        let (at, hash) = before.map_or((i64::MAX, Vec::new()), |(at, h)| (at, h.to_vec()));
+        self.tombstone_page(&listed_drops_sql(), params![hash, at, limit as i64])
+    }
+
+    /// How many drops [`Store::listed_drops`] lists, and how many of them
+    /// are adult holds.
+    pub fn listed_drop_count(&self) -> Result<(u64, u64)> {
+        Ok(self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT count(*), coalesce(sum(substr(rule, -length(?1)) = ?1), 0)
+                 FROM tombstones WHERE {LISTED_DROP}"
+            ))?
+            .query_row([ADULT_HOLD], |r| {
+                Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64))
+            })?)
+    }
+
+    fn tombstone_page(&self, sql: &str, args: impl rusqlite::Params) -> Result<Vec<Tombstone>> {
+        let mut stmt = self.conn.prepare_cached(sql)?;
+        let rows = stmt.query_map(args, |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (h, rule, at) = row?;
+            let (h, rule, at, listed) = row?;
             let (rule, adult_hold) = split_rule(rule);
             out.push(Tombstone {
                 hash: hash20(h)?,
                 rule,
                 at,
                 adult_hold,
+                listed,
             });
         }
         Ok(out)
@@ -2530,17 +2717,20 @@ impl Store {
     pub fn quarantine_row(&self, hash: &[u8; 20]) -> Result<Option<Quarantined>> {
         let row = self
             .conn
-            .prepare_cached("SELECT rule, sealed, at, expires_at FROM quarantine WHERE hash = ?1")?
+            .prepare_cached(
+                "SELECT rule, sealed, at, expires_at, listed FROM quarantine WHERE hash = ?1",
+            )?
             .query_row([&hash[..]], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, Option<Vec<u8>>>(1)?,
                     r.get::<_, i64>(2)?,
                     r.get::<_, i64>(3)?,
+                    r.get(4)?,
                 ))
             })
             .optional()?;
-        Ok(row.map(|(rule, sealed, at, expires_at)| {
+        Ok(row.map(|(rule, sealed, at, expires_at, listed)| {
             let (rule, adult_hold) = split_rule(rule);
             Quarantined {
                 hash: *hash,
@@ -2549,6 +2739,7 @@ impl Store {
                 at,
                 expires_at,
                 adult_hold,
+                listed,
             }
         }))
     }
@@ -2557,18 +2748,19 @@ impl Store {
     pub fn tombstone_row(&self, hash: &[u8; 20]) -> Result<Option<Tombstone>> {
         let row = self
             .conn
-            .prepare_cached("SELECT rule, at FROM tombstones WHERE hash = ?1")?
+            .prepare_cached("SELECT rule, at, listed FROM tombstones WHERE hash = ?1")?
             .query_row([&hash[..]], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get(2)?))
             })
             .optional()?;
-        Ok(row.map(|(rule, at)| {
+        Ok(row.map(|(rule, at, listed)| {
             let (rule, adult_hold) = split_rule(rule);
             Tombstone {
                 hash: *hash,
                 rule,
                 at,
                 adult_hold,
+                listed,
             }
         }))
     }
@@ -2706,6 +2898,7 @@ impl Store {
         let tx = crate::begin_write(&mut self.conn)?;
         let mut free = Vec::new();
         let mut seen = std::collections::HashSet::new();
+        let mut ended = Vec::new();
         {
             let mut del = tx.prepare_cached(&format!(
                 "DELETE FROM quarantine WHERE hash = ?1 AND rule = ?2 AND at = ?3 AND NOT {}",
@@ -2727,9 +2920,11 @@ impl Store {
                             free.push(g);
                         }
                     }
+                    ended.push((r.hash, r.rule.as_str()));
                 }
             }
         }
+        crate::pair_use::hold_ended(&tx, ended)?;
         tx.commit()?;
         self.scrub_wal();
         Ok(free)
@@ -2924,6 +3119,24 @@ mod tests {
             .into_iter()
             .map(|t| (t.hash[0], t.rule))
             .collect()
+    }
+
+    /// The list of drops on a listing reads its own index, as it's asked.
+    #[test]
+    fn listed_drops_reads_its_index() {
+        let s = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let plan: String = s
+            .conn
+            .query_row(
+                &format!("EXPLAIN QUERY PLAN {}", listed_drops_sql()),
+                params![Vec::<u8>::new(), i64::MAX, 10],
+                |r| r.get(3),
+            )
+            .unwrap();
+        assert!(
+            plan.contains("SEARCH") && plan.contains("COVERING INDEX tombstones_listed"),
+            "{plan}"
+        );
     }
 
     /// Expiry lets go of workers' reports older than the cutoff and

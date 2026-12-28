@@ -34,6 +34,8 @@ use std::time::Instant;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::pair_use::forget_in_copy;
+
 use super::{Raw, TAKEN_MARGIN, has_table};
 use crate::Result;
 use crate::import::{Completeness, Privacy, Verification, repair};
@@ -62,6 +64,22 @@ const SCRUBBING_KEY: &str = "snapshot.source_purging.";
 pub(crate) const CHUNK: usize = 50_000;
 /// The hourly pass's time for these purges, across its snapshots.
 pub(crate) const PASS_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// [`PASS_BUDGET`], or a test's own.
+pub(super) fn budget() -> std::time::Duration {
+    #[cfg(test)]
+    if let Some(own) = BUDGET.get() {
+        return own;
+    }
+    PASS_BUDGET
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: a pass's budget on this thread.
+    pub(super) static BUDGET: std::cell::Cell<Option<std::time::Duration>> =
+        const { std::cell::Cell::new(None) };
+}
 
 /// Records a purge under `key` in `conn` (the live store's transaction),
 /// with the time it ran: the later of it and any recorded one.
@@ -206,9 +224,11 @@ pub(crate) struct Stop {
 }
 
 /// Applies `due` to the snapshot on `conn`, chunk by chunk, until done or
-/// `stop`. Returns whether any is left for the next pass.
+/// `stop`. Returns whether any is left for the next pass. `live` is the
+/// live store, asked which pairs its holds and lists reach.
 pub(crate) fn apply(
     conn: &mut Connection,
+    live: Option<&Connection>,
     due: &[Due<'_>],
     chunk: usize,
     stop: Stop,
@@ -225,7 +245,7 @@ pub(crate) fn apply(
             }
             let tx = crate::begin_write(conn)?;
             let done = match d {
-                Due::Source { plugin, at } => source_chunk(&tx, plugin, *at, chunk)?,
+                Due::Source { plugin, at } => source_chunk(&tx, live, plugin, *at, chunk)?,
                 Due::Network { network, at } => network_chunk(&tx, *network, *at, chunk)?,
                 Due::Worker { worker, at } => worker_rows(&tx, *worker, *at)?,
             };
@@ -236,6 +256,13 @@ pub(crate) fn apply(
         }
     }
     Ok(false)
+}
+
+/// Those of `keys` that are swarm hashes.
+fn hashes(keys: &[Vec<u8>]) -> Vec<[u8; 20]> {
+    (keys.iter())
+        .filter_map(|k| <[u8; 20]>::try_from(&k[..]).ok())
+        .collect()
 }
 
 /// One chunk of a tier's purge; whether it's done (and marked).
@@ -359,7 +386,13 @@ impl Schema {
 
 /// One chunk of `plugin`'s purge (recorded live at `at`); whether it's
 /// done, marker and all.
-fn source_chunk(tx: &Connection, plugin: &str, at: i64, chunk: usize) -> Result<bool> {
+fn source_chunk(
+    tx: &Connection,
+    live: Option<&Connection>,
+    plugin: &str,
+    at: i64,
+    chunk: usize,
+) -> Result<bool> {
     let id: Option<i64> = if has_table(tx, "sources")? {
         tx.query_row("SELECT id FROM sources WHERE plugin = ?1", [plugin], |r| {
             r.get(0)
@@ -390,10 +423,10 @@ fn source_chunk(tx: &Connection, plugin: &str, at: i64, chunk: usize) -> Result<
         })
         .unwrap_or((Stage::Unverified, i64::MIN));
     let last = match stage {
-        Stage::Unverified => unverified(tx, &schema, id, bit, after, chunk)?,
+        Stage::Unverified => unverified(tx, live, &schema, (id, bit), after, chunk)?,
         Stage::Claims => claims(tx, &schema, id, chunk)?,
-        Stage::Torrents => torrents(tx, &schema, id, bit, after, chunk)?,
-        Stage::Candidates => candidates(tx, &schema, plugin, after, chunk)?,
+        Stage::Torrents => torrents(tx, live, &schema, (id, bit), after, chunk)?,
+        Stage::Candidates => candidates(tx, live, &schema, plugin, after, chunk)?,
         Stage::Memberships => memberships(tx, &schema, plugin, chunk)?,
         Stage::Rest => {
             rest(tx, id)?;
@@ -448,9 +481,9 @@ fn page_end<T>(rows: &[T], chunk: usize, id: impl Fn(&T) -> i64) -> Option<i64> 
 /// id read, or `None` when the stage is done.
 fn unverified(
     tx: &Connection,
+    live: Option<&Connection>,
     schema: &Schema,
-    id: i64,
-    bit: i64,
+    (id, bit): (i64, i64),
     after: i64,
     chunk: usize,
 ) -> Result<Option<i64>> {
@@ -466,6 +499,8 @@ fn unverified(
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
+    let mut gone: Vec<Vec<u8>> = Vec::new();
+    let mut key = tx.prepare_cached("SELECT key FROM unverified_items WHERE id = ?1")?;
     let mut delete = tx.prepare_cached("DELETE FROM unverified_items WHERE id = ?1")?;
     let mut disown = tx.prepare_cached(
         "UPDATE unverified_items
@@ -479,11 +514,15 @@ fn unverified(
         }
         let rest = sources & !bit;
         match remaining(rest) {
-            None => delete.execute([item])?,
+            None => {
+                gone.push(key.query_row([item], |r| r.get(0))?);
+                delete.execute([item])?
+            }
             Some(first) if owner == id => disown.execute(params![item, rest, first])?,
             Some(_) => clear.execute(params![item, rest])?,
         };
     }
+    forget_in_copy(tx, live, &hashes(&gone))?;
     Ok(page_end(&rows, chunk, |r| r.0))
 }
 
@@ -524,9 +563,9 @@ fn rederive(tx: &Connection, schema: &Schema, ids: &[i64]) -> Result<()> {
 /// its bit, naming a remaining first source.
 fn torrents(
     tx: &Connection,
+    live: Option<&Connection>,
     schema: &Schema,
-    id: i64,
-    bit: i64,
+    (id, bit): (i64, i64),
     after: i64,
     chunk: usize,
 ) -> Result<Option<i64>> {
@@ -545,9 +584,11 @@ fn torrents(
         .collect::<rusqlite::Result<_>>()?;
     let mut delete = tx.prepare_cached("DELETE FROM torrents WHERE id = ?1")?;
     let mut clear = tx.prepare_cached("UPDATE torrents SET sources = ?2 WHERE id = ?1")?;
+    let mut gone = Vec::new();
     for &(t, sources, first) in &rows {
         let rest = sources & !bit;
         if sources & bit != 0 && rest == 0 {
+            gone.extend(crate::pair_use::hashes_of(tx, t)?);
             delete.execute([t])?;
             continue;
         }
@@ -559,6 +600,7 @@ fn torrents(
                 .execute(params![t, remaining(rest)])?;
         }
     }
+    forget_in_copy(tx, live, &gone)?;
     Ok(page_end(&rows, chunk, |r| r.0))
 }
 
@@ -570,6 +612,7 @@ const JOBS_OF: &str = "(SELECT j.id FROM import_jobs j JOIN import_sources s ON 
 /// hash and privacy without its job's text.
 fn candidates(
     tx: &Connection,
+    live: Option<&Connection>,
     schema: &Schema,
     plugin: &str,
     after: i64,
@@ -589,14 +632,18 @@ fn candidates(
         .collect::<rusqlite::Result<_>>()?;
     let mut strip =
         tx.prepare_cached("UPDATE import_candidates SET name = NULL, size = NULL WHERE id = ?1")?;
-    let mut delete = tx.prepare_cached("DELETE FROM import_candidates WHERE id = ?1")?;
+    let mut delete = tx.prepare_cached(
+        "DELETE FROM import_candidates WHERE id = ?1 RETURNING hash, substr(hash_v2, 1, 20)",
+    )?;
+    let mut gone = Vec::new();
     for &(c, privacy) in &rows {
         if privacy == Privacy::Private.code() {
             strip.execute([c])?;
         } else {
-            delete.execute([c])?;
+            gone.extend(delete.query_row([c], crate::import::candidate_hashes)?);
         }
     }
+    forget_in_copy(tx, live, &gone)?;
     Ok(page_end(&rows, chunk, |r| r.0))
 }
 
@@ -870,7 +917,7 @@ mod tests {
         let mut passes = 0;
         loop {
             passes += 1;
-            let left = apply(&mut conn, &due, 2, one).unwrap();
+            let left = apply(&mut conn, None, &due, 2, one).unwrap();
             if !left {
                 break;
             }
@@ -904,7 +951,7 @@ mod tests {
             let sources = [("nyaa".to_string(), 100)];
             let due = due_of(&conn, &sources);
             assert!(
-                !apply(&mut conn, &due, 50, Stop::default()).unwrap(),
+                !apply(&mut conn, None, &due, 50, Stop::default()).unwrap(),
                 "v{version}"
             );
             assert_eq!(held(&conn), (0, Some(100)), "v{version}");
@@ -1054,6 +1101,7 @@ mod tests {
         let ids = many_pages(&path);
         let mut conn = Connection::open(&path).unwrap();
         crate::claim_sigs::register(&conn).unwrap();
+        crate::pair_key::ensure_registered(&conn).unwrap();
         conn.pragma_update(None, "foreign_keys", true).unwrap();
         let due = [Due::Source {
             plugin: "nyaa",
@@ -1064,7 +1112,7 @@ mod tests {
             deadline: None,
         };
         let mut passes = 0;
-        while apply(&mut conn, &due, 2, one).unwrap() {
+        while apply(&mut conn, None, &due, 2, one).unwrap() {
             passes += 1;
             assert!(passes < 100);
         }
@@ -1130,7 +1178,7 @@ mod tests {
             chunks: None,
             deadline: Some(Instant::now()),
         };
-        assert!(apply(&mut conn, &due, 2, late).unwrap());
+        assert!(apply(&mut conn, None, &due, 2, late).unwrap());
         let claims: i64 = conn
             .query_row(
                 "SELECT count(*) FROM torrent_claims WHERE source_id = 1",

@@ -367,6 +367,49 @@ fn a_drop_by_sizes_stands_again_when_the_adult_row_over_it_ends() {
     }
 }
 
+/// An adult hold's row over a hybrid's drop by sizes ends, in each way a
+/// release can end it: both hashes stay refused, and the store still knows
+/// that they're one torrent's, also when only one was dropped.
+#[test]
+fn both_hashes_of_a_drop_by_sizes_stay_refused_after_an_adult_hold() {
+    let (x, y) = ([1; 20], [2; 20]);
+    for dropped in [&[x, y][..], &[x], &[y]] {
+        for way in ["release", "release_many", "release_rules"] {
+            let mut s = mem();
+            confirm(&mut s, A, SIG);
+            s.connection()
+                .execute(
+                    "INSERT INTO swarm_pair_keys (k, sealed)
+                     VALUES (pair_k(?1), pair_open(?1, ?2)), (pair_k(?2), pair_open(?2, ?1))",
+                    [&x[..], &y[..]],
+                )
+                .unwrap();
+            write(&mut s, dropped, "CS-8a", Held::Tombstone, &[SIG], 30);
+            for h in dropped {
+                adult_hold(&mut s, *h, "P-1", Held::Tombstone);
+                assert_eq!(row(&s, *h), Some(("P-1".into(), true)));
+            }
+            match way {
+                // One's release lifts the other's copy too.
+                "release" => assert!(s.release(&dropped[0]).unwrap()),
+                "release_many" => {
+                    s.release_many(dropped).unwrap();
+                }
+                _ => {
+                    s.release_rules(&["P-1".into()], |hs| assert_eq!(hs, &[] as &[[u8; 20]]))
+                        .unwrap();
+                }
+            }
+            let what = format!("{way}, {} dropped", dropped.len());
+            for h in dropped {
+                assert_eq!(row(&s, *h), Some(("CS-8a".into(), false)), "{what}");
+            }
+            assert!(held(&s, x) && held(&s, y), "{what}");
+            assert_eq!(s.swarm_partners(&[x]).unwrap(), [y], "{what}");
+        }
+    }
+}
+
 /// A drop that records no cause couldn't stand again, so no adult hold's
 /// row takes its place.
 #[test]
@@ -505,6 +548,20 @@ fn a_workers_report_stands_again_for_the_rest_of_its_time() {
             }
         }
     }
+}
+
+/// The drop by sizes that takes an entry's row says nothing of what was
+/// read: the mark that row had was of a decision by the hash.
+#[test]
+fn a_drop_that_takes_an_entrys_row_has_no_listing_mark() {
+    let mut s = mem();
+    confirm(&mut s, A, SIG);
+    confirm(&mut s, B, SIG);
+    write(&mut s, &[A], "CS-1a", Held::Tombstone, &[], 30);
+    assert_eq!(s.tombstone_row(&A).unwrap().unwrap().listed, Some(false));
+    assert!(take_back(&mut s, &[A]).is_empty());
+    let t = s.tombstone_row(&A).unwrap().unwrap();
+    assert_eq!((t.rule.as_str(), t.listed), ("CS-8a", None));
 }
 
 /// No release removes a worker's report: under a drop by sizes, or a row of

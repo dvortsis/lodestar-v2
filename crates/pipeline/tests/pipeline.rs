@@ -917,6 +917,7 @@ async fn filtered_torrents_are_held_and_never_fetched_again() {
     let q = store.quarantined(10).unwrap();
     assert_eq!(q.len(), 1);
     assert_eq!((q[0].hash, q[0].rule.as_str()), (held.0, "CS-2a"));
+    assert_eq!(q[0].listed, Some(false), "the torrent's own name");
     let sealed = q[0].sealed.as_deref().expect("a sealed name");
     assert_eq!(Sealer::new(&key).open(sealed).unwrap(), "Title 15yo lexa");
     let state = store.filter_state().unwrap();

@@ -154,6 +154,7 @@ fn a_drop_rule_added_after_import_removes_matching_candidates() {
     assert_eq!(after.phase, Phase::CompleteWithIssues);
     let tombs = store.tombstones(10).unwrap();
     assert_eq!(tombs.len(), 1);
+    assert_eq!(tombs[0].listed, Some(true), "a record's name");
     assert_eq!(tombs[0].hash, hash(1));
     let left = store.waiting_candidates(0, 10).unwrap();
     assert_eq!(left.len(), 1);

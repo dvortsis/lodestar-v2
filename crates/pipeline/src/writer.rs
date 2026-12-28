@@ -24,7 +24,7 @@ use lodestar_store::hold_sig::Payload;
 use lodestar_store::hot::flags as hot_flags;
 use lodestar_store::unverified::{Network, Promoted, RefiledUnverified};
 use lodestar_store::{
-    CohortCount, Counter, Enriched, Event, Filtered, Held, HotColumns, Inserted, Prepared,
+    CohortCount, Counter, Enriched, Event, Filtered, Held, HotColumns, Inserted, LISTED, Prepared,
     PreparedTorrent, QueuedKey, SHADOW, SourceId, Store, SwarmUpdate, Touch, WriteBatch, flags,
     swarm_flags,
 };
@@ -818,6 +818,21 @@ impl Committing {
             rules_moved: false,
             at: AtCommit::default(),
         }
+    }
+
+    /// Whether its row is an import's. A refetch's is, even when it comes
+    /// back new: kept out of the crawl's cohorts and yield. So is a torrent
+    /// cache's (SRC-13b): it never came through the crawl's funnel, live or
+    /// in a repair.
+    fn imported(&self) -> bool {
+        !(crate::in_funnel(self.lease.cohort) && self.leased)
+    }
+
+    /// Whether what it's judged on counts as a source's listing ([`LISTED`]):
+    /// an import a remote worker completed, which this node hasn't checked.
+    /// As [`Store`] reads it once it's stored.
+    fn read_listing(&self) -> bool {
+        self.imported() && self.results.torrent.flags & flags::REMOTE_UNVERIFIED != 0
     }
 
     /// A cache's admitted file from source `source`, found at `at`: the
@@ -2626,6 +2641,7 @@ impl Writer {
                         adult_hold,
                         core: matches!(d.rule, lodestar_filter::RuleRef::Core(_)),
                         sig: None,
+                        listed: false,
                     });
                     continue;
                 }
@@ -5029,6 +5045,7 @@ fn commit_holds(committing: &[Committing], written: &[usize]) -> Vec<unverified:
                 adult_hold: c.adult_hold(d),
                 core: matches!(d.rule, lodestar_filter::RuleRef::Core(_)),
                 sig: quarantine_sig(held, &c.results),
+                listed: c.read_listing(),
             })
         })
         .collect()
@@ -5124,7 +5141,9 @@ fn transaction(
             Filtered {
                 hashes: &hashes[i],
                 rule,
-                action: d.action.code() | if shadow { SHADOW } else { 0 },
+                action: d.action.code()
+                    | if shadow { SHADOW } else { 0 }
+                    | if c.read_listing() { LISTED } else { 0 },
                 held: if shadow { None } else { held(c) },
                 sealed: c.sealed.as_deref().filter(|_| !shadow),
                 evidence,
@@ -5164,14 +5183,10 @@ fn transaction(
                 } else {
                     0
                 } | marks(committing[i].verdict.as_ref())
-                    // A refetch's row is an import's, even when it comes
-                    // back new: kept out of the crawl's cohorts and yield.
-                    // So is a torrent cache's (SRC-13b): it never came
-                    // through the crawl's funnel, live or in a repair.
-                    | if crate::in_funnel(lease.cohort) && committing[i].leased {
-                        0
-                    } else {
+                    | if committing[i].imported() {
                         flags::IMPORTED
+                    } else {
+                        0
                     },
                 source: lease.source,
                 verified: true,
@@ -8707,6 +8722,8 @@ mod tests {
         sweep(&mut w).await;
         assert!(w.held.contains(&[1; 20]));
         assert!(!w.held.contains(&[2; 20]));
+        let row = w.store.as_ref().unwrap().quarantine_row(&[1; 20]);
+        assert_eq!(row.unwrap().unwrap().listed, Some(true), "an import's");
         let open = |w: &Writer| {
             let store = w.store.as_ref().unwrap();
             let job = store.import_job(job.id).unwrap().unwrap();
@@ -9274,17 +9291,31 @@ mod tests {
     /// again too.
     #[tokio::test]
     async fn an_expired_quarantine_frees_the_paired_hash() {
-        let (mut w, _) = arms_writer();
-        w.cfg.quarantine_secs = -1;
-        let other = [0x5a; 20];
-        let pair = "INSERT INTO swarm_pair_keys (k, sealed)
+        // The core's hold, whose end keeps the pair's record, and another's.
+        for rule in [None, Some("P-1")] {
+            let (mut w, _) = arms_writer();
+            w.cfg.quarantine_secs = -1;
+            let other = [0x5a; 20];
+            let pair = "INSERT INTO swarm_pair_keys (k, sealed)
                     VALUES (pair_k(?1), pair_open(?1, ?2)), (pair_k(?2), pair_open(?2, ?1))";
-        let c = w.store.as_ref().unwrap().connection();
-        c.execute(pair, [&[1u8; 20][..], &other[..]]).unwrap();
-        run_arms(&mut w).await;
-        w.held.insert(other);
-        w.purge().await;
-        assert!(!w.held.contains(&[1; 20]) && !w.held.contains(&other));
+            let c = w.store.as_ref().unwrap().connection();
+            c.execute(pair, [&[1u8; 20][..], &other[..]]).unwrap();
+            run_arms(&mut w).await;
+            w.held.insert(other);
+            if let Some(rule) = rule {
+                let c = w.store.as_ref().unwrap().connection();
+                let n = c.execute(
+                    "UPDATE quarantine SET rule = ?1 WHERE hash = ?2",
+                    (rule, &[1u8; 20][..]),
+                );
+                assert_eq!(n.unwrap(), 1);
+            }
+            w.purge().await;
+            assert!(
+                !w.held.contains(&[1; 20]) && !w.held.contains(&other),
+                "{rule:?}"
+            );
+        }
     }
 
     /// The passes that wait for the core re-judge run once it's done, and
@@ -10388,6 +10419,7 @@ mod tests {
                 adult_hold: false,
                 core: true,
                 sig: None,
+                listed: false,
             };
             // Neither loses its hold: both are written at a later try.
             w.hold_retry.queue([hold(8)]);
@@ -12004,6 +12036,72 @@ mod tests {
         assert!(store.confirm_cs(&far, 0, 200).unwrap().sigs.is_empty());
     }
 
+    /// A hold at commit says whether a source's listing was read: only for
+    /// an import that a remote worker completed, as once it's stored. The
+    /// retry of a failed commit says the same.
+    #[test]
+    fn a_hold_at_commit_marks_only_an_import_a_worker_completed() {
+        for action in [Action::Drop, Action::Quarantine] {
+            for (n, (refetch, remote)) in
+                [(false, false), (false, true), (true, false), (true, true)]
+                    .into_iter()
+                    .enumerate()
+            {
+                let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+                let dht = store.register_source("dht", "1", 0).unwrap();
+                let mut r = results_named(&format!("Synthetic Mark {n}"));
+                r.worker = if remote { WorkerId(9) } else { WorkerId::LOCAL };
+                if remote {
+                    r.torrent.flags |= flags::REMOTE_UNVERIFIED;
+                }
+                let mut c = committing(r, dht);
+                if refetch {
+                    c.lease.cohort = crate::REFETCH_COHORT;
+                }
+                c.verdict = Some(Decision {
+                    rule: RuleRef::Core(CoreRule::Cs3a),
+                    action,
+                    evidence: Vec::new(),
+                });
+                let (key, want) = (c.results.key.0, refetch && remote);
+                let batch = [c];
+                assert_eq!(commit_holds(&batch, &[])[0].listed, want, "{n}: the retry");
+                let (e, stats) = (engine(), UnverifiedStats::default());
+                let promo = Promo {
+                    engine: &e,
+                    lists_epoch: 0,
+                    core_epoch: 0,
+                    ctx: unverified::Ctx::default(),
+                    stats: &stats,
+                    mark: &|_: &Store, _: &[[u8; 20]]| {},
+                };
+                transaction(
+                    &mut store,
+                    &batch,
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    &Rows::default(),
+                    &[],
+                    0,
+                    100,
+                    100 + 86_400,
+                    None,
+                    None,
+                    &[false],
+                    &promo,
+                )
+                .unwrap();
+                let listed = match action {
+                    Action::Drop => store.tombstone_row(&key).unwrap().unwrap().listed,
+                    _ => store.quarantine_row(&key).unwrap().unwrap().listed,
+                };
+                assert_eq!(listed, Some(want), "{n}");
+            }
+        }
+    }
+
     /// The holds of a commit that failed are written again with the
     /// signature the commit would have kept.
     #[test]
@@ -12025,6 +12123,7 @@ mod tests {
         let holds = commit_holds(&[c], &[]);
         assert_eq!(holds.len(), 1);
         assert_eq!(holds[0].sig.map(|p| p.sig), Some(want.sig));
+        assert!(!holds[0].listed, "the torrent's own metadata");
         // As the retry writes each hold.
         let h = &holds[0];
         store
@@ -12131,6 +12230,7 @@ mod tests {
             adult_hold: false,
             core: true,
             sig: None,
+            listed: false,
         };
         store
             .write(&WriteBatch {
@@ -13623,6 +13723,7 @@ mod tests {
                 adult_hold: false,
                 core,
                 sig: None,
+                listed: false,
             };
             w.hold_retry.queue([hold(&[1, 2], first)]);
             for _ in 0..3 {
@@ -13684,6 +13785,7 @@ mod tests {
                 adult_hold: false,
                 core: true,
                 sig: None,
+                listed: false,
             };
             let mut q = HoldRetry::default();
             q.queue([hold(Held::Tombstone, "CS-8a")]);
@@ -13717,6 +13819,7 @@ mod tests {
                 adult_hold: false,
                 core: false,
                 sig: None,
+                listed: false,
             };
             let mut q = HoldRetry::default();
             for _ in 0..3 {
@@ -13757,6 +13860,7 @@ mod tests {
                 adult_hold: false,
                 core: false,
                 sig: None,
+                listed: false,
             };
             w.hold_retry.holds = vec![hold(stuck.key), hold(freed.key)];
             // The first hold's write always fails (a trigger takes no
@@ -13939,6 +14043,7 @@ mod tests {
                 adult_hold: false,
                 core: false,
                 sig: None,
+                listed: false,
             }]);
             w.flush_counts(&retry).await;
             assert_eq!(idle(&w), 0, "a hold waits");

@@ -402,15 +402,15 @@ pub(crate) fn hold_pair(c: &Connection, hashes: &[[u8; 20]]) -> Result<Vec<[u8; 
         match table {
             crate::pairs::Hold::Tombstone => {
                 c.execute(
-                    "INSERT OR IGNORE INTO tombstones (hash, rule, at)
-                     SELECT ?1, rule, at FROM tombstones WHERE hash = ?2",
+                    "INSERT OR IGNORE INTO tombstones (hash, rule, at, listed)
+                     SELECT ?1, rule, at, listed FROM tombstones WHERE hash = ?2",
                     params![&h[..], &src[..]],
                 )?;
             }
             crate::pairs::Hold::Quarantine => {
                 c.execute(
-                    "INSERT OR IGNORE INTO quarantine (hash, rule, sealed, at, expires_at)
-                     SELECT ?1, rule, sealed, at, expires_at FROM quarantine WHERE hash = ?2",
+                    "INSERT OR IGNORE INTO quarantine (hash, rule, sealed, at, expires_at, listed)
+                     SELECT ?1, rule, sealed, at, expires_at, listed FROM quarantine WHERE hash = ?2",
                     params![&h[..], &src[..]],
                 )?;
             }

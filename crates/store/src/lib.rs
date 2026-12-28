@@ -41,6 +41,9 @@ mod pack_scan;
 pub mod pair_key;
 #[cfg(test)]
 mod pair_tests;
+pub mod pair_use;
+#[cfg(test)]
+mod pair_use_tests;
 mod pairs;
 mod queue_log;
 pub mod reindex_prune;
@@ -86,8 +89,8 @@ pub use filter::{
     CORE_GATE_STALL_AFTER, CORE_HELD_KEY, CORE_JUDGED_KEY, CORE_PASS_KEY, CORE_PHASE_KEY,
     CORE_SEEN_KEY, CORE_START_KEY, CORE_UNREADABLE_KEY, CoreGate, CorePass, FLOOR_RULES,
     FilesBound, FilterHit, FilterState, Filtered, Floored, GATE_DONE, Held, HoldRow, KEPT_RULES,
-    LATEST_HITS_CHUNK, Quarantined, Refiled, SHADOW, SigAside, Tombstone, WORKER_FLOOR_PREFIX,
-    held_rule, hold_rank, is_floor_hold, is_kept_hold,
+    LATEST_HITS_CHUNK, LISTED, Quarantined, Refiled, SHADOW, SigAside, Tombstone,
+    WORKER_FLOOR_PREFIX, held_rule, hold_rank, is_floor_hold, is_kept_hold,
 };
 pub use floor::{FloorSource, LISTS_GEN_KEY, PendingFloor, Settled};
 pub use history::{History, trend};
@@ -1321,7 +1324,9 @@ impl Store {
         for r in refiled {
             if r.filtered.held.is_some() {
                 filter::refiled_sig(&tx, &self.codec, r, &mut sigs)?;
+                filtered.push(filter::refiled_hold(&tx, r)?);
                 deleted |= !delete_stored_ids(&tx, &[r.id])?.is_empty();
+                continue;
             } else if r.flags != 0 {
                 let marked = tx.execute(
                     "UPDATE torrents SET flags = flags | ?2 WHERE id = ?1 AND flags & ?2 != ?2",
@@ -1429,8 +1434,8 @@ impl Store {
         for r in refiled {
             if r.filtered.held.is_some() {
                 filter::refiled_sig(&tx, &self.codec, r, &mut sigs)?;
+                filtered.push(filter::refiled_hold(&tx, r)?);
                 deleted |= !delete_stored_ids(&tx, &[r.id])?.is_empty();
-                filtered.push(r.filtered);
             } else {
                 marks.insert(r.id, r);
             }
@@ -2523,6 +2528,9 @@ fn commit_live(
         .filter_map(|h| finders.get(&h))
         .fold(0u64, |a, b| a | b);
     if live == 0 {
+        // Nothing is stored for the pair recorded above.
+        let hs: Vec<[u8; 20]> = t.torrent.swarm_hashes().map(|h| h.0).collect();
+        pair_use::forget(tx, &hs)?;
         return Ok((Inserted::Refused, false));
     }
     let source = SourceId::new(live.trailing_zeros() as u8).expect("bit under 64");

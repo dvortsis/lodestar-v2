@@ -198,6 +198,7 @@ test.describe('Filters', () => {
 					expires_at: 2,
 					sealed: true,
 					adult_hold: false,
+					listed: false,
 					pack_review: false
 				}
 			]

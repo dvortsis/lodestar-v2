@@ -161,6 +161,9 @@ impl Store {
         let tx = self.conn.transaction()?;
         if is_floor(&tx, id)? {
             crate::floor::bump_lists(&tx)?;
+        } else {
+            // Pairs only it named may be left: the next start looks.
+            crate::pair_use::make_due(&tx)?;
         }
         tx.execute("DELETE FROM subscription_data WHERE sub_id = ?1", [id])?;
         tx.execute("DELETE FROM subscription_reads WHERE sub_id = ?1", [id])?;
