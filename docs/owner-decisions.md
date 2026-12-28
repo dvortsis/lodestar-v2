@@ -1204,7 +1204,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
     - The Account dialog's second paragraph is the "After" text in §2.49. The class's short description says "results from private indexers stay on this server".
 
 141. **When a torrent is purged, Lodestar also forgets that its two hashes belong together** (owner, 2026-12-27, about 14:59Z, in the runner session, asked what a purge should do with that record: "Forget it completely").
-    - A hybrid torrent has two hashes. The record that ties them together lasts as long as the store uses either, and then goes (X-sec-PURGE-H4).
+    - A hybrid torrent has two hashes. The record that ties them together lasts as long as the store uses either, and then goes.
 
 142. **The new design** (owner, 2026-12-27, about 22:50Z, in the runner session, with a design kit attached: "Use ui-design-skills in the repo with the attached design kit. Implement the designs outlined in the design kit.").
     - **When** (asked: "Right after 1.0"): 1.0 ships with today's look. The new design is the main part of 1.1. A first look is built on the side.
