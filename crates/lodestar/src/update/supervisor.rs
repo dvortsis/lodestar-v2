@@ -803,7 +803,8 @@ impl Supervisor {
         if let Some((key, value)) = crate::thp::child_env(crate::thp::from_env()) {
             command.env(key, value);
         }
-        // So does how soon it gives freed memory back, unless you set that.
+        // It reads its delay for giving freed memory back then too; a value
+        // of yours stands (X-serve-memory-return).
         if let Some(ms) = crate::allocator::purge_delay(crate::allocator::SERVE_MS) {
             command.env(crate::allocator::PURGE_DELAY, ms);
         }

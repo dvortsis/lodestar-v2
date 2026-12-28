@@ -17,10 +17,11 @@ On Linux `serve` gives freed memory back sooner, as workers do since `2026-12-25
 | Anonymous memory | 187 MiB | 118 MiB | 104 MiB |
 | Runs | 5 | 2 | 5 |
 | Rise per 1,000 torrents, each run (MiB) | 0.11, 0.14, 0.21, 0.50, 0.11 | 0.14, 0.09 | 0.08, 0.20, 0.22, 0.08, 0.09 |
-| Storing as fast as possible, median of five rounds side by side | 3,216/s | 3,127/s | 2,883/s |
+| Storing as fast as possible, median of five rounds taking turns | 3,216/s | 3,127/s | 2,883/s |
 
   - One pair to 200,000 torrents: 190 MiB at 1 s, 106 MiB at 10 ms.
-  - One pair with an index commit every 4 torrents, 30,000 to 75,000: 179 MiB at 1 s, 77 MiB at 10 ms, for 8% more CPU.
+  - One pair fed 15 a second with an index commit every 4 torrents, 30,000 to 75,000: 179 MiB at 1 s, 77 MiB at 10 ms. The whole run took 8% more CPU.
 - **100 ms, not 10,** because of the cost: at 10 ms storing as fast as possible was 9% and 10% slower in two sets of five rounds, over the 5% the runner allows. At 100 ms it's 2.8% slower.
-- **Search is no slower at 10 ms** (`search-bench` at 200,000 torrents, five pairs; and searches while torrents are stored, three pairs). It wasn't measured at 100 ms, which gives memory back less often.
+- **Search is no slower overall at 10 ms.** Over all query classes of `search-bench` at 200,000 torrents (five pairs), p50 and p95 are within 1%. Facets and suggestions read about 4% slower at p95 and other classes faster, within the spread between runs. Searches while torrents are stored (three pairs) show no slowdown either.
+  - **Not measured:** search at 100 ms, which gives memory back less often, and how soon a new torrent is searchable. `search-bench` stopped at that last part in both arms, because a corpus it has used before already holds the torrents it adds there.
 - **How it was measured:** 2026-12-27Z and 2026-12-28Z, four cores, static musl builds with mimalloc for Rust and C as releases have it, transparent huge pages off. `search-bench` and `ingest-bench` use the system's allocator, so they were built with mimalloc for this. The committed ones are unchanged. The harness is `tools/memh` on the `runner-state` branch.
