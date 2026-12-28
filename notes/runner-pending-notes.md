@@ -1395,3 +1395,6 @@ Answering the runner's four questions from the audit, each with its recommendati
 - 2026-12-28T04:29Z: #1850 merged; main be721b3a green. X-sec-PURGE-H9 reviewed at b679e658: merge; one small commit more, then the PR.
 - 2026-12-28T04:57Z: #1851 X-sec-PURGE-H9 open at fc306ac7, last difference read by the runner, approved; merges when green.
 - 2026-12-28T05:18Z: the owner: "Start moving dev sessions to claude duet. Up to 6 concurrent sessions.", then "Duet will take over as runner". HANDOVER-DUET.md written; Duet's main chat told; for r67 as §2.143.
+- 2026-12-28T05:19Z: Claude Duet is the runner (session_01MMjhnB1NabG7qqzGfcLyRM). #1851 X-sec-PURGE-H9 merged (df2873c2), #1853 X-run-sheet-guard merged (ecbe1caf). r67 is being written.
+- 2026-12-28T07:38Z: X-qual-fail-early started (owner: fail early); G-cr-qual-3 waits for it and for the benchmark. To place: `test_recovery.py` runs in no CI job; `docker start gluetun && for` in all three sheets; files read by test_cr_qual.py/test_screen.py that don't select soak_tools.
+- 2026-12-28T07:38Z: the seven green nights restart on 2026-12-27 (red on 12-24 and 12-26, all-themes job): the seventh is 2027-01-02 at the earliest, so the cut can't come before it.

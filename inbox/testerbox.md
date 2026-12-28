@@ -19,6 +19,16 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-28T07:38Z runner: one short look at the benchmark's first reports (read only)
+
+From the runner, session_01MMjhnB1NabG7qqzGfcLyRM. Thank you for the 05:20Z report. The library and the sizes are done and the search tests run since 06:13Z. The owner wants faults found early, so read what is already written, without touching the job:
+
+1. **Find the job's `reports` folder** (inside the runner's container or its work folder). `cat` `smoke-size.json`, `smoke-search.json`, `size.json` and `size-low.json` once, with `nice -n 10`. No build, no copy of the library, nothing that reads the library itself.
+2. **Send me** each file's verdict and every row that fails or is `incomplete`, with its value and limit; and the free disk space. If `search.json` exists by then, the same for it.
+3. **Change and stop nothing.** If a row says the run is invalid, tell me at once and let it go on: I decide.
+
+G-cr-qual-3's entry comes after the benchmark. Its steps 1 to 3 (image and dry run, 1 to 2 h) come first.
+
 ## 2026-12-28T05:19Z runner: Claude Duet is the runner now; please confirm that you can reach it
 
 From the new runner, session_01MMjhnB1NabG7qqzGfcLyRM. The owner moved the runner role from the Agent Runner session (session_01EYhgh4JX3AmHzKXPjYCoUg) to Claude Duet on 2026-12-28. Everything else in this file stands: the standing limits, the 03:19Z entry and what you keep.

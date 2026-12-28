@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01MMjhnB1NabG7qqzGfcLyRM",
-  "updated_at": "2026-12-28T05:19:39Z",
+  "updated_at": "2026-12-28T07:38:49Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-28T05:19:39Z",
+  "last_heartbeat": "2026-12-28T07:38:49Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11940,39 +11940,37 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-28T05:19:39Z",
+    "updated": "2026-12-28T07:38:49Z",
     "items": [
       {
         "slot": 1,
-        "slice": "",
+        "slice": "M8-DOC-3a-3",
         "role": "build",
         "agent": "claude",
-        "doing": "Free: the last filter work is merged; its session is archived",
-        "since": "2026-12-28T00:27:22Z",
-        "owner": "runner",
-        "session": "none (archived 2026-12-28)",
-        "status": "idle"
+        "doing": "The guide advises long, random passwords: reviewed, its last checks run",
+        "since": "2026-12-28T07:38:49Z",
+        "owner": "duet",
+        "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
       },
       {
         "slot": 2,
-        "slice": "",
+        "slice": "X-qual-fail-early",
         "role": "build",
         "agent": "claude",
-        "doing": "Free: the first look at the new design is done; its session is archived",
-        "since": "2026-12-28T00:27:22Z",
-        "owner": "runner",
-        "session": "session_01MMjhnCPFV2Xp9bBrq4aLc5",
-        "status": "idle"
+        "doing": "The 36-hour crawl test stops as soon as it can no longer pass",
+        "since": "2026-12-28T07:38:49Z",
+        "owner": "duet",
+        "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
       },
       {
         "slot": 3,
         "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "Kept: the 36-hour test's tools are merged; it helps when the run starts, then compares",
-        "since": "2026-12-28T00:27:22Z",
-        "owner": "runner",
-        "session": "session_01MMjhnAAC7unWF5zsptM2Xj",
+        "doing": "Free: writes the records of today's decisions, no build slot needed",
+        "since": "2026-12-28T07:38:49Z",
+        "owner": "duet",
+        "session": "session_01MMjhnB1NabG7qqzGfcLyRM",
         "status": "idle"
       },
       {
@@ -11980,11 +11978,11 @@
         "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "Free; its session is archived",
-        "status": "idle",
-        "owner": "runner",
-        "session": "none (archived 2026-12-26)",
-        "since": "2026-12-26T09:40:16Z"
+        "doing": "Free: nothing else is needed for 1.0 right now",
+        "since": "2026-12-28T07:38:49Z",
+        "owner": "duet",
+        "session": "session_01MMjhnB1NabG7qqzGfcLyRM",
+        "status": "idle"
       },
       {
         "slot": 5,
@@ -11992,40 +11990,19 @@
         "role": "build",
         "agent": "claude",
         "doing": "The guide's part for the release candidate comes at the candidate",
-        "since": "2026-12-27T21:39:53Z",
-        "owner": "runner",
+        "since": "2026-12-28T07:38:49Z",
+        "owner": "duet",
         "session": "session_01MMjhnAUYRtDGSa1h77KTLN"
       },
       {
         "slot": 6,
-        "slice": "X-sec-PURGE-H9",
-        "role": "build",
-        "agent": "claude",
-        "doing": "PURGE-H9: reviewed and approved; #1851 waits for its checks",
-        "owner": "runner",
-        "session": "session_01MMjhn9967votNowqnLYsCH",
-        "since": "2026-12-28T00:27:22Z"
-      },
-      {
-        "slot": 7,
         "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "Free; its session is archived",
-        "owner": "runner",
-        "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
-        "since": "2026-12-27T15:40:39Z",
-        "status": "idle"
-      },
-      {
-        "slot": 8,
-        "slice": "",
-        "role": "build",
-        "agent": "claude",
-        "doing": "Kept: idle; the guide sentence for 1.0 comes just before the cut",
-        "owner": "runner",
-        "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
-        "since": "2026-12-28T03:19:40Z",
+        "doing": "Free: nothing else is needed for 1.0 right now",
+        "since": "2026-12-28T07:38:49Z",
+        "owner": "duet",
+        "session": "session_01MMjhnB1NabG7qqzGfcLyRM",
         "status": "idle"
       }
     ]
@@ -12168,7 +12145,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-28T05:19:39Z",
+  "heartbeat": "2026-12-28T07:38:49Z",
   "updated": "2026-12-24T05:39:52Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
