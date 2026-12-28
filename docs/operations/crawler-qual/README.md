@@ -14,7 +14,7 @@
 | Discovery to searchable, without a backlog | 95 % within 600 s |
 | Memory slope over hours 12 to 36 | upper 95 % bound at most 2.0 MiB/h |
 
-**The rate and the latency are judged on hours 0 to 24,** and only memory needs the 12 hours after them. Twelve hours of memory can't tell a slope of 1.55 from 2.0. The crawl has to go on as before in those 12 hours: a pause or a changed setting is NO VERDICT, and with fewer than 70 torrents a minute stored over them, memory isn't measured, which is NO VERDICT too. The verdict also shows the slope over hours 12 to 24 and the growth for each 1,000 stored torrents, and judges neither (`docs/decisions/2026-12-27-X-cr-balanced-rate-36h.md`).
+**The rate and the latency are judged on hours 0 to 24,** and only memory needs the 12 hours after them. Twelve hours of memory can't tell a slope of 1.55 from 2.0. The crawl has to go on as before in those 12 hours: a pause or a changed setting is NO VERDICT, and with fewer than 70 torrents a minute stored over them, a memory slope under the limit doesn't count as met, which is NO VERDICT too. A slope over it stays a miss. The verdict also shows the slope over hours 12 to 24 and the growth for each 1,000 stored torrents, and judges neither (`docs/decisions/2026-12-27-X-cr-balanced-rate-36h.md`).
 
 **The files** are in `docs/soak/tools/cr_qual/`:
 - `qual.sh`: the dry run and the run;
@@ -73,7 +73,7 @@ timedatectl show -p NTPSynchronized --value                                     
 free=$(df -BG --output=avail /opt | tail -1 | tr -dc 0-9); test "$free" -ge 60 && echo "free ${free} GiB"
 ```
 
-**Stop if** a line differs or is missing. Don't remove a container or a folder you find: the runner says what goes. **One exception:** if only the lines on `$S`, `wg0.conf` or `gluetun` differ, the VPN connection is lost. Tell the runner now, and go on with steps 1 to 3, which don't need it.
+**Stop if** a line differs or is missing. Don't remove a container or a folder you find: the runner says what goes. **One exception:** if only the lines on `$S`, `wg0.conf` or `gluetun` differ, do what step 4 says about a connection that isn't up. If it's lost, tell the runner now, and go on with steps 1 to 3, which don't need it.
 
 **Write the commands that pause testerbox and bring it back.** The pause stops the bench loop and the automatic updates (an update can restart Docker, which would end the run). It also sets a backstop, which brings testerbox back by itself if the session is lost.
 
@@ -184,7 +184,13 @@ docker inspect -f '{{.State.Health.Status}}' gluetun                            
 
 **If the last two lines are as shown, the connection is up.** Nobody asks the owner for anything: go straight to step 5.
 
-**Only if the connection is lost** (no file, or `gluetun` isn't healthy after 5 more minutes), message the runner that a login is needed, and wait. The owner then runs this at testerbox's console:
+**If `gluetun` isn't healthy but the file is there, start it first.** After a restart of the machine it stays down by itself, although its key may still work. This waits up to 5 minutes:
+
+```sh
+docker start gluetun; for i in $(seq 30); do test "$(docker inspect -f '{{.State.Health.Status}}' gluetun)" = healthy && echo "up again" && break; sleep 10; done   # up again
+```
+
+**Only if the connection is lost** (no file, or no `up again`), message the runner that a login is needed, and wait. The owner then runs this at testerbox's console:
 
 ```sh
 sudo /opt/lodestar-qual-src/infra/dev-vm/pia-login.sh --run-dir /opt/lodestar-recovery

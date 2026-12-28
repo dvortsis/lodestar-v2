@@ -16,7 +16,8 @@ evidence (the leak tests, the watch, the build and the exit) and the order of ju
 A qualification run goes on for 12 h after its 24 h window (X-cr-balanced-rate). The rate and
 the latency are judged on the 24 h alone; the memory slope on hours 12 to 36, because twelve
 hours can't tell 1.55 from 2.0. The slope over hours 12 to 24 is reported beside it. If
-fewer than 70 a minute are stored in the 12 h, the memory line isn't measured. The checks on
+fewer than 70 a minute are stored in the 12 h, a slope under the limit isn't measured; one over it
+is still a miss. The checks on
 pauses, the preset and the switches cover all 36 hours. A run
 without the 12 h (an older one, or the candidate's) is judged on hours 12 to 24 as before.
 
@@ -207,7 +208,7 @@ NOTES = {
     "health_checks_failed": "Lodestar failed some of its health checks",
     "diagnosis_not_used": "a diagnosis was given, but the evidence was already clear",
     "slow_after_the_window": "fewer than 70 torrents a minute were stored in hours 24 to 36, so the crawl was too slow to "
-                             "show what memory does, and the memory line isn't measured",
+                             "show that memory holds: a slope under the limit doesn't count as met",
     "host_samples_incomplete": "the machine's CPU and disk samples cover under 98 % of the window",
 }
 NEXT = {
@@ -656,7 +657,7 @@ def memory_context(segment, zero_memory=False):
 
 def slow_tail(segment):
     """Whether the crawl stalled after its window (the runner, 2026-12-28): under the hourly floor,
-    over the tail as a whole, or not known. One slow hour is only shown."""
+    over the tail as a whole, or not known. It only ever makes a pass milder. One slow hour is only shown."""
     if "memory_with_tail" not in segment:
         return False
     stored = (segment.get("tail") or {}).get("stored_per_min")
@@ -671,7 +672,9 @@ def judge_lines(segment, zero_memory=False):
     out = {"mean": at_least((num.get("window") or {}).get("mean_net_per_min"), MEAN_MIN),
            "worst_hour": at_least(min(hours) if whole else None, HOUR_MIN),
            "p50_backlog": latency_line(regimes, "backlog"), "p95_clear": latency_line(regimes, "clear"),
-           "memory_slope": memory_line(None if zero_memory or slow_tail(segment) else segment.get("memory_with_tail", segment.get("memory")))}
+           "memory_slope": memory_line(None if zero_memory else segment.get("memory_with_tail", segment.get("memory")))}
+    if slow_tail(segment) and out["memory_slope"]["status"] == "met":
+        out["memory_slope"]["status"] = "not_measured"  # its figures stay; a miss stays a miss
     out["worst_hour"]["hours_under"] = sum(h < HOUR_MIN for h in hours) if whole else None
     if out["p50_backlog"]["status"] == out["p95_clear"]["status"] == "not_exercised":
         for name in ("p50_backlog", "p95_clear"):  # nothing says how fast torrents became searchable
@@ -1049,8 +1052,9 @@ def markdown(report):
                 status += f" ({l['label'].replace('_', ' ')})"
             title = LINES[name].format(report["memory_context"]["hours_to"])
             out.append(f"| {title} | {value} | {limit} | {status} |")
-        m = report["memory_context"]
-        out += ["", "Memory, reported and not judged:"]
+        m, slope = report["memory_context"], report["lines"]["memory_slope"]
+        out += ["", f"The slope behind the memory line, hours 12 to {m['hours_to']}: {plain(slope.get('slope'))} MiB an hour, 95 % interval "
+                f"{plain(slope.get('lower_bound'))} to {plain(slope['value'])}.", "", "Memory, reported and not judged:"]
         if m["hours_12_to_24"]:
             old = m["hours_12_to_24"]
             out.append(f"- Over hours 12 to 24 alone: {plain(old['slope'])} MiB an hour, 95 % interval "

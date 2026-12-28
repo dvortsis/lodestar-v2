@@ -400,6 +400,15 @@ class TailTests(RunBase):
                 self.assertEqual("slow_after_the_window" in report["notes"], want != "PASS")
                 self.assertEqual("fewer than 70 torrents a minute were stored in hours 24 to 36" in verdict.markdown(report),
                                  want != "PASS")
+        self.assertGreaterEqual(report["lines"]["memory_slope"]["value"], 0)  # not judged, but always shown
+        self.assertIn("The slope behind the memory line, hours 12 to 36: 0.00 MiB an hour", verdict.markdown(report))
+        # The rule never excuses a miss.
+        leaks = with_tail(lambda h: 3 * h)
+        leaks.found_until = FIRST + (24 + 6.9) * 3600
+        report = self.judged(leaks)
+        self.assertEqual((report["verdict"], report["lines"]["memory_slope"]["status"], report["next"]),
+                         ("FAIL", "missed", "runner_memory"))
+        self.assertIn("slow_after_the_window", report["notes"])
         slow = with_tail(lambda h: 0, rate=60.0)  # too slow all along is still the rate's FAIL
         self.assertEqual(self.judged(slow)["verdict"], "FAIL")
 
@@ -2253,24 +2262,41 @@ class SheetTests(unittest.TestCase):
     """Both runs use a VPN connection that only the owner can make again (owner-decisions §2.133)."""
 
     SHEET = (HERE.parents[2] / "docs/operations/crawler-qual/README.md").read_text()
+    LOST, UP = "**Only if the connection is lost**", "go straight to step 5"
+
+    def lines_that_take_it_away(self):
+        commands = re.findall(r"(?ms)^ *```sh\n(.*?)^ *```", self.SHEET) + re.findall(r"`([^`\n]+)`", self.SHEET)
+        self.assertGreater(len(commands), 20)
+        never = (r"compose\b.*\b(down|rm|stop|kill)\b", r"docker (container )?(stop|kill|rm|restart)\b.*\bgluetun(?!-check)",
+                 r"docker (system|container|volume) prune")
+        removed = r"wg0|lodestar-recovery(?!-)|/secrets(?!/(password|salt)\b)|\$\{?S(:\?)?\}?\"?(/\*?)?( |;|$)"
+        return [line for command in commands for line in command.splitlines()
+                if any(re.search(r, line) for r in never)
+                or re.search(r"\b(rm|mv|shred|truncate)\b", line) and re.search(removed, line)]
 
     def test_no_command_in_it_takes_the_connection_away(self):
-        commands = re.findall(r"(?ms)^```sh\n(.*?)^```", self.SHEET) + re.findall(r"`([^`\n]+)`", self.SHEET)
-        self.assertGreater(len(commands), 20)
-        for command in commands:
-            for line in command.splitlines():
-                with self.subTest(line=line):
-                    self.assertNotRegex(line, r"compose\b.*\b(down|rm|stop|kill)\b")
-                    self.assertNotRegex(line, r"docker (container )?(stop|kill|rm|restart)\b.*\bgluetun(?!-check)")
-                    self.assertNotRegex(line, r"docker (system|container|volume) prune")
-                    if re.search(r"\b(rm|mv|shred|truncate)\b", line):
-                        self.assertNotRegex(line, r"wg0|lodestar-recovery|/secrets(?!/(password|salt)\b)|\$\{?S(:\?)?\}?\"?(/\*?)?( |;|$)")
+        self.assertEqual(self.lines_that_take_it_away(), [])
+
+    def test_the_guard_would_catch_the_old_clean_ups(self):
+        for line in ('docker compose -f "$S/compose.yaml" --project-directory "$S" --profile block down', 'docker stop -t 10 gluetun',
+                     'rm -rf -- "${S:?}/data" "${S:?}/secrets" "${LT:?}"', "rm -rf /opt/lodestar-recovery", 'rm -rf "$S"'):
+            sheet, self.SHEET = self.SHEET, f"```sh\n{line}\n```\n" + "`x`\n" * 30
+            try:
+                self.assertTrue(self.lines_that_take_it_away(), line)
+            finally:
+                self.SHEET = sheet
 
     def test_the_owner_is_asked_only_when_the_connection_is_lost(self):
-        lost = self.SHEET.index("**Only if the connection is lost**")
-        self.assertGreater(self.SHEET.index("pia-login.sh"), lost)
-        self.assertLess(self.SHEET.index("go straight to step 5"), lost)
+        lost = self.SHEET.index(self.LOST)
+        self.assertLess(self.SHEET.index("docker start gluetun"), lost)  # a reboot alone isn't a loss
+        self.assertGreater(self.SHEET.index("/infra/dev-vm/pia-login.sh --run-dir"), lost)
+        self.assertLess(self.SHEET.index(self.UP), lost)
         self.assertIn("S=/opt/lodestar-recovery ", self.SHEET)
+
+
+class RecoverySheetTests(SheetTests):
+    SHEET = (HERE.parents[2] / "docs/operations/imports/pilots/recovery/README.md").read_text()
+    UP = 'go to "The end of step 4"'
 
 
 class CandidateSheetTests(SheetTests):

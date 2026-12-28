@@ -12,7 +12,7 @@
 - **Older runs and the release candidate's 24 hours are judged as before,** on hours 12 to 24. The analyzer still computes that fit for every run, unchanged.
 - **Memory that can't be read over the whole of hours 12 to 36 is "not measured",** so NO VERDICT: one lost reading is fine, a gap over 180 seconds or a missing memory value isn't. The line is never judged on 24 hours instead.
 - **The checks on the settings cover all 36 hours:** no pause, the same preset and switches, no import, and all 12 of the later hour marks there, on time and with the settings read. A failure is NO VERDICT, as in the first 24 hours. So is other work noted on the machine.
-- **A crawl that stalls leaves memory unmeasured** (runner, 2026-12-28): if fewer than 70 torrents a minute, the hourly floor, are stored over hours 24 to 36 as a whole, the crawl was too slow to show what memory does. The verdict says so, and it's NO VERDICT. One slow hour is only shown. The rate's own judgment stays on the first 24 hours.
+- **A crawl that stalls can't show that memory holds** (runner, 2026-12-28): if fewer than 70 torrents a minute, the hourly floor, are stored over hours 24 to 36 as a whole, a slope under the limit counts as "not measured", so NO VERDICT, and the verdict says why. A slope whose bound is over 2.0 stays a miss, so FAIL: the rule may only make a pass milder. The slope and its bound are shown either way. One slow hour is only shown. The rate's own judgment stays on the first 24 hours.
 - **A stop in the tail is a stop.** The VPN, exit, gap and leak rules hold for the whole 36 hours. A run they stop gives NO VERDICT, with the 24 hours' figures shown and not judged. A crash of Lodestar in the tail is a FAIL.
 - **The backstop** goes from 30 to 42 hours: the same 4 hours over the run's own length.
 
@@ -20,7 +20,7 @@
 **These tools never give a FAIL to a run whose slots or question rate aren't what they know for its preset,** a crash included. It's NO VERDICT, with the words "judge it with the tools of its commit". G-cr-qual-2 is such a run now: 80 slots, where these tools expect 128. The dry run refuses such an image too, before anyone is asked for a login.
 
 ## The VPN connection stays
-Since `docs/owner-decisions.md` §2.133 the connection on testerbox stays up between runs. So the sheet uses the stack that holds it (`/opt/lodestar-recovery`), as the candidate's does. Step 4 is only the pause and a look at the connection, and the login steps are for a lost one. The clean-up no longer takes the VPN container and its key away, and a test holds both sheets to that. The dry run accepts that the VPN container has the run's port already.
+Since `docs/owner-decisions.md` §2.133 the connection on testerbox stays up between runs. So the sheet uses the stack that holds it (`/opt/lodestar-recovery`), as the candidate's does. Step 4 is only the pause and a look at the connection, and the login steps are for a lost one. The clean-up no longer takes the VPN container and its key away, after a reboot the sheet first starts the VPN container again, because its key may still work. The import recovery run's sheet (`docs/operations/imports/pilots/recovery/README.md`) keeps the connection the same way, and one test holds all three sheets to that. The dry run accepts that the VPN container has the run's port already.
 
 ## Reported beside it, never judged
 - **What was stored a minute in hours 24 to 36,** and in the slowest of them.
