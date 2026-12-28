@@ -1785,7 +1785,7 @@ conditions:
     met: true
     who: you
     label: You register the dedicated benchmark runner and a first run passes
-    note: 'On testerbox (§2.117 to §2.119), registered by a loop with a stored key. The smoke run on main 2a82e38f passed on 2026-12-16 (04:53:59Z to 05:03:42Z). The key is rotated every 90 days (owner queue item 52). That smoke run skipped the full 10M measurements, which have never run: one full run is due before 1.0 is cut (audit F-109)'
+    note: 'On testerbox (§2.117 to §2.119), registered by a loop with a stored key. The smoke run on main 2a82e38f passed on 2026-12-16 (04:53:59Z to 05:03:42Z). The key is rotated every 90 days (owner queue item 52). The first full run (audit F-109) ended on 2026-12-28 and failed on search speed and memory, so this condition holds but the gate G-v1-10m stays open'
   windows-soak-host:
     met: false
     who: you
@@ -2585,9 +2585,9 @@ owner_queue:
   when: Any time; the advisories before the fixes ship
 - n: 62
   type: action
-  action: Take the steps the runner gives you directly for M8-SEC-5's CI fixes; only you can take them (your answer of 2026-12-04, §2.103)
-  unblocks: X-sec-S5-05-07 and X-sec-S5-08-09, with the 1.0 cut
-  when: 'Before the 1.0 cut, which can''t happen without it: R-v1-cut depends on X-sec-S5-08-09'
+  action: Take the settings step the runner gives you directly for S5-08 (important, operator), one of M8-SEC-5's findings; only you can take it (your answer of 2026-12-04, §2.103)
+  unblocks: A small follow-up in the operator's code, which finishes S5-08, and with it the 1.0 cut. The fix slices, X-sec-S5-05-07 (#1333) and X-sec-S5-08-09 (#1362), are merged
+  when: 'Before the 1.0 cut, which needs every important finding fixed'
 - n: 64
   type: action
   action: 'Allow the pull_request_target trigger for two workflow files: .github/workflows/unsafe-policy-guard.yml and .github/workflows/operator-tripwire.yml. Since 2026-12-02 GitHub blocks that trigger in public repositories unless an Actions event policy (a rule in the repository''s Settings, under Actions, saying which workflows may use an event) allows it. A failed run''s page links to GitHub''s guide, "Governing execution of GitHub Actions workflows". If the setting can only allow the trigger for the whole repository, allow it that way: only these two workflows use it, neither runs code from the pull request, and the runner''s merge check keeps failing any pull request that adds another, for good'
@@ -2728,7 +2728,7 @@ gates:
   name: '1.0: 10M performance and size'
   plain: Every speed, size and memory number in architecture 3 at 10 million torrents, on the dedicated runner.
   slice: G-v1-10m
-  measure: ''
+  measure: 'Rehearsal on main, 2026-12-28: failed. Sizes passed; several search speeds and the memory (1,647 MB) missed. The cause is being looked for'
   target: architecture 3 p95 table, size and memory; worker budgets (owner 1.6.5)
   where: docs/plan/2026-11-06-m8-hardening.md
 - id: G-v1-crawler
@@ -2837,10 +2837,10 @@ soak:
   start: '2026-11-06T13:12:25Z'
   end: '2026-11-06T13:12:25Z'
 notes:
-  updated: '2026-12-28T07:00Z'
+  updated: '2026-12-28T08:35Z'
   now:
   - label: Where 1.0 stands (2026-12-28)
-    text: 'The faster crawler settings ran for 24 hours on testerbox and found 82 torrents a minute; the goal is 100. The setting itself held them back, so Balanced now asks up to 250 questions a second instead of 200. The next run takes 36 hours, because 12 hours were too few to judge the memory. It starts when the speed test with 10 million torrents, now running on testerbox, has ended and the run can notice a fault early. If it passes, these settings become the defaults (CR-COMB). The nightly browser tests failed on 2026-12-24 and 2026-12-26, so 1.0 can be cut on 2027-01-02 at the earliest. The cut also waits for one step from you, item 62 in your queue. Then you cut the release candidate, and its tests run on testerbox, about 2 to 2½ days in all.'
+    text: 'The faster crawler settings ran for 24 hours on testerbox and found 82 torrents a minute; the goal is 100. The setting itself held them back, so Balanced now asks up to 250 questions a second instead of 200. The next run takes 36 hours, because 12 hours were too few to judge the memory. Its trial run stopped on 2026-12-28 at a check of the test tools, before any crawling; that is being repaired. If the 36 hours pass, these settings become the defaults (CR-COMB). The speed test with 10 million torrents ended on 2026-12-28 and failed: several kinds of search are slower than their limits, and memory reached 1,647 MB where 1,000 is allowed. The sizes on disk passed. The runner is looking for the cause. Before 1.0 is cut, each of these misses is fixed, or you decide about it. The nightly browser tests failed on 2026-12-24 and 2026-12-26, so 1.0 can be cut on 2027-01-02 at the earliest. The cut also waits for one step from you, item 62 in your queue. Then you cut the release candidate, and its tests run on testerbox, about 2 to 2½ days in all.'
   - label: The new design comes right after 1.0 (§2.142)
     text: 'You gave the runner a design kit on 2026-12-27. 1.0 keeps today''s look, and 1.1 brings the new one: a menu at the left, five skins, and your 24 color families beside the kit''s palettes. It opens in Riverstone. A first look is done, and you have its pictures. The plan is about 25 pull requests, UI-0 to UI-13.'
   - label: Releases 0.6.0 and 0.6.1 are published (§2.131)
@@ -2854,7 +2854,7 @@ notes:
   - label: Tests run at any hour (2026-12-28, §2.144)
     text: 'You confirmed that no test has to wait for a certain time of day.'
   - label: Tests fail early (2026-12-28, §2.145)
-    text: 'Quick checks and a rehearsal come before every long test, so that a fault shows early and costs little time.'
+    text: 'You asked for tests that catch problems early. As the runner reads it, quick checks and a rehearsal come before every long test, and a long test ends once it can no longer pass. The crawl test therefore shows its hourly rates while it runs, which the older test rules didn''t allow. Nobody ends a run by hand because of them. Tell the runner if you want this changed.'
   - label: Your answers (2026-12-12, §2.107)
     text: 'You took the runner''s recommendation on items 66 to 71. The 1.0 cut no longer waits on round 1; the crawler is re-measured on the release candidate and must still pass. A short security notice is in the README and the guide, and one security release cut from main comes before 1.0 (R-sec-cut), once the open blocking fixes merge. Alerts ship in 1.0 only if their delivery lands before the cut. Scheduled backups, the low-resource mode and the file-index modes move to 1.1. Still yours: the branch deletions and the advisories (item 20), the benchmark runner (item 52) and the rulesets (item 71).'
   - label: An audit of main (2026-12-12)

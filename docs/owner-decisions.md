@@ -1230,7 +1230,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
 
 144. **Tests may run at any hour** (owner, 2026-12-28T05:19Z, in the owner's main chat, Claude Duet: "The no load test rule is outdated. All tests can be run at any hour.").
     - **What changes:** nothing new for the runner, because §2.109 had already cancelled the night hours. This confirms it, also for Duet. The entries that still name those hours (§2.94, §2.101, §2.102 and §2.106) now point here.
-    - **Unchanged:** §2.89's point about the shared internet connection.
+    - **What stays, as the runner reads it:** §2.89's uplink point, as in §2.109. The test VM shares the owner's internet connection, so its Aggressive screen (X-test-vm) still never runs during a measured window on the box. That comes from the shared connection, not from the hour. Open to the owner's veto (§2.19).
 
 145. **Fail early** (owner, 2026-12-28T05:20Z, in the owner's main chat, Claude Duet: "Take a fail early mentality. Organize tests to catch any issues you can early and not waste time that can be avoided on faulty tests.").
     - **What changes, as the runner reads it:**
@@ -1238,7 +1238,8 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
       - The build, the data, the disk space, the settings and whether the output can be read are checked before the clock starts.
       - A long run has checkpoints. It stops when it can no longer pass, or when it's no longer valid.
       - After a failure, the first question is whether the product or the test was at fault.
-    - **First use:** X-qual-fail-early, for the crawler's qualification run (G-cr-qual).
+    - **First use:** X-qual-fail-early (#1855), for the crawler's qualification run (G-cr-qual) and the release candidate's crawl run.
+      - **A rule it replaces for these runs** (the runner's call, §2.19; the owner was told on 2026-12-28): CR-SPEC 6.11's "the collector shows no rates while a window is open". The hourly rates now show while the run goes on. Nobody ends a run by hand because of them.
     - **Unchanged:** no gate or limit gets looser, and stopping early never counts as a pass.
 
 ## 3. Points still open (not decided by the owner)
