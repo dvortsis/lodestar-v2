@@ -46,7 +46,7 @@ The old runner's sessions finish and aren't refilled. New work starts in Duet's 
 
 Slots 1, 2, 4 and 7 are free and their sessions archived. **Easiest for the two guide slices:** ask sessions 5 and 8 to finish them, since they're prepared, and count them in the six. Or start new ones from `runner/slices.yaml`.
 
-**Next small pull request, not started:** CI runs the guard test of the three run sheets when only a sheet changes (a line in `ci.yml`'s path filter), and the release candidate's sheet tries `docker start gluetun` before it stops. Slot 3 knows both.
+**Next small pull request, built by slot 3 but not pushed at the hand-over** (it was asked on 2026-12-28 to push it to `slice/X-sheets-guard-ci`, without a pull request)**:** CI runs the guard test of the three run sheets when only a sheet changes (a line in `ci.yml`'s path filter), and the release candidate's sheet tries `docker start gluetun` before it stops. Slot 3 knows both.
 
 ## 4. testerbox
 - **It can't be messaged.** Its session (session_01MMjhnAevWKp87DwSJpJN18) reads `inbox/testerbox.md` on this branch: put the newest entry on top, before the first `## `, with the real UTC time. It answers by message to the runner session. **Duet's first entry must tell it the new runner's session id.** Reading its last results with `list_events` works.
@@ -74,9 +74,10 @@ Slots 1, 2, 4 and 7 are free and their sessions archived. **Easiest for the two 
 - Never touch the owner's soak host, Windows host or Unraid box; no AWS tools. Never message a session of the Cloud Tester (X-test-vm).
 - No session pushes tags or release lines, or re-runs a release.
 
-## 7. What waits for the owner (nothing blocks)
+## 7. What waits for the owner
+- **Before the 1.0 cut: queue item 62.** X-sec-S5-08-09, which R-v1-cut depends on, needs it first (the private notes have the detail). Nothing else here blocks.
 - Whether to archive the old Glancelot sessions of October and November, all but S2. Not without a yes.
-- Some GitHub settings only they can change: one short list for one sitting before 1.0 (queue items 62, 64 and 71, and the private notes).
+- Some GitHub settings only they can change: one short list for one sitting, together with item 62 (queue items 64 and 71, and the private notes).
 - Release approvals from 1.0 on: whether to drop the first of the four.
 - Which Windows PC runs the 24-hour Windows test (queue item 75).
 - Told, with no answer needed: the list in `notes/to-name-with-1.0.md`, which the 1.0 release message has to carry.
