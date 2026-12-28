@@ -1186,6 +1186,7 @@ def endpoint_reached(elapsed, end_at, ok, baseline_start):
 SPEC_KINDS = ("ab", "comb", "comparator")
 SPEC_HOURS = {"ab": 6, "comb": 24, "comparator": 24}  # rule 1.3
 SPEC_WARMUP_MINUTES = 60  # rule 1.1
+TAIL_HOURS = 12  # --tail-hours: a qualification run goes on this long for its memory line (X-cr-balanced-rate)
 TREATMENTS = {"adm": "coordinated_admission", "utp": "utp", "route": "route_backoff"}
 # CR-COL-5 (r5.1, docs/decisions/2026-11-20-path-to-100-cr-spec.md): every treatment's
 # switches, and those run from stage 2 against a stacked control (A2). The lookup-cost pair
@@ -1866,7 +1867,8 @@ def resolve_defaults(args):
                           ("postgres_container", None), ("postgres_user", "postgres"),
                           ("postgres_db", "bitmagnet"), ("spec_commit", None), ("round", None),
                           ("attempt", None), ("day", None), ("arm", None), ("repeat", None), ("run_id", None),
-                          ("identity_salt_file", None), ("vpn_provider", "pia"), ("vpn_protocol", "wireguard")):
+                          ("identity_salt_file", None), ("vpn_provider", "pia"), ("vpn_protocol", "wireguard"),
+                          ("tail_hours", 0)):
         if not hasattr(args, name):
             setattr(args, name, default)
     spec = args.run_kind in SPEC_KINDS
@@ -2092,6 +2094,11 @@ class Collector:
                              f"{SPEC_WARMUP_MINUTES} min warmup (CR-SPEC rule 1); other values need --rehearsal.")
         if a.baseline_hours != int(a.baseline_hours) or a.hour_seconds < 60:
             raise SystemExit("The window must be whole hours of at least 60 s.")
+        if a.tail_hours:
+            if a.run_kind != "comb" or a.round is None:
+                raise SystemExit("--tail-hours is for --run-kind comb with --round.")
+            if a.tail_hours < 0 or not a.rehearsal and a.tail_hours != TAIL_HOURS:
+                raise SystemExit(f"--tail-hours is {TAIL_HOURS} outside a rehearsal.")
         echo = urllib.parse.urlsplit(a.ip_echo_url)
         if echo.scheme != "https" and not (a.rehearsal and echo.scheme == "http"):
             raise SystemExit("--ip-echo-url must be https (http only in a rehearsal).")
@@ -2192,6 +2199,8 @@ class Collector:
             settings.update(run_kind=a.run_kind, treatment=a.treatment, hour_seconds=a.hour_seconds,
                             sample_seconds=a.sample_seconds, spec_commit=a.spec_commit,
                             spec="docs/decisions/2026-11-02-CR-SPEC.md")
+            if a.tail_hours:  # absent without one, so every other run's record is as it was
+                settings["tail_hours"] = a.tail_hours
             run["clock"] = {"monotonic_origin": self.started,
                             "boot_id": (read_text("/proc/sys/kernel/random/boot_id") or "").strip() or None,
                             "ntp_start": ntp_status(self.run_command)}
@@ -2254,8 +2263,10 @@ class Collector:
         next_sample, next_watch = 5.0, 0.0
         hour_seconds, next_k, ip_retry, egress_retry = a.hour_seconds, 0, None, None
         self.gauge = None
+        # The window, then the tail if one was asked for: collected alike, to one end.
+        whole_hours = a.baseline_hours + (a.tail_hours if self.spec else 0)
         horizon = (8 + a.baseline_hours) * 3600 if not self.spec else (
-            7 * 3600 + (a.warmup_minutes * 60 + a.baseline_hours * hour_seconds) + 600)
+            7 * 3600 + (a.warmup_minutes * 60 + whole_hours * hour_seconds) + 600)
         self.shutdown = None
         self.finalization_errors = 0
         try:
@@ -2386,14 +2397,14 @@ class Collector:
                             self.note(f"the clock opens by rule {self.opened_by}")
                         self.suppression_end_at = iso(stamp)
                         baseline_at = elapsed + a.warmup_minutes * 60
-                        end_at = baseline_at + a.baseline_hours * hour_seconds
+                        end_at = baseline_at + whole_hours * hour_seconds
                         self.note(f"sampling suppression ended; warming up for {a.warmup_minutes:g} minutes")
                     if baseline_at is not None and elapsed >= baseline_at and self.baseline_start is None:
                         self.baseline_start = iso(stamp)
                         if not self.spec:  # CR-SPEC's window ends at ws + hours, not t_s + hours (rule 1.4)
                             end_at = elapsed + a.baseline_hours * 3600
                         self.write(self.root / "baseline-start.prom", snapshot)
-                        self.note(f"baseline started; collecting {a.baseline_hours:g} hours")
+                        self.note(f"baseline started; collecting {whole_hours:g} hours")
                     limit = self.round1_bounds(self.gauge) if self.round1 is not None else {
                         "peer_requests": BASE_SLOTS, "outstanding": 1024, "frontier": frontier_bound(None)}
                     over = (values["dht_peer_active"] + values["dht_peer_queued"] > limit["peer_requests"]
@@ -2453,7 +2464,7 @@ class Collector:
                         if row["public_ip"] != "failed" or (ip_retry is not None and elapsed > ip_retry):
                             ip_retry = None
                     passed = []
-                    while (baseline_at is not None and metrics_ok and next_k <= a.baseline_hours
+                    while (baseline_at is not None and metrics_ok and next_k <= whole_hours
                            and elapsed >= baseline_at + next_k * hour_seconds):
                         passed.append(next_k)
                         next_k += 1
@@ -2483,7 +2494,7 @@ class Collector:
                         if self.egress is not None:
                             egress_retry = (None if self.exit_checked(row) else
                                             baseline_at + passed[-1] * hour_seconds + BOUNDARY_SECONDS)
-                            if egress_retry is not None and a.baseline_hours in passed:
+                            if egress_retry is not None and whole_hours in passed:
                                 # The final boundary: no later scrape will retry, so retry here,
                                 # each reading stamped with its own time, inside rule 1.4's 90 s.
                                 row["egress_retries"] = self.final_egress_retries(baseline_at + passed[-1] * hour_seconds,
@@ -2503,7 +2514,7 @@ class Collector:
                     shown = {k: v for k, v in row.items()
                              if k not in ("values", "net", "api", "ip_family_counters", "volumes")}
                     shown["window"] = {"opened": self.suppression_end_at is not None,
-                                       "boundaries_passed": next_k, "hours": a.baseline_hours}
+                                       "boundaries_passed": next_k, "hours": whole_hours}
                 if getattr(self, "screen_results", None):
                     shown = dict(shown, screen=screen_overall(self.screen_results)["line"])
                 self.save({"state": "running", "phase": phase, "sample": self.sample, "latest": shown,
@@ -2818,6 +2829,9 @@ def build_parser():
     r.add_argument("--repeat", type=int, help="0, or the repeat number of a repeated day")
     r.add_argument("--run-id", help="Default: derived from the placement, with a random suffix")
     r.add_argument("--identity-salt-file", help="The round's salt (chmod 600, kept outside the archive)")
+    r.add_argument("--tail-hours", type=int, default=0,
+                   help=f"Go on for {TAIL_HOURS} h after the 24 h window, for the memory slope alone "
+                        "(crawler qualification runs only)")
     r.add_argument("--vpn-provider", default="pia")
     r.add_argument("--vpn-protocol", default="wireguard")
     p.add_argument("--user-timezone", default="UTC")

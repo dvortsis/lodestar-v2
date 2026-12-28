@@ -2342,7 +2342,7 @@ docs/               architecture.md (this plan), query-language.md, operations.m
 - **Owner decisions:**
   - **Hot columns are safe in-memory atomic arrays, not mmap'd files.** The workspace forbids `unsafe`, and mapping a file needs it.
     - They're snapshotted to `data/hot/*.col` with a stamp on a clean shutdown. A start without a matching stamp rebuilds them from SQLite.
-    - The cost is about 20 B per torrent of RAM (about 200 MB at 10M) counted against the 1 GB RSS budget. Narrower trackers and DHT columns (u8, u16) can win back about 50 MB later.
+    - The cost is about 24 B per torrent of RAM (about 240 MB at 10M) counted against the 1 GB RSS budget. Narrower trackers and DHT columns (u8, u16) can win back about 50 MB later.
   - **reqwest with rustls** is the HTTP client. It serves BEP 48 scrapes now and becomes the shared per-host client for the §18 HTTP plugins.
 - **What exists:**
   - KRPC already encodes and parses BEP 33 (`scrape`, `BFsd`, `BFpe`), but lookups never ask for it.
@@ -2432,7 +2432,7 @@ docs/               architecture.md (this plan), query-language.md, operations.m
 **M4 implementation decisions (hot columns, process):**
 - **Hot columns** (`store::hot`):
   - Five u32 columns: seeders, leechers, trackers reporting, DHT estimate (seeds + peers) and last seen.
-  - Relaxed atomics in chunks of 64k ids, allocated on first write and never freed. Readers never wait, and memory follows the highest id written: 20 B per id, about 200 MB at 10M. Ids from 2³⁰ on have no slot.
+  - Relaxed atomics in chunks of 64k ids, allocated on first write and never freed. Readers never wait, and memory follows the highest id written: 24 B per id, about 240 MB at 10M. Ids from 2³⁰ on have no slot.
   - `u32::MAX` is "never scraped" (or "unknown" for last seen), and real counts are capped below it. Last seen only moves forward.
   - One torrent's columns are written one after another, so a racing reader may briefly mix old and new values of one torrent. That's harmless for display and ranking.
   - **Epoch:** it advances at most once a minute while values change, and never otherwise. Search caches that read hot columns key on it.

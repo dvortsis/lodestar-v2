@@ -7,8 +7,8 @@
 **Who runs it:** testerbox's session, at testerbox's console, one step at a time, under a run entry from the runner in testerbox's inbox.
 - **The run waits for that run entry.** Nothing here starts without it. The entry names two commits of `main`, one for the image and one for this sheet, and the Legal Notice version to accept.
 - **The owner's decision (2026-12-19, and again on 2026-12-24):** testerbox may run this one DHT run, through a VPN the owner sets up on testerbox, with the leak test first. No other crawl runs there without a further owner decision.
-- **It has two parts.** Steps 0 to 3 prepare the copy without a network and take most of a day. Steps 4 to 7 are the run, and start when the owner has time for the VPN login, right after or some days later.
-- The owner does one step themselves: the VPN login (step 4).
+- **It has two parts.** Steps 0 to 3 prepare the copy without a network and take most of a day. Steps 4 to 7 are the run, and start on the runner's word, right after or some days later.
+- **The owner has nothing to do while the VPN connection is up,** and it stays up between runs (`docs/owner-decisions.md` §2.133). Only a lost connection needs the owner's login (step 4).
 
 **Files in this folder:**
 - `recovery.py`: the collector (counts, checks, watch, report);
@@ -26,6 +26,7 @@ testerbox's standing limits, as at 50M (`../50m/README.md`, "Rules for this run"
   - Never a host path, address, port, server name or a number of 12 digits or more.
   - `recovery.py report` checks its own output for each of these and prints `{"withheld": <n>}` in its place when it finds one. A clean report prints the aggregates.
 - **The VPN login, its key and its endpoint never go in a report, a file or a message.** The testerbox session never reads, prints or copies `secrets/wg0.conf`. It checks only its owner, mode and size. `run.sh` reads the endpoint from it for the host guard, and prints nothing of it.
+- **No step here takes the VPN connection away.** Never remove the VPN container, `wg0.conf` or the stack's folder: only the owner can make them again.
 - **Lodestar's DHT traffic goes only through the tunnel.** Lodestar runs in gluetun's network namespace, with gluetun's firewall and post-rules, the fleet's reviewed stack (`infra/fleet/steps/vm/compose.yaml`).
   - These files are used as they are: `compose.yaml`, `leak-test.sh` and `block-lib.sh`.
   - **The leak test runs at both ends of the run.** If the first one fails, nothing starts.
@@ -59,8 +60,8 @@ testerbox's standing limits, as at 50M (`../50m/README.md`, "Rules for this run"
 | 3. The preparation, to healthy | 6 h | about 20 min: a full snapshot of `lodestar.db`, then the migration |
 | 3. The preparation, to the re-judge's end | **24 h** from its start | about 8 h: 46.8 million torrents at the 1,590 a second entry 3 measured beside a drain |
 | 3. The crawl's copy | 1 h | 5 to 10 min |
-| **The wait for the owner** | none | both copies stay as they are |
-| 4 and 5. The owner's login, then the first leak test | 30 min from the login | about 10 min |
+| **The wait for the runner's word** | none | both copies stay as they are |
+| 4 and 5. The look at the VPN connection, then the first leak test | 30 min | about 10 min |
 | 6. Lodestar healthy | 30 min | under a minute |
 | 6. Lodestar crawling | 10 min from healthy | a few minutes |
 | 6. Warm-up, from healthy | 30 min | the crawl ramping up |
@@ -69,7 +70,7 @@ testerbox's standing limits, as at 50M (`../50m/README.md`, "Rules for this run"
 
 - **Two backstops stop what hangs.** They never resume the bench loop:
   - **step 1's, at 30 h:** the build, the copies and the preparation at their limits take 29 h;
-  - **step 4's, at 29 h from the login:** the first leak test within 30 min (its own limit is 30 more), 30 min to healthy, 30 min of warm-up, the 24 h, and the second leak test. At every limit that's 26.5 h. A new start sets it again ("One more start").
+  - **step 4's, at 29 h from its end:** the first leak test within 30 min (its own limit is 30 more), 30 min to healthy, 30 min of warm-up, the 24 h, and the second leak test. At every limit that's 26.5 h. A new start sets it again ("One more start").
 - **The warm-up and the measured 24 h count from Lodestar's first healthy `/healthz`** (runner), and the watch's `--until` enforces the 24 h.
 
 ## Disk
@@ -132,9 +133,9 @@ Any of these is a stop. Do what "After a stop" says, report it and wait for the 
 
 ### One more start
 
-**The prepared copy is never started,** so a run that ends before it crawls costs minutes, not a day, and no second login. testerbox's session may do this **once, without asking.** The block pauses testerbox again, because "After a stop" ended the pause, and then checks all of this itself:
+**The prepared copy is never started,** so a run that ends before it crawls costs minutes, not a day. testerbox's session may do this **once, without asking.** The block pauses testerbox again, because "After a stop" ended the pause, and then checks all of this itself:
 - the new start isn't used yet;
-- it's less than 2 h 30 since the login, by the age of `wg0.conf`. Its content isn't read;
+- it's less than 2 h 30 since step 4, by the age of `$RR/ready`;
 - neither the backstop nor the disk watch has fired;
 - every `fail` line in `run.log` is one of these seven, and there is one: `endpoint_valid`, `gluetun_present`, `gluetun_healthy`, `data_dirs` (Lodestar was never started), `lodestar_running`, `lodestar_healthy`, `lodestar_crawling` (it ran in the tunnel and didn't get to crawl);
 - nothing is left behind: Lodestar was never started, or it stopped, and a guard that was held is released.
@@ -146,7 +147,7 @@ sh "$RR/hold.sh" 29
 systemctl list-timers 'recovery-*' --no-pager                # two timers; recovery-stop left ≈ 29h
 n="$RR/first-start"; log="$RR/run.log"; said() { grep -q "$1" "$log"; }
 may_start() {
-  [ ! -e "$RR/backstop-fired" ] && [ ! -s "$RR/disk.log" ] && [ $(($(date +%s) - $(stat -c %Y "$S/secrets/wg0.conf"))) -lt 9000 ] &&
+  [ ! -e "$RR/backstop-fired" ] && [ ! -s "$RR/disk.log" ] && [ -e "$RR/ready" ] && [ $(($(date +%s) - $(stat -c %Y "$RR/ready"))) -lt 9000 ] &&
     said '^fail ' && ! grep '^fail ' "$log" | grep -Evqx 'fail (endpoint_valid|gluetun_present|gluetun_healthy|data_dirs|lodestar_running|lodestar_healthy|lodestar_crawling)' &&
     { said '^ok lodestar_stopped$' || ! said 'lodestar_'; } && { ! said '^ok guard_held$' || said '^ok guard_released$'; }
 }
@@ -164,18 +165,17 @@ fi
 
 - **`used already: stop`, `no new start: stop` or a `fail` line** is a stop. The first two have ended the pause already.
 
-Then step 5 from its start, whose 30 minutes don't count here, and step 6. **The leak test has to pass again.** If it doesn't, or the new start ends too, it's a stop: another one takes a new login and the runner's word. The report names both starts.
+Then step 5 from its start, whose 30 minutes don't count here, and step 6. **The leak test has to pass again.** If it doesn't, or the new start ends too, it's a stop: another one takes the runner's word. The report names both starts.
 
 ### Starting over
 
-**Only on the runner's word,** and after "After a stop". It removes the two copies and what belongs to them, keeps the old results beside the new ones, and goes on at step 1's stack files. The clones and the image stay, as long as the run entry's two commits do. The owner logs in again at step 4.
+**Only on the runner's word,** and after "After a stop". It removes the two copies and what belongs to them, keeps the old results beside the new ones, and goes on at step 1's stack files. The clones and the image stay, as long as the run entry's two commits do. The VPN container and its key stay.
 
 ```sh
 systemctl is-active recovery-prepare recovery-run recovery-leak1 recovery-leak2 | grep -c '^active'      # 0
-test ! -e "$S/compose.yaml" || LODESTAR_IMAGE=unused DOCKER_GID=unused docker compose -f "$S/compose.yaml" --project-directory "$S" --profile block down
-docker rm recovery-prepare; docker network rm recovery-prepare       # an error for each that's gone already is fine
-docker ps -a --format '{{.Names}}' | grep -Ex 'gluetun|lodestar|lodestar-docker-proxy|recovery-prepare' || echo "no stack containers"   # stop if it lists one
-rm -rf -- "${S:?}/prepared" "${S:?}/data" "${S:?}/witness" "${S:?}/prepare" "${S:?}/secrets" "${LT:?}"
+docker rm lodestar recovery-prepare; docker network rm recovery-prepare       # an error for each that's gone already is fine
+docker ps -a --format '{{.Names}}' | grep -Ex 'lodestar|lodestar-docker-proxy|recovery-prepare' || echo "no containers of the run"   # stop if it lists one
+rm -rf -- "${S:?}/prepared" "${S:?}/data" "${S:?}/witness" "${S:?}/prepare" "${LT:?}"
 old="$RR/old-$(date -u +%Y%m%dT%H%M%SZ)"; install -d -m 0700 "$old"
 for f in "$RR"/*; do case "${f##*/}" in old-*|image-id|build.log|timers|*.sh) ;; *) mv -- "$f" "$old/" ;; esac; done
 systemctl reset-failed 'recovery-*' 2>/dev/null; ls "$RR"    # image-id, build.log, timers, the five .sh files, and old-…
@@ -194,19 +194,21 @@ Everything below runs in a root shell (`sudo -i`) at testerbox's console.
    IMAGE_SHA=<the image's commit of main, from the run entry>    # 40 hex digits
    SHEET_SHA=<the sheet's commit of main, from the run entry>    # 40 hex digits
    NOTICE=<the Legal Notice version, from the run entry>
-   S=/opt/lodestar-recovery            # the stack: the run folder the owner's login writes to
+   S=/opt/lodestar-recovery            # the stack: it holds the VPN connection, and stays
    RR=/opt/lodestar-recovery-report    # the reports
    LT=/opt/lodestar-recovery-leaktest  # the leak test's own work folder
    P=docs/operations/imports/pilots/recovery
    ```
 
    ```sh
-   test ! -e "$S" && test ! -e "$RR" && test ! -e "$LT" && echo "fresh"    # fresh
+   test -z "$(ls -d "$S/src" "$S/image-src" "$S/prepared" "$S/data" "$S/witness" "$S/prepare" "$RR" "$LT" 2>/dev/null)" && echo "fresh"    # fresh
+   stat -c '%U %a' "$S/secrets/wg0.conf"                          # root 600. Never read, print or copy it
+   docker inspect -f '{{.State.Health.Status}}' gluetun           # healthy
    stat -c '%U %a' / /opt                                         # root 755, twice
    stat -c '%U %a' "$BASE/data50m"                                # lodestar-pilot 700
    test "$(df --output=target "$BASE/data50m" | tail -1)" = "$(df --output=target /opt | tail -1)" && echo "one filesystem"
    test -e /etc/lodestar-bench/paused && test -z "$(docker ps -q --filter ancestor=lodestar-bench-runner)" && echo "loop paused"   # loop paused
-   docker ps -a --format '{{.Names}}' | grep -Ex 'gluetun|lodestar|lodestar-docker-proxy|recovery-prepare' || echo "no stack containers"
+   docker ps -a --format '{{.Names}}' | grep -Ex 'lodestar|lodestar-docker-proxy|recovery-prepare' || echo "no containers of the run"
    pgrep -x lodestar || echo none                                 # none
    K=$(du -s --block-size=1G "$BASE/data50m" | cut -f1); F=$(df -BG --output=avail /opt | tail -1 | tr -dc 0-9)
    echo "free ${F} GiB, needed $((2 * K + 150)) GiB"; test "$F" -ge $((2 * K + 150)) && echo "room to build"   # room to build
@@ -215,7 +217,8 @@ Everything below runs in a root shell (`sudo -i`) at testerbox's console.
    install -d -m 0700 -o root -g root "$RR"
    ```
 
-   - **Stop if** any line differs, including when one of those containers exists, running or not. Report its name. Don't remove it.
+   - **Stop if** any line differs, including when one of those containers exists, running or not. Report its name. Don't remove it: the run entry says what an earlier run left and what goes.
+   - **The two lines on `wg0.conf` and `gluetun` are the one exception.** If they differ, do what step 4 says about a connection that isn't up. If it's lost, tell the runner now, and go on: steps 1 to 3 don't need it.
    - `one filesystem` matters because the floor is measured on `/opt`. If it doesn't print, report it: the runner rules on the floor.
    - **The bench loop is paused already,** and this sheet doesn't pause or resume it.
 
@@ -342,7 +345,7 @@ python3 -I "$S/src/$P/recovery.py" versions "$S/prepared/lodestar.db" "$S/image-
 
 ## Step 3: the preparation, without a network
 
-**Why:** the image's filter core is newer than the one `data50m` was judged by, so the first start judges every stored torrent again, for hours. During the 24 h, that would be measured instead of the crawl. So it happens here, ahead of the owner's login.
+**Why:** the image's filter core is newer than the one `data50m` was judged by, so the first start judges every stored torrent again, for hours. During the 24 h, that would be measured instead of the crawl. So it happens here, ahead of the run.
 
 First, nothing has fired (a stop if this doesn't print):
 
@@ -399,13 +402,13 @@ sh "$RR/back.sh"
 ```
 
 - **The crawl runs on `$S/data`, and `$S/prepared` is never started.** A start changes a copy, so a new start gets a new one ("One more start").
-- **From here on nothing touches either copy,** for as long as the owner needs: no start, no count, no change of a file or its owner. `run.sh` starts nothing on a copy that isn't exactly the sealed one, with the image that prepared it. A reboot meanwhile does no harm.
+- **From here on nothing touches either copy,** for as long as the wait takes: no start, no count, no change of a file or its owner. `run.sh` starts nothing on a copy that isn't exactly the sealed one, with the image that prepared it. A reboot meanwhile does no harm.
 
 **Report the preparation** (the template's first part), and message the runner that step 4 is ready.
 
-## Step 4: the owner's VPN login (once, the owner)
+## Step 4: the pause, and the VPN connection
 
-**Wait for the runner's word that the owner is ready.** Set the names of step 0 again if the shell is new. **Then pause testerbox, ahead of the login:** an update that's running can take longer than the 30 minutes the login leaves.
+**Wait for the runner's word.** Set the names of step 0 again if the shell is new. **Then pause testerbox:** an update that's running can take a while.
 
 ```sh
 sh "$RR/hold.sh" 30
@@ -413,9 +416,24 @@ systemctl list-timers 'recovery-*' --no-pager             # two timers; recovery
 systemctl is-active apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service   # inactive, four times; or wait for a service to end
 ```
 
-**Once all four are `inactive`, report "ready for the login".** If no login comes within 2 hours, run `sh "$RR/back.sh"` and report that.
+**Once all four are `inactive`, look at the VPN connection:**
 
-Then the owner runs one command at testerbox, as soon as they can. The login has to come shortly ahead of the leak test: a key registered 17 min ahead of gluetun's first use got no handshake reply (`infra/dev-vm/linux-aws.md`).
+```sh
+stat -c '%U %a %s' "$S/secrets/wg0.conf"                     # root 600 <a size over 0>
+docker inspect -f '{{.State.Health.Status}}' gluetun         # healthy
+```
+
+**If both lines are as shown, the connection is up.** Nobody asks the owner for anything: go to "The end of step 4".
+
+**If `gluetun` isn't healthy but the file is there, start it first.** After a restart of the machine it stays down by itself, although its key may still work. This waits up to 5 minutes:
+
+```sh
+docker start gluetun; for i in $(seq 30); do test "$(docker inspect -f '{{.State.Health.Status}}' gluetun)" = healthy && echo "up again" && break; sleep 10; done   # up again
+```
+
+**Only if the connection is lost** (no file, or no `up again`), report "a login is needed". If none comes within 2 hours, run `sh "$RR/back.sh"` and report that.
+
+The owner then runs one command at testerbox, as soon as they can. The login has to come shortly ahead of the leak test: a key registered 17 min ahead of gluetun's first use got no handshake reply (`infra/dev-vm/linux-aws.md`).
 
 **At testerbox's console:**
 
@@ -430,7 +448,7 @@ ssh -t <you>@<testerbox> "sudo /opt/lodestar-recovery/src/infra/dev-vm/pia-login
 ```
 
 - **It asks for your PIA username and password, and shows neither.** It picks a US WireGuard region and writes the WireGuard configuration to `/opt/lodestar-recovery/secrets/wg0.conf`, readable by root only.
-- **The login isn't kept:** without `--keep`, it's deleted when the script ends. The run needs no new key, because a gluetun restart ends it anyway.
+- **The login isn't kept, but the connection is:** without `--keep`, the login is deleted when the script ends. The key stays, for this run and later ones.
 - **`--run-dir`** is checked by the script itself. It refuses unless `/opt/lodestar-recovery` and every folder above it are owned by root and writable by root only.
 - **`OK: WireGuard configuration written (root only). The login is deleted.`** is a success. Anything else: tell testerbox's session the exit code, never the login.
 
@@ -440,16 +458,19 @@ ssh -t <you>@<testerbox> "sudo /opt/lodestar-recovery/src/infra/dev-vm/pia-login
 stat -c '%U %a %s' "$S/secrets/wg0.conf"                     # root 600 <a size over 0>
 ```
 
-**And sets the backstop again, straight away,** so that it counts from the login:
+### The end of step 4
+
+**With the connection up, set the backstop again, straight away,** so that it counts from here, and note the time:
 
 ```sh
+touch "$RR/ready"
 sh "$RR/hold.sh" 29
 systemctl list-timers 'recovery-*' --no-pager             # two timers; recovery-stop left ≈ 29h
 ```
 
 ## Step 5: the first leak test
 
-Within 30 minutes of the owner's login. First, nothing has fired (a stop if this doesn't print):
+Within 30 minutes of step 4's end. The test takes the tunnel down for a few minutes and makes the VPN container again, with the same key. First, nothing has fired (a stop if this doesn't print):
 
 ```sh
 test ! -e "$RR/backstop-fired" && test -e /etc/lodestar-bench/paused && test ! -s "$RR/disk.log" && echo "nothing fired"   # nothing fired
@@ -469,7 +490,7 @@ docker inspect -f '{{.State.Health.Status}}' gluetun         # healthy
 
 - **`LODESTAR_GLUETUN_RESTART=no`** (the fleet's setting for its arms): no gluetun comes back after a reboot without a fresh leak test. The test recreates gluetun with it, and step 6 starts Lodestar beside that same gluetun.
 - **The log holds fixed names and counts only** (`ok|fail|skip <name>`, `count <name> <n>`). Report the number of `ok` lines, every `fail` and `skip` line, and the `count` lines.
-- **Stop if** the last line isn't `ok leak_test`, the exit status isn't 0, or gluetun isn't healthy. Nothing starts.
+- **Stop if** the last line isn't `ok leak_test`, the exit status isn't 0, or gluetun isn't healthy. Nothing starts. With `fail tunnel_started`, `fail tunnel_healthy` or `fail wireguard_handshake_never_completed`, the connection didn't come back: only the owner can log in again.
 
 ## Step 6: the run
 
@@ -542,8 +563,9 @@ systemctl is-active recovery-leak2; tail -n 1 "$RR/leak2.log"   # poll; then ok 
 **The end counts and the report,** with no server running:
 
 ```sh
-LODESTAR_IMAGE=unused DOCKER_GID=unused docker compose -f "$S/compose.yaml" --project-directory "$S" --profile block down
-docker ps -a --format '{{.Names}}' | grep -Ex 'gluetun|lodestar|lodestar-docker-proxy' || echo "no stack containers"
+docker rm lodestar
+docker ps -a --format '{{.Names}}' | grep -Ex 'lodestar|lodestar-docker-proxy' || echo "no containers of the run"
+docker inspect -f '{{.State.Health.Status}}' gluetun          # healthy: it stays. Anything else: tell the runner, and leave it as it is
 python3 -I "$S/src/$P/recovery.py" count --end "$S/data/lodestar.db" | tee "$RR/counts-end.json"
 du -s --block-size=1G "$S/data" | cut -f1 | tee "$RR/copy-gib-end"
 python3 -I "$S/src/$P/recovery.py" report "$RR" > "$RR/recovery.json"; echo "report $?"   # report 0
@@ -557,14 +579,14 @@ python3 -I "$S/src/$P/recovery.py" report "$RR" > "$RR/recovery.json"; echo "rep
 size() { find "$1" -type f -printf '%s\n' | awk '{ n++; b += $1 } END { printf "%d files, %.0f bytes\n", n, b }'; }
 size "$BASE/data50m" | cmp - "$RR/d50-start" && echo "data50m the same"  # data50m the same
 stat -c '%U %a' "$BASE/data50m"                               # lodestar-pilot 700
-rm -rf -- "${S:?}/prepared" "${S:?}/data" "${S:?}/witness" "${S:?}/prepare" "${S:?}/secrets" "${LT:?}"
+rm -rf -- "${S:?}/prepared" "${S:?}/data" "${S:?}/witness" "${S:?}/prepare" "${LT:?}"
 sh "$RR/back.sh"
 systemctl list-timers 'apt-daily*' --no-pager                 # the timers in $RR/timers
 test -e /etc/lodestar-bench/paused && echo "loop still paused"   # loop still paused
 date -u +%FT%TZ > "$RR/ended"
 ```
 
-**Keep** `$RR`, the clones `$S/src` and `$S/image-src`, and the image `lodestar-recovery:pinned`. A later entry names what to drop. The copies, the secrets and the leak test's folder are gone. `samples.jsonl` holds only the listed series' values and times.
+**Keep** `$RR`, the clones `$S/src` and `$S/image-src`, and the image `lodestar-recovery:pinned`. A later entry names what to drop. The VPN container and its key stay too. The copies and the leak test's folder are gone. `samples.jsonl` holds only the listed series' values and times.
 
 ## What the report holds
 
@@ -614,7 +636,7 @@ New start used:                        no | yes: <why the first ended>
 Updates paused / started again:        yes|no / yes|no
 Copy:                                  <GiB> at start / <GiB> at end
 Free space, low / end:                 <GiB> / <GiB>
-VPN login (owner):                     <UTC>; wg0.conf root 600, size over 0: yes|no
+VPN connection:                        up | started again | login by the owner at <UTC>; wg0.conf root 600, size over 0: yes|no
 Leak test, first:                      <exit>, <n> ok, fail lines: <names or none>, skip lines: <names or none>
 Guard held / released / rules after:   ok|fail / ok|fail / <INPUT count> <mangle count>
 Lodestar started / healthy:            <UTC> / <UTC>, start-up <s>

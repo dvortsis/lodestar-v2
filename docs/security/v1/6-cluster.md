@@ -102,7 +102,7 @@ The Surface column names the part of this review's surface a finding is in. S6-0
 | S6-11 | blocking | fixed on main, held | cluster | held until a release with the fix (§5) |
 | S6-01 | important | fixed on main, held | cluster | held until a release with the fix (§5) |
 | S6-04 | important | fixed on main, held | companions | held until a release with the fix (§5) |
-| S6-05 | important | held | companions | held until a release with the fix (§5) |
+| S6-05 | important | fixed on main, held | companions | held until a release with the fix (§5) |
 | S6-06 | important | fixed on main, held | companions | held until a release with the fix (§5) |
 | S6-07 | important | fixed on main, held | companions | held until a release with the fix (§5) |
 | S6-08 | important | fixed on main, held | cluster | held until a release with the fix (§5) |

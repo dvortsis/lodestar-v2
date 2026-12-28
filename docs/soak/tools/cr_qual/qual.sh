@@ -2,7 +2,7 @@
 # The crawler qualification run (docs/operations/crawler-qual/README.md). Run as root by
 # systemd-run, from a root-only clone at the pinned commit:
 #
-#   qual.sh --check STACK REPORT ENTRY PRESET IMAGE_ID COMMIT NOTICE   the dry run, before the VPN login
+#   qual.sh --check STACK REPORT ENTRY PRESET IMAGE_ID COMMIT NOTICE   the dry run; it doesn't touch the VPN
 #   qual.sh         STACK REPORT ENTRY PRESET IMAGE_ID COMMIT NOTICE   the run, straight after it
 #   qual.sh --end   STACK REPORT ENTRY PRESET IMAGE_ID COMMIT NOTICE   only the end, if the run was cut off
 #
@@ -16,9 +16,10 @@
 #
 # The run: the first leak test; the host guard; Lodestar in gluetun's network namespace, on a new
 # folder, with every crawler setting explicit; first-run setup, accepting only the Legal Notice
-# version the run entry names; then the collector (60 min of warm-up, 24 h), the host's samples and
-# the watch. At the end, or the watch's first stop: Lodestar stopped, the guard released, the second
-# leak test, the verdict. Nothing crawls unless the first leak test passed.
+# version the run entry names; then the collector (60 min of warm-up, 24 h, and 12 h more for the
+# memory line; the candidate's stops at 24 h), the host's samples and the watch. At the end, or the
+# watch's first stop: Lodestar stopped, the guard released, the second leak test, the verdict.
+# Nothing crawls unless the first leak test passed.
 #
 # Output is fixed names only (`ok|fail <name>`, `count <name> <n>`, and `saw <stop>: ...`, what made
 # the watch stop at a container) and the verdict's own text: no address, port, path or torrent name.
@@ -122,7 +123,7 @@ first_setup() {  # container url password-file
 
 # Answers "Do you use a VPN?", which a new version's first crawl waits for: this machine's network is
 # already the VPN's. A version up to 0.6.1 doesn't ask (404), and crawls. Whatever it answered,
-# Lodestar itself must then say that it crawls, or the run would find out after 25 hours. The
+# Lodestar itself must then say that it crawls, or the run would find out at its end. The
 # session goes in on standard input, never as an argument.
 start_crawl() {  # url setup-answer
   local cookie page session code until=$((SECONDS + ${QUAL_CRAWL_WAIT:-30}))
@@ -143,7 +144,7 @@ write_qual() {  # path; written before Lodestar starts, once the folder was seen
     "$ENTRY" "$PRESET" "$COMMIT" "$IMAGE_ID" "$tools_commit" "$NOTICE" "$(date -u +%FT%TZ)" "${expected:+,\"qualified\":$expected}" >"$1.part" && mv -- "$1.part" "$1"
 }
 
-collect_args() {  # root url password-file salt-file
+collect_args() {  # root url password-file salt-file tail-hours
   local later arm=B
   [[ $PRESET == aggressive ]] && arm=A
   later=$(date -u -d '+3 days' +%FT%TZ)  # updates and backups are off until the sheet's last step
@@ -151,6 +152,7 @@ collect_args() {  # root url password-file salt-file
     --spec-commit "$SPEC_COMMIT" --password-file "$3" --identity-salt-file "$4" --intensity "$PRESET"
     --round 2 --attempt cr-qual --day 1 --arm "$arm" --storage-path "$STACK"
     --checklist auto_update=excluded --next-run "auto_update=$later" --checklist backup=excluded --next-run "backup=$later")
+  [[ -n $candidate ]] || COLLECT+=(--tail-hours "$5")
 }
 
 GOOD_START='.network.gluetun_network_parent == true and .clock.ntp_start.synchronized == true
@@ -175,7 +177,7 @@ compose_check() {  # name folder
 }
 
 # ---------------------------------------------------------------- the dry run
-CHECK_VERDICT='(.invalid | index("rehearsal")) and .lines != null and (.invalid - ["run_record_unusable", "wrong_image",
+CHECK_VERDICT='(.invalid | index("rehearsal")) and .lines != null and (.invalid - ["other_version", "run_record_unusable", "wrong_image",
   "wrong_commit", "records_dont_match", "settings_not_confirmed", "evidence_unreadable", "evidence_unforeseen"] == .invalid) and (.failed_checks - ["declared_preset",
   "declared_switches", "safe_restart_on", "preset_stayed_declared", "switches_stayed_declared", "effective_switches_recorded",
   "configuration_identity_recorded", "declaration_entry_found", "witness_host_mounted_outside_data_dir", "host_checklist_complete",
@@ -191,8 +193,8 @@ if [[ $mode == check ]]; then
   iptables -S INPUT >/dev/null && iptables -t "$ICMP_TABLE" -S "$ICMP_CHAIN" >/dev/null || die iptables
   env LODESTAR_IMAGE="$IMAGE_ID" DOCKER_GID=unused docker compose -f "$STACK/compose.yaml" --project-directory "$STACK" \
     --profile block config --quiet || die compose
-  # The candidate's stack holds the VPN connection already, and with it the run's port.
-  [[ -n $candidate ]] || ! (exec 3<>/dev/tcp/127.0.0.1/8090) 2>/dev/null || die port_free
+  # The stack usually holds the VPN connection already, and with it the run's port.
+  [[ -n $candidate ]] || running gluetun || ! (exec 3<>/dev/tcp/127.0.0.1/8090) 2>/dev/null || die port_free
   name=cr-qual-check-$$
   # shellcheck disable=SC2329 # run by the trap
   clean() {
@@ -222,7 +224,7 @@ if [[ $mode == check ]]; then
   done
   echo "ok check_healthy"
   first_setup "$name" "$url" "$scratch/secrets/password" || exit 1
-  collect_args "$scratch/run" "$url" "$scratch/secrets/password" "$scratch/secrets/salt"
+  collect_args "$scratch/run" "$url" "$scratch/secrets/password" "$scratch/secrets/salt" 1
   timeout 900 "${PY[@]}" "${COLLECT[@]}" --container "$name" --rehearsal --warmup-minutes 1 --baseline-hours 1 \
     --hour-seconds 120 >"$scratch/collector.log" 2>&1 || die check_collector
   echo "ok check_collector"
@@ -398,14 +400,14 @@ echo "ok lodestar_healthy"
 first_setup lodestar "$API_URL" "$STACK/secrets/password" || exit 1
 
 ((SECONDS - up_at < START_LIMIT)) || die started_in_time
-collect_args "$REPORT/run" "$API_URL" "$STACK/secrets/password" "$STACK/secrets/salt"
+collect_args "$REPORT/run" "$API_URL" "$STACK/secrets/password" "$STACK/secrets/salt" 12
 "${PY[@]}" "${COLLECT[@]}" --container lodestar >"$REPORT/collector.log" 2>&1 9>&- &
 collector=$!
 "${PY[@]}" "$TOOLS/linux/host_samples.py" run --out "$REPORT/host.jsonl" --device "$DEVICE" --uplink "$uplink" 9>&- &
 sampler=$!
 "${PY[@]}" "$HERE/watch.py" run --entry "$ENTRY" --run "$REPORT/run" --out "$REPORT" --data "$STACK/data" --collector-pid "$collector" 9>&- &
 watch=$!
-# What would void the run at the end is looked for now, after the first reading, not in 25 hours.
+# What would void the run at the end is looked for now, after the first reading, not a day later.
 until [[ -s $REPORT/run/samples.jsonl ]]; do
   kill -0 "$collector" && ((SECONDS - up_at < 240)) || die first_reading
   sleep 1

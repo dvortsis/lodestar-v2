@@ -822,7 +822,7 @@ class OneMoreStart(unittest.TestCase):
 
     def bench(self, log=FAILED, age=60, **units):
         d = folder()
-        for x in ("bin", "S/secrets", "S/src/P", "RR"):
+        for x in ("bin", "S/src/P", "RR"):
             os.makedirs(os.path.join(d, x))
 
         def put(name, text, mode=0o644):
@@ -835,8 +835,9 @@ class OneMoreStart(unittest.TestCase):
         for name in ("hold", "back"):
             put("RR/%s.sh" % name, 'echo "%s $*" >> "%s/calls"\n' % (name, d))
         put("S/src/P/crawl-copy.sh", 'echo "copy" >> "%s/calls"; echo "ok crawl_copy"\n' % d)
-        put("S/secrets/wg0.conf", "x")
-        os.utime(os.path.join(d, "S/secrets/wg0.conf"), (time.time() - age,) * 2)
+        if age is not None:
+            put("RR/ready", "")
+            os.utime(os.path.join(d, "RR/ready"), (time.time() - age,) * 2)
         for name, text in (("run.log", log), ("leak1.log", "x"), ("image-id", IMAGE)):
             put("RR/" + name, text)
         return d
@@ -886,7 +887,8 @@ class OneMoreStart(unittest.TestCase):
             self.assertIn("no new start: stop", out, log)
             self.assertEqual(calls, ["hold 29", "back "], log)
             self.assertFalse(os.path.exists(os.path.join(d, "RR", "first-start")))
-        self.assertIn("no new start: stop", self.block(self.bench(age=9001))[0])
+        for age in (9001, None):  # too long since step 4, or no mark of it
+            self.assertIn("no new start: stop", self.block(self.bench(age=age))[0])
         for name in ("backstop-fired", "disk.log"):
             d = self.bench()
             with open(os.path.join(d, "RR", name), "w") as f:

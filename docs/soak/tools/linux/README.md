@@ -290,6 +290,8 @@ python3 collect.py --mode docker --container lodestar --cgroup-root /host/cgroup
 
 - `--run-kind ab` measures 6 h after a 60 min warmup; `comb` and `comparator`
   measure 24 h. These are fixed outside `--rehearsal`.
+- `--tail-hours 12` (`comb` with `--round`): a crawler qualification run goes on
+  after the 24 h window, for its memory slope alone. The window stays as it is.
 - `--password-file`: the admin password, for the settings and Insights checks
   (API keys can't reach them). It's read at each login and never written.
 - `--proc-root /host/proc` (mount the host's `/proc` read-only): the network
