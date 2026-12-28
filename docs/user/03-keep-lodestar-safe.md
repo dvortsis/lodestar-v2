@@ -152,6 +152,8 @@ The setup token is a one-time key to a fresh instance. It appears in the log unt
 
 Lodestar takes a password from 10 characters. That's the minimum, not what to aim for.
 
+Give every other app that Lodestar signs in to, such as a download client, Prowlarr or a mail server, its own long, random password.
+
 **To change your password,** for example because it's shorter than this, open **Settings → Security**. Enter the current one and a new long, random one under **Change password**, then select **Change password**. That also signs out every other browser.
 
 If you think an app on that server was tampered with, change the password the same way. API keys keep working, so revoke those too and create new ones.
