@@ -875,6 +875,7 @@ placement:
   - X-recovery-sheet-2
   - X-cr-qual-sheet
   - X-cr-qual-watch-start
+  - X-qual-fail-early
   - X-cr-balanced-rate
   - X-cr-balanced-rate-36h
   - X-serve-memory-return
