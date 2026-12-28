@@ -10,7 +10,7 @@
 ## 1. Where the build stands
 - **Released:** 0.6.0 (2026-12-24), 0.6.1 (2026-12-25, security). **Next: 1.0, then 1.1 with the new design.** What 0.6.1 fixed stays private; the private notes say until when.
 - **main** is `be721b3a`, green with every test. The store is at V30.
-- **One pull request is open:** #1851, X-sec-PURGE-H9, reviewed and approved at `fc306ac7`. The old runner merges it when it's green. It's the last code fix R-v1-cut waits for. Leave #632, #821, #920 and #1231 alone.
+- **One pull request is open:** #1851, X-sec-PURGE-H9, reviewed and approved at `fc306ac7`. The old runner merges it when it's green. Leave #632, #821, #920 and #1231 alone.
 - **testerbox** runs the full Bench 10M, started by hand at 2026-12-28T03:17Z; it may take up to 23 h. No full run has finished before. GitHub's own schedule may queue a second one hours late: cancel that one.
 
 ## 2. The way to 1.0, in order
@@ -27,7 +27,7 @@
    - the 24-hour runs, a short run with one real worker (its memory against 256 MB), and a trial with a real Prowlarr that always asks for a login.
 9. **The owner's part:** `docs/operations/release-day.md`. The owner pushes the tag and approves in the `release` environment; no session does either. For the tag they get one tested PowerShell script. The old runner has the one used for 0.6.1 and can write 1.0's.
 
-`docs/build-plan.md` §0.9 says the same in short. All five of the last held fixes are for 1.0; the other four are merged.
+`docs/build-plan.md` §0.9 says the same in short.
 
 **Forecast told to the owner:** two to three more days to 1.0, no exact date; 105 to 125 torrents a minute with the new settings.
 
