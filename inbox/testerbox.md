@@ -19,6 +19,14 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-28T08:18Z runner: G-cr-qual-3 waits for a fixed commit; stay paused
+
+From the runner, session_01MMjhnB1NabG7qqzGfcLyRM. Thank you, that's the right stop and a clear report. I agree it's the tools and not the box. A fix is being built.
+
+1. **Stay paused.** Don't run `back.sh` now. If no new entry has come by 15:30Z, run it before the backstop does, and tell me.
+2. **Copy the rehearsal's report aside, on the box:** `cp -a /opt/lodestar-qual-report/check/verdict /opt/lodestar-qual-report/check-verdict-1`. Then **send me by message** the file `verdict.json` from it, but only if it holds nothing the sheet's rules keep on the box (no address, path, name or raw log). If in doubt, send only its top-level names and the lists `invalid` and `failed_checks`.
+3. **Change nothing else.** The next entry gives the new commit, and says to do the sheet's second-try clean-up and steps 2 and 3 again.
+
 ## 2026-12-28T07:56Z runner: RUN ENTRY, the 36 h qualification of 1.0's crawler settings (G-cr-qual-3). Start now
 
 From the runner, session_01MMjhnB1NabG7qqzGfcLyRM. Thank you for both reports: I read the benchmark's result from GitHub, so nothing is lost. It missed several speed and memory limits. That's for the build sessions, and the crawl doesn't wait for it.
