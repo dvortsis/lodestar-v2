@@ -34,7 +34,7 @@
 //! v10 (X-index-bytes): the same documents in fewer bytes, nothing a
 //! search returns changes. `id` is no longer stored (ids come from its
 //! fast column) and, like `payload_sig`, has no fieldnorms; the
-//! docstore is zstd ([`settings`]); and the signature, title-identity and
+//! docstore is zstd (v11 went back to LZ4); and the signature, title-identity and
 //! MinHash keys are indexed as 32-bit terms ([`narrow`]). `payload_sig`
 //! becomes a fast column only, and `payload_sig_key` holds its 32-bit
 //! term. A match on a 32-bit term is checked against the 64-bit column
@@ -46,6 +46,11 @@
 //! where they differ from `size` and `files`, and the file index holds every file that doesn't count as padding
 //! ([`crate::files`]).
 //!
+//! v11 (X-regex-verify-speed): the docstore is LZ4 again ([`settings`]):
+//! it holds only the names, and only a `/…/` search's verify reads it for
+//! many torrents at once, which zstd made about three times as slow. No
+//! field changes, so v10 still serves every search while v11 is built.
+//!
 //! Only `name` is stored; everything shown comes from SQLite.
 
 use lodestar_classify::Category;
@@ -53,7 +58,7 @@ use tantivy::IndexSettings;
 use tantivy::schema::{
     Field, IndexRecordOption, NumericOptions, Schema, TextFieldIndexing, TextOptions,
 };
-use tantivy::store::{Compressor, ZstdCompressor};
+use tantivy::store::Compressor;
 
 use crate::tokenizer::NAME_TOKENIZER;
 
@@ -71,7 +76,7 @@ pub fn trigram_analyzer() -> tantivy::tokenizer::TextAnalyzer {
 
 /// Bump on any schema change: a new version is a new index directory,
 /// built in the background while the old one serves (§8).
-pub const SCHEMA_VERSION: u32 = 10;
+pub const SCHEMA_VERSION: u32 = 11;
 /// Bump on any tokenizer change, for the same reason. 2: names are
 /// composed before tokenizing (SEARCH-04).
 pub const TOKENIZER_VERSION: u32 = 2;
@@ -88,18 +93,17 @@ pub const TITLE_BOOST: f32 = 2.0;
 /// exact match's BM25, so exact matches rank first.
 pub const STEM_SCORE: f32 = 0.25;
 
-/// The torrent index's settings (v10): its docstore, which holds only
-/// the names, in zstd at level 3 over 16 KiB blocks, where LZ4 was
-/// Tantivy's default (X-index-bytes step 0: 31.7 → 23.8 B a torrent on
-/// the synthetic corpus). The block size is LZ4's, so a stored name
-/// still costs one 16 KiB block to read (regex verify, facet labels).
-/// Written into the index's `meta.json`; each store file names its own
-/// compressor, so an older index's LZ4 stores still read.
+/// The torrent index's settings (v11): its docstore holds only the names,
+/// in LZ4 over 16 KiB blocks. Regex verify reads up to every name in it
+/// within a search ([`crate::regex_verify`]), so it's stored to be read
+/// fast: zstd (v10) took 7.8 B a torrent less and about three times as
+/// long to read. A block is a few hundred names: a lone one still costs
+/// one small read (facet labels). Written into the index's `meta.json`,
+/// and each store file names its own compressor, so an older index reads
+/// and grows as it was created.
 pub fn settings() -> IndexSettings {
     IndexSettings {
-        docstore_compression: Compressor::Zstd(ZstdCompressor {
-            compression_level: Some(3),
-        }),
+        docstore_compression: Compressor::Lz4,
         docstore_blocksize: 16_384,
         ..IndexSettings::default()
     }
@@ -451,18 +455,13 @@ mod tests {
         }
     }
 
-    /// v10 (option c): the docstore is zstd at level 3 over 16 KiB
-    /// blocks.
+    /// v11: the docstore is LZ4 over 16 KiB blocks, whatever Tantivy's
+    /// defaults become.
     #[test]
-    fn the_docstore_is_zstd() {
+    fn the_docstore_is_lz4() {
         let s = settings();
+        assert_eq!(s.docstore_compression, Compressor::Lz4);
         assert_eq!(s.docstore_blocksize, 16_384);
-        assert!(matches!(
-            s.docstore_compression,
-            Compressor::Zstd(ZstdCompressor {
-                compression_level: Some(3)
-            })
-        ));
     }
 
     /// v10 (option e): a key's term is 32 bits wide and folds both

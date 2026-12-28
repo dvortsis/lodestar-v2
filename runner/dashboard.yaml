@@ -972,6 +972,7 @@ placement:
   - X-regex-lazy-verify
   - X-regex-percolate-scope
   - X-regex-permit
+  - X-regex-verify-speed
   - X-ast-regex-roundtrip
   - X-sec-S8-16
   - X-sec-S8-18
@@ -1463,6 +1464,7 @@ placement:
   - X-search-load-10m
   - X-search-load-10m-b
   - X-suggest-parallel
+  - X-search-one-pass
 unplaced_workstream: ws-small
 pinned:
   X-required-web-checks: ws-small

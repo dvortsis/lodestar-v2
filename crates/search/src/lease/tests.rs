@@ -190,6 +190,8 @@ fn slow_lease(index: &Arc<SearchIndex>, sort: Sort, delay: Duration) -> Lease {
             approx: true,
         }),
         groups: Mutex::new(None),
+        first: Mutex::new(None),
+        piece: u32::MAX,
         now: 0,
         utc_offset: 0,
         regex_bytes: 0,
@@ -870,7 +872,10 @@ fn a_held_pass_keeps_the_sets_until_its_guard_goes() {
     append_files(&index, 1..21, 3);
     let index = Arc::new(index);
     crate::testing::FILE_QUERY.with(|f| *f.borrow_mut() = Some(Box::new(tantivy::query::AllQuery)));
-    let l = lease(&index, "file:(size:>0 -zzqxnever)", Sort::Relevance);
+    // Taken for its count, so its first page scans, and joins again.
+    let node = crate::parse("file:(size:>0 -zzqxnever)").unwrap();
+    let (sort, read) = (Sort::Relevance, FirstRead::Count);
+    let l = Lease::new_at(index, &node, NOW, 0, sort, read, &CancelToken::new()).unwrap();
     assert_eq!(l.compiled().joins.held(), 0);
     let outer = l.compiled().pass();
     let page = l.page(Start::Offset(0), 10, &CancelToken::new()).unwrap();

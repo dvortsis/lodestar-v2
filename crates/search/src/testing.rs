@@ -77,6 +77,17 @@ pub(crate) fn append(index: &SearchIndex, ids: std::ops::Range<u64>, n: u64) {
     reader.reload().unwrap();
 }
 
+/// Merges the index into one segment: a writer splits a large
+/// [`index_with`] by its memory, into segments too small to sample.
+pub(crate) fn merge(index: &SearchIndex) {
+    let (raw, reader) = index.raw();
+    let ids = raw.searchable_segment_ids().unwrap();
+    let mut w: tantivy::IndexWriter = raw.writer_with_num_threads(1, 15 << 20).unwrap();
+    w.merge(&ids).wait().unwrap();
+    reader.reload().unwrap();
+    assert_eq!(index.searcher().segment_readers().len(), 1);
+}
+
 thread_local! {
     /// The query `SearchIndex::compile_cancelled` runs, once, for its next
     /// `file:(…)` clause instead of the clause's own: a [`tripwire`] makes

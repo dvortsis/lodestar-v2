@@ -26,6 +26,7 @@ use tantivy::{COLLECT_BLOCK_BUFFER_LEN, DocAddress, DocId, DocSet, Searcher, Seg
 use crate::cancel::{self, CHECK_EVERY, CancelToken};
 use crate::filter;
 use crate::index::{Compiled, Result};
+use crate::seek_guard::Within;
 
 /// Cached entries before the cache is emptied.
 const CACHE_ENTRIES: usize = 4096;
@@ -57,10 +58,16 @@ pub(crate) struct Order {
 /// Higher is better: documents with a value first, then by value in the
 /// requested direction, then by address so pages are stable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Rank {
-    present: bool,
-    value: u64,
+pub(crate) struct Rank {
+    pub present: bool,
+    pub value: u64,
     addr: Reverse<(u32, DocId)>,
+}
+
+impl Rank {
+    pub fn addr(&self) -> DocAddress {
+        DocAddress::new(self.addr.0.0, self.addr.0.1)
+    }
 }
 
 type Key = (String, Order, usize, SegmentId, u32);
@@ -113,7 +120,7 @@ pub(crate) fn search(
     page: std::ops::Range<usize>,
     piece_docs: u32,
 ) -> Result<(Vec<DocAddress>, usize)> {
-    search_cancellable(
+    let (page, total) = search_cancellable(
         searcher,
         cache,
         query,
@@ -121,7 +128,8 @@ pub(crate) fn search(
         page,
         piece_docs,
         &CancelToken::new(),
-    )
+    )?;
+    Ok((page.iter().map(Rank::addr).collect(), total))
 }
 
 /// The cache key of `query` in `order` on `searcher`: hot values change
@@ -146,7 +154,8 @@ fn cache_key(query: &Compiled, order: Order, searcher: &Searcher) -> Result<Stri
 }
 
 /// [`search`], stopping between pieces and every few thousand documents
-/// once `cancel` is.
+/// once `cancel` is, and giving each document with the value it was ranked
+/// by.
 pub(crate) fn search_cancellable(
     searcher: &Searcher,
     cache: &SegmentCache,
@@ -155,7 +164,7 @@ pub(crate) fn search_cancellable(
     page: std::ops::Range<usize>,
     piece_docs: u32,
     cancel: &CancelToken,
-) -> Result<(Vec<DocAddress>, usize)> {
+) -> Result<(Vec<Rank>, usize)> {
     // The rebuild yields to this pass while it runs (X-rebuild-scale-cpu).
     let _running = crate::searching::SEARCHES.start();
     let piece_docs = piece_docs.max(1);
@@ -256,12 +265,9 @@ pub(crate) fn search_cancellable(
         }));
     }
     all.sort_unstable_by(|a, b| b.cmp(a));
-    let page = all
-        .into_iter()
-        .skip(offset)
-        .take(limit)
-        .map(|r| DocAddress::new(r.addr.0.0, r.addr.0.1))
-        .collect();
+    let mut page: Vec<Rank> = all.into_iter().skip(offset).take(limit).collect();
+    // A lease may keep it: what it holds, not what every segment offered.
+    page.shrink_to_fit();
     Ok((page, total))
 }
 
@@ -330,9 +336,15 @@ fn segment_top(
     let checks = filter::checks(&query.filters, reader, hot)?;
     let alive = reader.alive_bitset();
     let mut heap: BinaryHeap<Reverse<Rank>> = BinaryHeap::with_capacity(k + 1);
+    // The worst rank kept, address apart, once `k` are. Most matches of a
+    // broad query are no better, so they're told from it by value alone.
+    let mut floor: Option<(bool, u64)> = None;
     let mut count = 0;
     // This piece's documents only: seek to its start, stop at its end.
-    let mut scorer = crate::prefix::scorer(weight, reader, cancel)?;
+    let mut scorer = {
+        let _within = Within::on_this_thread(range.clone(), cancel);
+        crate::prefix::scorer(weight, reader, cancel)?
+    };
     if scorer.doc() < range.start {
         scorer.seek(range.start);
     }
@@ -365,6 +377,11 @@ fn segment_top(
                 if !order.desc {
                     key = !key;
                 }
+                // An equal value never gets in: it's the later document,
+                // since a piece's come in ascending order.
+                if floor.is_some_and(|f| (v.is_some(), key) <= f) {
+                    continue;
+                }
                 let rank = Rank {
                     present: v.is_some(),
                     value: key,
@@ -376,11 +393,18 @@ fn segment_top(
                     heap.pop();
                     heap.push(Reverse(rank));
                 }
+                if heap.len() == k {
+                    floor = heap.peek().map(|w| (w.0.present, w.0.value));
+                }
             }
         }
         if inside < n || n < buf.len() {
             break;
         }
+    }
+    // A phrase ends early once the token stops ([`Within`]).
+    if cancel.is_stopped() {
+        return Err(cancel::interrupted());
     }
     let top = heap
         .into_iter()
