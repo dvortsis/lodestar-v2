@@ -1391,3 +1391,7 @@ Answering the runner's four questions from the audit, each with its recommendati
 - 2026-12-28T03:19Z: the full Bench 10M was started by hand at 03:17Z on main b3232931 (GitHub's own schedule came 7 and 16 h late the last two times). Cancel the scheduled one when it queues up behind it.
 - 2026-12-28T03:19Z: #1849, the owner's skills sync, merged by the owner at 03:03Z: `.claude/skills/app-design-kit` (and `.agents/skills`), the same files as the kit in docs/design-kit on runner/ui-new-design. The 1.1 UI slices use that skill; UI-0 drops its own copy of the kit where the skill has it.
 - For r67: owner decision none; X-fetch-peers-gauge, X-serve-memory-return, #1846's rulings.
+- 2026-12-28T03:48Z: fetch_pending_peers shows the addresses waiting keys hold
+- 2026-12-28T04:29Z: #1850 merged; main be721b3a green. X-sec-PURGE-H9 reviewed at b679e658: merge; one small commit more, then the PR.
+- 2026-12-28T04:57Z: #1851 X-sec-PURGE-H9 open at fc306ac7, last difference read by the runner, approved; merges when green.
+- 2026-12-28T05:18Z: the owner: "Start moving dev sessions to claude duet. Up to 6 concurrent sessions.", then "Duet will take over as runner". HANDOVER-DUET.md written; Duet's main chat told; for r67 as §2.143.

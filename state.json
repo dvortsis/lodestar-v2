@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-28T03:38:26Z",
+  "updated_at": "2026-12-28T05:18:21Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-28T03:38:26Z",
+  "last_heartbeat": "2026-12-28T05:18:21Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -9534,11 +9534,11 @@
         "status": "watch; act if it repeats in CI"
       }
     ],
-    "last_heartbeat_note": "#1846, #1847, #1848 merged; Bench 10M started by hand at 03:17Z; #1850 approved, checks running; X-sec-PURGE-H9 in review.",
+    "last_heartbeat_note": "The runner role is being handed to Claude Duet (HANDOVER-DUET.md). #1851 waits for its checks; Bench 10M runs on testerbox.",
     "last_green": {
-      "commit": "b323293108f91ae1b297fe6e2099038161e08936",
-      "at": "2026-12-28T03:38:26Z",
-      "note": "skills only since 4444d0d8, which ran every test"
+      "commit": "be721b3a886fa025b407f02fa86b61f08f3faae1",
+      "at": "2026-12-28T05:18:21Z",
+      "note": "#1850, with every test"
     }
   },
   "ops": [
@@ -11940,7 +11940,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-28T03:38:26Z",
+    "updated": "2026-12-28T05:18:21Z",
     "items": [
       {
         "slot": 1,
@@ -12001,7 +12001,7 @@
         "slice": "X-sec-PURGE-H9",
         "role": "build",
         "agent": "claude",
-        "doing": "PURGE-H9: pushed; an independent review is reading it",
+        "doing": "PURGE-H9: reviewed and approved; #1851 waits for its checks",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
         "since": "2026-12-28T00:27:22Z"
@@ -12019,13 +12019,14 @@
       },
       {
         "slot": 8,
-        "slice": "X-fetch-peers-gauge",
+        "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "A metric for the peers the waiting keys hold: approved, its checks run",
+        "doing": "Kept: idle; the guide sentence for 1.0 comes just before the cut",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
-        "since": "2026-12-28T03:19:40Z"
+        "since": "2026-12-28T03:19:40Z",
+        "status": "idle"
       }
     ]
   },
@@ -13218,8 +13219,7 @@
     ]
   },
   "next_pick": {
-    "note": "Owner, 2026-12-26: 'Automatically scale down when appropriate. Don't use unnecessary resources or utilize resources inefficiently.' A freed slot is refilled only for work 1.0 needs and that no session with room can take; otherwise it stays idle and its session is released. Checks whose result the next push replaces are cancelled; small changes are read by the runner, not by a new reviewer; pull requests that share a file are stacked. Left before the candidate: the 24-hour qualification (runs), the comparison with bitmagnet, the repeated recovery run, the faster defaults, the owner's open answers and the small slices behind them, the guide's last piece.",
-    "unheld": true
+    "note": "The runner role goes to Claude Duet: HANDOVER-DUET.md, sections 2 and 3. At most six build sessions."
   },
   "merge_order": [],
   "next_launch": [
@@ -13251,17 +13251,9 @@
     "coordinator_session": "session_01MMjhnA9BMSAietXp9hTR6j"
   },
   "orchestration": {
-    "by": "duet",
-    "since": "2026-12-08T18:55Z",
-    "decided_by": "owner",
-    "note": "Owner 2026-12-08T17:00:39Z: Duet builder runs 4 build slots (launch, review, merge). Runner keeps round 1/crawler run path, X-test-vm inbox, owner desk, held detail.",
-    "previous": {
-      "by": "runner",
-      "since": "2026-11-30T15:10:00Z",
-      "decided_by": "owner",
-      "note": "Build resumed by the owner 2026-12-04 with up to 6 sessions. Runner runs every slot; Duet's former slice sessions report to the runner.",
-      "previous": "duet 2026-11-30T05:14Z-15:10Z"
-    }
+    "decided": "2026-12-28: the owner: \"Start moving dev sessions to claude duet. Up to 6 concurrent sessions.\" and \"Duet will take over as runner\"",
+    "state": "announced; the old runner acts until Duet confirms and sets runner_session",
+    "handover": "HANDOVER-DUET.md"
   },
   "reservations": {
     "schema_V20": {
@@ -13305,5 +13297,5 @@
     "state": "handed back to the runner at 2026-12-13T04:48:40Z; Duet builds paused on the owner's word (2026-12-13T02:54Z)",
     "at": "2026-12-13T04:32Z"
   },
-  "last_heartbeat_note": "#1846, #1847, #1848 merged; Bench 10M started by hand at 03:17Z; #1850 approved, checks running; X-sec-PURGE-H9 in review."
+  "last_heartbeat_note": "The runner role is being handed to Claude Duet (HANDOVER-DUET.md). #1851 waits for its checks; Bench 10M runs on testerbox."
 }
