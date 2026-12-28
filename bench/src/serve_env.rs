@@ -42,23 +42,35 @@ fn missing<'a>(set: impl Iterator<Item = &'a OsStr>) -> Vec<(&'static str, &'sta
 /// or variables of your own), when the start failed (it says so), and
 /// anywhere but on Linux.
 pub fn restart_as_serve() {
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::process::CommandExt;
-        let set: Vec<_> = std::env::vars_os().map(|(name, _)| name).collect();
-        let add = missing(set.iter().map(AsRef::as_ref));
-        if add.is_empty() {
-            return;
-        }
-        let error = match std::env::current_exe() {
-            Ok(exe) => std::process::Command::new(exe)
-                .args(std::env::args_os().skip(1))
-                .envs(add)
-                .exec(),
-            Err(e) => e,
-        };
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let set: Vec<_> = std::env::vars_os().map(|(name, _)| name).collect();
+    let add = missing(set.iter().map(AsRef::as_ref));
+    if !add.is_empty() {
+        let error = start_again(&add);
         eprintln!("warning: can't start again with serve's allocator settings: {error}");
     }
+}
+
+/// Runs this program in place of this process, with `add` in its
+/// environment: returns only if that failed.
+#[cfg(unix)]
+fn start_again(add: &[(&str, &str)]) -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    match std::env::current_exe() {
+        Ok(exe) => std::process::Command::new(exe)
+            .args(std::env::args_os().skip(1))
+            .envs(add.iter().copied())
+            .exec(),
+        Err(e) => e,
+    }
+}
+
+/// No `exec` here, and nothing asks for one ([`restart_as_serve`]).
+#[cfg(not(unix))]
+fn start_again(_add: &[(&str, &str)]) -> std::io::Error {
+    std::io::ErrorKind::Unsupported.into()
 }
 
 /// How this process gives freed memory back, for the report's reader.
