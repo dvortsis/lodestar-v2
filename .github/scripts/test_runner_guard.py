@@ -510,7 +510,8 @@ class BenchRuns(unittest.TestCase):
     def run_step(self, name, **env):
         env = {"PATH": os.environ["PATH"], "DATASET": str(self.dataset), "DIGEST": "10m.digest",
                "TORRENTS": "10000000", "SMOKE_ONLY": "false", "SEARCH_ONLY": "false", "GITHUB_SHA": "a" * 40,
-               "GITHUB_REF_NAME": "main", "GITHUB_STEP_SUMMARY": str(self.root / "summary.md"), **env}
+               "GITHUB_REF_NAME": "main", "GITHUB_STEP_SUMMARY": str(self.root / "summary.md"),
+               "GITHUB_OUTPUT": str(self.root / "output"), **env}
         return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", self.steps[name]["run"]],
                               cwd=self.root, env=env, capture_output=True, text=True)
 
@@ -536,7 +537,7 @@ class BenchRuns(unittest.TestCase):
         self.assertEqual(self.steps[self.SEARCH]["if"], "env.SEARCH_ONLY == 'true'")
         runs = {name for name, s in self.steps.items() if "env.SEARCH_ONLY != 'true'" not in str(s.get("if", ""))}
         # The digest step waits for the size step, which it skips.
-        self.assertIn("steps.size.outcome == 'success'", self.steps["dataset digest"]["if"])
+        self.assertIn("steps.size.outputs.library == 'finished'", self.steps["dataset digest"]["if"])
         self.assertEqual(self.steps["size-report (10M)"]["id"], "size")
         self.assertEqual(runs, {"machine", "build", self.SEARCH, "dataset digest", "summary", "upload reports"})
 
@@ -574,6 +575,8 @@ class BenchRuns(unittest.TestCase):
         # size-report finds no index in its format and makes one, as `build_until` does.
         self.tool("size-report", 'if [ -d "$2/index/v10-t3" ]; then mv "$2/index/v10-t3" "$2/index/v11-t3"; fi')
         (self.dataset / "bench.db").write_text("kept", encoding="utf-8")
+        # Only an index folder's name reaches the summary.
+        (self.dataset / "index/<b>x").mkdir()
         run = self.run_step("size-report (10M)")
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertTrue((self.dataset / "bench.db").exists(), "the library was built again")
@@ -584,6 +587,7 @@ class BenchRuns(unittest.TestCase):
         self.assertIn("### Commit this line as `10m.digest`", text)
         self.assertIn(f"```text\n{new}\n```", text)
         self.assertIn("the index format changed (v10-t3 -> v11-t3)", text)
+        self.assertNotIn("<b>", text)
         # Once it's committed, the next run keeps everything and asks for nothing.
         self.digest.write_text(new + "\n", encoding="utf-8")
         (self.root / "reports/dataset-reindexed.txt").unlink()
@@ -593,6 +597,17 @@ class BenchRuns(unittest.TestCase):
         _, text = self.summary()
         self.assertIn("There's nothing to commit", text)
         self.assertNotIn("Commit this line", text)
+
+    def test_a_finished_library_gets_its_line_whatever_fails_later(self):
+        for body, finished in [('[[ "$*" != *--low-resource* ]]', True), ("exit 1", False)]:
+            with self.subTest(body=body):
+                (self.root / "output").unlink(missing_ok=True)
+                self.tool("size-report", body)
+                self.assertEqual(self.run_step("size-report (10M)").returncode, 1)
+                self.assertEqual((self.root / "output").exists(), finished)
+        self.tool("size-report", '[[ "$*" != *--low-resource* ]]')
+        self.run_step("size-report (10M)")
+        self.assertEqual((self.root / "output").read_text(encoding="utf-8"), "library=finished\n")
 
     def test_a_library_that_does_not_match_is_built_again(self):
         self.tool("dataset-digest", "exit 1")

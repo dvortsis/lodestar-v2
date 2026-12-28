@@ -43,7 +43,9 @@
 //! `serve`'s settings ([`serve_env`]), and a token and a budget of its own
 //! for every request. A query its budget cut short is counted, printed and
 //! noted in the report, and its time counts as at least that budget, so a
-//! class can't pass by giving up.
+//! class can't pass by giving up. The one exception is the recovery pass:
+//! stopping at its deadline is what it's for, and its limit is above that
+//! deadline, so read its count of cut passes.
 //!
 //! **Limits:** each row says whether its limit is §3's or the build
 //! runner's guard ([`Limit`]).
@@ -57,7 +59,7 @@
 //! and steady-state RSS; `--low-resource` runs the RQ8 subset. `--json`
 //! writes every row against its §3 budget with the machine, the dataset
 //! key and the revision (`bench/README.md`). Without `--dataset` the run
-//! is the CI gate's, unchanged.
+//! is the CI gate's.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -1343,6 +1345,13 @@ fn collapse_path(
     use lodestar_search::collapse;
     let index = Arc::new(index.clone());
     let ms = |d: Duration| format!("{:.2}", d.as_secs_f64() * 1000.0);
+    let of = |sorted: &[Duration]| {
+        if sorted.is_empty() {
+            "—".to_string()
+        } else {
+            ms(pct(sorted, 0.95))
+        }
+    };
     println!("\n  collapse=group (GS-3): a lease, the groups count and the first collapsed page");
     println!(
         "  {:<24} {:>8} {:>8} {:>8} {:>10} {:>10} {:>10} {:>12}  target",
@@ -1353,35 +1362,45 @@ fn collapse_path(
             && !c.cold
             && a.only.as_deref().is_none_or(|o| c.name.contains(o))
     }) {
-        let mut times = Vec::with_capacity(class.queries.len());
+        let mut times = Times::default();
         let (mut counting, mut paging, mut cursor) = (Vec::new(), Vec::new(), Vec::new());
         let (mut torrents, mut groups) = (0usize, 0usize);
         for q in &class.queries {
-            // A request's own token.
-            let cancel = CancelToken::new();
-            let started = Instant::now();
-            let ast = parse(q)?.without_hidden();
-            let lease = Lease::new(index.clone(), &ast, now, class.sort, &cancel)?;
-            if let Err(why) = collapse::available(&lease) {
-                println!("  {:<24} ungrouped: {}", class.name, why.code());
-                break;
-            }
-            let t = Instant::now();
-            let g = collapse::groups(&lease, false, &cancel)?;
-            counting.push(t.elapsed());
-            let t = Instant::now();
-            let page = collapse::page(&lease, Start::Offset(0), 50, &cancel)?;
-            paging.push(t.elapsed());
-            for r in &page.rows {
-                reader.torrent(r.hit.id as i64)?;
-            }
-            times.push(started.elapsed());
+            let (answer, took) = request(SEARCH_BUDGET, |cancel| {
+                let ast = parse(q)?.without_hidden();
+                let lease = Lease::new(index.clone(), &ast, now, class.sort, cancel)?;
+                if let Err(why) = collapse::available(&lease) {
+                    return Ok(Err(why));
+                }
+                let t = Instant::now();
+                let g = collapse::groups(&lease, false, cancel)?;
+                counting.push(t.elapsed());
+                let t = Instant::now();
+                let page = collapse::page(&lease, Start::Offset(0), 50, cancel)?;
+                paging.push(t.elapsed());
+                for r in &page.rows {
+                    reader.torrent(r.hit.id as i64)?;
+                }
+                Ok(Ok((lease, g, page)))
+            })?;
+            let (lease, g, page) = match answer {
+                Some(Ok(answer)) => answer,
+                Some(Err(why)) => {
+                    println!("  {:<24} ungrouped: {}", class.name, why.code());
+                    break;
+                }
+                None => {
+                    times.push_cut(took, SEARCH_BUDGET);
+                    continue;
+                }
+            };
+            times.push(took);
             // The second page, from the first's cursor: the path that
             // checks groups served before. Timed apart, after the total
             // (a first request never reads it).
             if let Some(next) = page.next {
                 let t = Instant::now();
-                collapse::page(&lease, Start::After(next), 50, &cancel)?;
+                collapse::page(&lease, Start::After(next), 50, &CancelToken::new())?;
                 cursor.push(t.elapsed());
             }
             torrents += lease.total().value;
@@ -1394,30 +1413,30 @@ fn collapse_path(
         counting.sort();
         paging.sort();
         cursor.sort();
-        let p95 = pct(&times, 0.95);
+        let p95 = times.pct(0.95);
         // Reported for G-v07-scale, never gated here.
-        rows.push(p95_row(
-            format!("search.collapse.{}.p95", slug(class.name)),
-            "Keyword search with collapse=group (reported, G-v07-scale)",
-            p95,
-            None,
-        ));
+        rows.push(
+            p95_row(
+                format!("search.collapse.{}.p95", slug(class.name)),
+                "Keyword search with collapse=group (reported, G-v07-scale)",
+                p95,
+                None,
+            )
+            .noted(times.note()),
+        );
         println!(
-            "  {:<24} {:>8} {:>8} {:>8} {:>10} {:>10} {:>10} {:>12.2}  p95 ≤ {} ms {} (not gated)",
+            "  {:<24} {:>8} {:>8} {:>8} {:>10} {:>10} {:>10} {:>12.2}  p95 ≤ {} ms {} {}",
             class.name,
-            ms(pct(&times, 0.5)),
+            ms(times.pct(0.5)),
             ms(p95),
-            ms(*times.last().expect("queries")),
-            ms(pct(&counting, 0.95)),
-            ms(pct(&paging, 0.95)),
-            if cursor.is_empty() {
-                "—".to_string()
-            } else {
-                ms(pct(&cursor, 0.95))
-            },
+            ms(times.max()),
+            of(&counting),
+            of(&paging),
+            of(&cursor),
             torrents as f64 / groups.max(1) as f64,
             KEYWORD.at.as_millis(),
-            if p95 <= KEYWORD.at { "within" } else { "over" }
+            if p95 <= KEYWORD.at { "within" } else { "over" },
+            verdict(None, p95, times.cut)
         );
     }
     Ok(())
@@ -1465,8 +1484,10 @@ fn recovery_path(
                 index.clear_cache();
             }
             let ast = parse(&format!("{q} {NO_MATCH}"))?;
-            // The search and its recovery are one request, with one token.
-            let cancel = CancelToken::new();
+            // The search and its recovery are one request, with one token. A
+            // search that finds nothing in 10 s stops the run: there'd be
+            // no recovery to time.
+            let cancel = CancelToken::new().with_budget(SEARCH_BUDGET);
             let started = Instant::now();
             let lease = Lease::new(index.clone(), &shown(ast.clone()), now, class.sort, &cancel)?;
             searches.push(started.elapsed());
@@ -3063,24 +3084,16 @@ mod tests {
 
     /// Two requests in a row: the first spends its whole regex budget, and
     /// the second still has its own. With one token for both, the second
-    /// would find it spent.
+    /// would get the first's deadline, already past.
     #[test]
     fn every_request_has_a_budget_of_its_own() {
-        let mut deadlines = Vec::new();
-        for _ in 0..2 {
-            let (left, _) = request(SEARCH_BUDGET, |cancel| {
-                let deadline = cancel.regex_deadline(20 * MS);
-                let left = deadline.saturating_duration_since(Instant::now());
-                while Instant::now() < deadline {
-                    std::thread::yield_now();
-                }
-                deadlines.push(deadline);
-                Ok(left)
-            })
-            .unwrap();
-            assert!(left.unwrap() > Duration::ZERO);
-        }
-        assert!(deadlines[1] > deadlines[0]);
+        const HOUR: Duration = Duration::from_secs(3600);
+        let deadline = |budget: Duration| {
+            let (at, _) = request(HOUR, |cancel| Ok(cancel.regex_deadline(budget))).unwrap();
+            at.expect("within an hour")
+        };
+        let spent = deadline(Duration::ZERO);
+        assert!(deadline(HOUR) >= spent + HOUR);
     }
 
     #[test]

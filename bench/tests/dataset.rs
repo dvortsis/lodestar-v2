@@ -327,7 +327,7 @@ fn an_index_format_change_reindexes_once_then_is_reused() {
     let before = commit();
     assert_eq!(digest_tool(&dir, &expect).status.code(), Some(0));
 
-    // Never built where it may not be, and nothing written.
+    // Never built where it may not be, and nothing changed.
     let why = dataset::open_finished(&dir, key, "build it").unwrap_err();
     assert!(
         why.to_string().contains("no index in this build's"),
@@ -562,6 +562,31 @@ fn the_digest_line_names_a_finished_datasets_content() {
         line,
         "measuring writes nothing"
     );
+
+    // A run killed while it had a title list open leaves it in the index's
+    // folder. It isn't the dataset's: the line stays, and the list goes.
+    let index_path = lodestar_search::index_dir(&dir.join("index"));
+    {
+        let index = lodestar_search::SearchIndex::open(&index_path).unwrap();
+        let store =
+            lodestar_store::Store::open_reader(dir.join(dataset::DB), Default::default()).unwrap();
+        index.titles().rebuild_from(&store).unwrap();
+        // Copied aside while it exists, and put back as a kill would leave it.
+        let titles = index_path.join("titles");
+        let set = std::fs::read_dir(&titles)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.is_file())
+            .expect("a title list in the index's folder");
+        let bytes = std::fs::read(&set).unwrap();
+        drop((index, store));
+        assert!(!set.exists(), "a run that ends removes its own");
+        std::fs::create_dir_all(&titles).unwrap();
+        std::fs::write(&set, bytes).unwrap();
+        assert_eq!(digest_tool(&dir, &expect).status.code(), Some(0));
+        assert!(!set.exists());
+        assert_eq!(dataset::digest_line(&dir, key).unwrap(), line);
+    }
 
     // A file under the index, or a changed manifest, is another line.
     std::fs::write(dir.join("index/extra.bin"), b"x").unwrap();

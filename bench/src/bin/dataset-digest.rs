@@ -4,7 +4,9 @@
 //!
 //! Without `--expect` it prints the line (`dataset::digest_line`) for
 //! `bench/datasets/10m.digest`. With it, it compares the dataset's line to
-//! the file's first line. It opens the store read-only and writes nothing.
+//! the file's first line. It opens the store read-only and changes nothing
+//! but this: a title list that a killed run left in the index's folder is
+//! removed, since it's no part of the dataset.
 //!
 //! Exit status: 0 printed, or the lines match; 1 they differ, or there's no
 //! finished dataset for this key and store schema to compare (safe to

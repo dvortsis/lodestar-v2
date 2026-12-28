@@ -130,7 +130,9 @@ trigram field, the file index or the caches down, so those rows are
 | Insights reads | 50 ms | §3 | |
 
 The runner's are guards against regressions, for rows §3 has no figure for.
-The count estimate's tolerance is the runner's too. The table and the
+The recovery pass stops at a deadline of 20 ms, so its row can pass with
+every pass cut short: read its note. The count estimate's tolerance is the
+runner's too. The table and the
 report say whose each limit is.
 `docs/decisions/2026-12-28-X-bench-10m-honest.md` has the reasons.
 

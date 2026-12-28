@@ -434,7 +434,6 @@ pub fn build_until(
         // the indexer's watermark instead of failing the coverage check.
         phase = "rollups".to_owned();
         write_manifest(dir, key, &phase, &totals)?;
-        remove_other_indexes(&dir.join("index"), &index_path)?;
         if stop_after == Some("reindex") {
             return Ok(Dataset {
                 dir: dir.into(),
@@ -509,6 +508,8 @@ pub fn build_until(
     }
     store.checkpoint()?;
     if !done(&phase, "indexed") {
+        // Here, so that a removal a crash cut short is taken up again.
+        remove_other_indexes(&dir.join("index"), &index_path)?;
         let index = lodestar_search::SearchIndex::open(&index_path)?;
         index_all(&mut store, &index, log)?;
         if step(&mut phase, "indexed", &totals)? {
@@ -553,6 +554,30 @@ fn remove_other_indexes(root: &Path, keep: &Path) -> std::io::Result<()> {
     }
     Ok(())
 }
+
+/// Removes the title lists under `root`'s index folders. A run builds one
+/// beside the index it suggests from and removes it when it ends; one that
+/// was killed leaves it, until the index is next opened. It's no part of the
+/// dataset, and left there it would count in the digest line, so an intact
+/// library would seem to be another one.
+fn remove_title_sets(root: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(root)? {
+        let entry = entry?;
+        if entry.file_name().to_str().is_some_and(is_index_dir) && entry.file_type()?.is_dir() {
+            let titles = entry.path().join(TITLES);
+            // Never through a link: that isn't one of ours, and the digest
+            // refuses it.
+            if std::fs::symlink_metadata(&titles).is_ok_and(|m| m.is_dir()) {
+                std::fs::remove_dir_all(titles)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The folder a search index keeps its title list in (`TITLES_DIR` of
+/// `lodestar_search`).
+pub(crate) const TITLES: &str = "titles";
 
 /// Whether `name` is one [`lodestar_search::index_dir`] gives: `v10-t3`.
 fn is_index_dir(name: &str) -> bool {
@@ -1043,7 +1068,8 @@ impl fmt::Display for NoDigest {
 /// The line `bench/datasets/10m.digest` holds for the finished dataset in
 /// `dir`: its key, the store schema and [`content_sha256`] (X-sec-S5-08-09).
 /// Bench 10M reuses a dataset only when this line equals the committed one.
-/// It opens the store read-only and writes nothing of the dataset's.
+/// It opens the store read-only and changes nothing of the dataset's. It
+/// removes only title lists a killed run left ([`remove_title_sets`]).
 pub fn digest_line(dir: &Path, key: Key) -> Result<String, NoDigest> {
     let phase = match check(dir, key) {
         Ok(Some((phase, _))) => phase,
@@ -1064,6 +1090,12 @@ pub fn digest_line(dir: &Path, key: Key) -> Result<String, NoDigest> {
             dir.display()
         )));
     }
+    remove_title_sets(&dir.join("index")).map_err(|e| {
+        NoDigest::Unusable(format!(
+            "a title list left in the dataset at {} can't be removed: {e}",
+            dir.display()
+        ))
+    })?;
     let sha = content_sha256(dir).map_err(|e| {
         NoDigest::Unusable(format!(
             "the dataset at {} can't be read: {e}",

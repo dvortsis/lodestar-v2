@@ -355,7 +355,7 @@ The benchmark runs on pushes to release lines: branches named like `release/v1.0
 - **A full run uses the kept dataset only when it matches the line in `bench/datasets/10m.digest`.** Otherwise it builds a new one.
 - **When the line has to change, the run's summary says so:** it has a heading **Commit this line as `bench/datasets/10m.digest`** with the exact line. The runner commits it in a pull request. Until then, every full run builds the dataset again.
 - **A new search index format changes the line too.** The run then keeps the dataset and builds only its search index again (about an hour). Once the new line is committed, the next run uses it as it is.
-- **Search only never builds or deletes anything.** If the kept dataset doesn't match the line, or its index has another format, it stops with an error and leaves the dataset alone. Start a full run then. Don't tick both boxes: the job refuses that.
+- **Search only never builds or deletes the dataset.** If the kept dataset doesn't match the line, or its index has another format, it stops with an error and leaves the dataset alone. Start a full run then. Don't tick both boxes: the job refuses that.
 
 **What a pass looks like:**
 - The job **bench 10M (dedicated runner)** is green.
@@ -380,7 +380,7 @@ Only the dataset disk persists. A hostile job could tamper with the dataset ther
 | The loop's journal repeats `token fetch failed` | The key has expired or been revoked. Make a new one and run `sudo lodestar-bench-save-key`. |
 | `/bench isn't mounted` | Run the container with `-v /srv/bench:/bench`, and check `/srv/bench` is owned by uid 1001, the container's user (`sudo chown 1001:1001 /srv/bench`). |
 | `The dataset doesn't match bench/datasets/10m.digest: building a fresh one` | Expected after a generator or schema change, once the committed digest line changes, and after any rebuild until the runner commits the new dataset's line (each build has its own). The run takes about four hours. |
-| `The kept library doesn't match bench/datasets/10m.digest. Nothing was measured or changed` | A search-only run found another dataset than the committed one. Start a full run with both boxes unticked, and have the runner commit the line its summary shows. |
+| `The kept library doesn't match bench/datasets/10m.digest. Nothing was measured, and the library is as it was` | A search-only run found another dataset than the committed one. Start a full run with both boxes unticked, and have the runner commit the line its summary shows. |
 | `has no index in this build's format` | A search-only run after the search index format changed. Start a full run: it builds the index again and shows the new line to commit. |
 | `No bench/datasets/10m.digest yet: building a fresh dataset` | Expected until the runner commits the digest line. Every full run takes about four hours until then. |
 | The build stops at `curl` with `404` | The version was typed with its leading `v`, or doesn't exist. Use the number alone, for example `2.330.0`. |

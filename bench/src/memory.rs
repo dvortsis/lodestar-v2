@@ -41,7 +41,8 @@ pub struct Mapped {
     pub torrent_index: u64,
     /// The file index (`files/` in the torrent index's folder).
     pub file_index: u64,
-    /// The program, its libraries, the title set and anything else.
+    /// The program, its libraries, the title list suggestions come from
+    /// and anything else.
     pub rest: u64,
 }
 
@@ -83,6 +84,7 @@ fn parse_smaps(smaps: &str, db: &Path, index: &Path) -> Mapped {
     let db = db.to_string_lossy();
     let torrents = format!("{}/", index.to_string_lossy().trim_end_matches('/'));
     let files = format!("{torrents}files/");
+    let titles = format!("{torrents}{}/", crate::dataset::TITLES);
     let mut out = Mapped::default();
     // The mapping being read: whether it's of a file, and its pages.
     let mut path: Option<&str> = None;
@@ -94,7 +96,7 @@ fn parse_smaps(smaps: &str, db: &Path, index: &Path) -> Mapped {
         let pages = resident.saturating_sub(own);
         if path.starts_with(&files) {
             out.file_index += pages;
-        } else if path.starts_with(&torrents) {
+        } else if path.starts_with(&torrents) && !path.starts_with(&titles) {
             out.torrent_index += pages;
         } else if path
             .strip_prefix(&*db)
@@ -189,6 +191,8 @@ mod tests {
             block("/d/index/v10-t3/ab12.idx", 30, 0),
             block("/d/index/v10-t3/ab12.store (deleted)", 20, 0),
             block("/d/index/v10-t3/files/cd34.idx", 7, 0),
+            // The title list is in the index's folder, but no part of it.
+            block("/d/index/v10-t3/titles/set-1-2.fst", 6, 0),
             // Neither the store nor the index, though the names begin alike.
             block("/d/bench.db.old", 1, 0),
             block("/d/index/v10-t30/x.idx", 2, 0),
@@ -211,7 +215,7 @@ mod tests {
                 store: 108 * KIB,
                 torrent_index: 50 * KIB,
                 file_index: 7 * KIB,
-                rest: 10 * KIB,
+                rest: 16 * KIB,
             }
         );
         assert_eq!(
