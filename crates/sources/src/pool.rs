@@ -1306,6 +1306,9 @@ pub struct PoolStats {
     /// ([`PoolHandle::withdraw`]).
     pub withdrawn: AtomicU64,
     pub pending: AtomicU64,
+    /// Peer addresses held by the keys counted in `pending`, tried ones
+    /// included: what a key's list takes in memory goes with it.
+    pub pending_peers: AtomicU64,
     pub active: AtomicU64,
     pub waiting: AtomicU64,
     pub lookups: AtomicU64,
@@ -1757,6 +1760,7 @@ pub fn spawn(
         t1_backlog: VecDeque::new(),
         t1_burst: 0,
         admission,
+        held_peers: 0,
         waiting: 0,
         lookups: 0,
         requests: RequestMap::default(),
@@ -2517,6 +2521,9 @@ struct Pool {
     out: mpsc::Sender<FetchedKey>,
     stats: Arc<PoolStats>,
     entries: HashMap<InfoHash, Entry>,
+    /// The peers in every entry's list ([`PoolStats::pending_peers`]),
+    /// counted as they're added and dropped.
+    held_peers: u64,
     sources: HashMap<SourceId, SourceQueue>,
     /// Sources with ready keys, in DRR order.
     rotation: VecDeque<SourceId>,
@@ -3164,6 +3171,7 @@ impl Pool {
                 }
             }
             e.peers.push(p);
+            self.held_peers += 1;
         }
         if e.peers.len() > before {
             self.gained(key);
@@ -3262,6 +3270,7 @@ impl Pool {
             match self.vouched.take(e.counted(), p) {
                 Ok(()) => {
                     e.peers.push(p);
+                    self.held_peers += 1;
                     self.vouched.waits.promoted(&ticket);
                     self.gained(ticket.key);
                 }
@@ -4367,11 +4376,13 @@ impl Pool {
                 } else {
                     Vec::new()
                 };
+                let had = e.peers.len();
                 e.peers.retain(|p| {
                     let keep = at < tried || cap_for(policy, per_ip, p.ip()) > 0;
                     at += 1;
                     keep
                 });
+                self.held_peers -= (had - e.peers.len()) as u64;
                 if counted {
                     // The addresses it has no peer at any more.
                     self.vouched.give_back_dropped(&before, e.counted());
@@ -5009,9 +5020,10 @@ impl Pool {
     }
 
     /// Gives a removed entry's places back to the addresses its peers in
-    /// use are at, and ends its waits. Called wherever an entry leaves
-    /// `entries`.
+    /// use are at, ends its waits, and takes its peers off the count.
+    /// Called wherever an entry leaves `entries`.
     fn unvouch(&mut self, key: &InfoHash, e: &Entry) {
+        self.held_peers -= e.peers.len() as u64;
         if self.limit_addresses && !e.private {
             self.vouched.give_back(e.counted());
             self.vouched.waits.forget(key);
@@ -5097,6 +5109,15 @@ impl Pool {
             "the counts per address and network follow the entries"
         );
         #[cfg(debug_assertions)]
+        debug_assert_eq!(
+            self.held_peers,
+            self.entries
+                .values()
+                .map(|e| e.peers.len() as u64)
+                .sum::<u64>(),
+            "the count of peers follows the entries"
+        );
+        #[cfg(debug_assertions)]
         self.vouched
             .waits
             .check(|key| self.entries.get(key).is_some_and(|e| !e.private));
@@ -5132,6 +5153,7 @@ impl Pool {
         let waiting = self.entries.len().saturating_sub(self.tasks.len());
         s.pending
             .store(self.entries.len() as u64, Ordering::Relaxed);
+        s.pending_peers.store(self.held_peers, Ordering::Relaxed);
         s.active.store(self.tasks.len() as u64, Ordering::Relaxed);
         s.outside.store(self.lent as u64, Ordering::Relaxed);
         s.waiting.store(waiting as u64, Ordering::Relaxed);

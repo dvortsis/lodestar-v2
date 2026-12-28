@@ -3943,3 +3943,185 @@ async fn a_crawl_key_takes_a_free_slot_ahead_of_a_wanted_key_at_its_floor() {
     assert_eq!(asked, [key(99), key(1_002), key(1_003)]);
     h.stop().await;
 }
+
+/// One step of [`the_count_of_held_peers_follows_the_entries`].
+#[derive(Debug, Clone)]
+enum Step {
+    /// Source, key, its peers, private, wanted by the user.
+    Find(u8, u32, Vec<u8>, bool, bool),
+    /// The oldest lookup still open answers with these peers.
+    Answer(Vec<u8>),
+    /// A user asks for this key.
+    Interest(u32),
+    DropSource(u8),
+    Withdraw(u32),
+    /// Whether peers below 192.0.2.8 may be dialled from here.
+    Policy(bool),
+    Wait(u64),
+}
+
+fn steps() -> impl proptest::strategy::Strategy<Value = Vec<Step>> {
+    use proptest::prelude::*;
+    let peers = || proptest::collection::vec(1u8..16, 0..6);
+    let step = prop_oneof![
+        8 => (0u8..3, 0u32..24, peers(), any::<bool>(), any::<bool>())
+            .prop_map(|(s, k, p, private, interest)| Step::Find(s, k, p, private, interest)),
+        4 => peers().prop_map(Step::Answer),
+        1 => (0u32..24).prop_map(Step::Interest),
+        1 => (0u8..3).prop_map(Step::DropSource),
+        1 => (0u32..24).prop_map(Step::Withdraw),
+        1 => any::<bool>().prop_map(Step::Policy),
+        4 => (1u64..90_000).prop_map(Step::Wait),
+    ];
+    proptest::collection::vec(step, 1..60)
+}
+
+/// Doesn't let this install dial the low addresses.
+struct NotLow;
+
+impl PeerIpCap for NotLow {
+    fn connections_to(&self, ip: IpAddr) -> usize {
+        usize::from(!matches!(ip, IpAddr::V4(v4) if v4.octets()[3] < 8))
+    }
+}
+
+async fn run_steps(steps: Vec<Step>) {
+    let (disc, discoveries) = mpsc::channel(64);
+    let (finder, mut requests) = mpsc::channel::<lodestar_sources::PeerRequest>(64);
+    let (out, mut results) = mpsc::channel(4096);
+    let (stop, shutdown) = Shutdown::new();
+    let fake = Arc::new(FakeState::default());
+    // Every third address answers, the others refuse; some take longer.
+    for n in 1..16u8 {
+        fake.scripts.lock().unwrap().insert(
+            peer(n, 6881),
+            Script {
+                delay: Duration::from_millis(u64::from(n) * 700),
+                result: if n.is_multiple_of(3) {
+                    Ok(())
+                } else {
+                    Err(FailureKind::Refused)
+                },
+            },
+        );
+    }
+    let config = PoolConfig {
+        // Small enough that keys are evicted, lists fill up and peers wait
+        // for a place at their address.
+        max_pending: 12,
+        max_peers_per_key: 5,
+        max_sockets: 2,
+        ..config()
+    };
+    let (handle, task) = spawn(
+        config,
+        Arc::new(Fake(fake)),
+        PoolIo {
+            discoveries,
+            peer_finders: vec![finder],
+            out,
+            funnel: Arc::new(FunnelCounts::default()),
+            shutdown,
+        },
+        HashMap::new(),
+        vec![],
+    );
+    let addresses = |ns: Vec<u8>| ns.into_iter().map(|n| peer(n, 6881)).collect::<Vec<_>>();
+    let mut open = std::collections::VecDeque::new();
+    for step in steps {
+        match step {
+            Step::Find(source, n, peers, private, interest) => {
+                let mut d = found(source, n, addresses(peers));
+                d.found.private_source = private;
+                d.found.interest = interest;
+                disc.send(d).await.unwrap();
+            }
+            Step::Answer(peers) => {
+                while let Ok(r) = requests.try_recv() {
+                    let (done, rx) = tokio::sync::oneshot::channel();
+                    if r.admit.send(Some(rx)).is_ok() {
+                        open.push_back(done);
+                    }
+                }
+                if let Some(done) = open.pop_front() {
+                    let _ = done.send(addresses(peers));
+                }
+            }
+            Step::Interest(n) => {
+                handle.interest(key(n)).await;
+            }
+            Step::DropSource(source) => {
+                handle.drop_source(src(source)).await;
+            }
+            Step::Withdraw(n) => {
+                handle.withdraw(vec![key(n)], Box::new(|_| false)).await;
+            }
+            Step::Policy(all) => {
+                let cap: Option<Arc<dyn PeerIpCap>> =
+                    if all { None } else { Some(Arc::new(NotLow)) };
+                handle.set_ip_cap(cap).await;
+            }
+            Step::Wait(ms) => sleep(Duration::from_millis(ms)).await,
+        }
+        while results.try_recv().is_ok() {}
+        // The pool compares its count with its entries as it answers, in
+        // builds with debug assertions, and stops if they differ.
+        handle.snapshot().await.expect("the count was right");
+    }
+    // With every key gone nothing is held.
+    for source in 0..3 {
+        handle.drop_source(src(source)).await;
+    }
+    handle.snapshot().await.expect("the count was right");
+    let stats = handle.stats();
+    let held = || {
+        let of = |n: &AtomicU64| n.load(Ordering::Relaxed);
+        (of(&stats.pending), of(&stats.pending_peers))
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while held() != (0, 0) {
+        assert!(Instant::now() < deadline, "left behind: {:?}", held());
+        sleep(Duration::from_millis(10)).await;
+    }
+    stop.send(true).unwrap();
+    task.await.unwrap();
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
+
+    /// X-fetch-peers-gauge: the running count of the peers held by the
+    /// pool's keys is their sum, after any mix of finds, answers,
+    /// evictions, retries, withdrawals and changes of the policy.
+    #[test]
+    fn the_count_of_held_peers_follows_the_entries(steps in steps()) {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(run_steps(steps));
+    }
+}
+
+/// The gauge counts every peer a key holds, once.
+#[tokio::test(start_paused = true)]
+async fn the_gauge_counts_the_peers_keys_hold() {
+    let h = Harness::start(config(), &[], vec![]);
+    for ip in 1..=4 {
+        h.script(peer(ip, 1), 5_000, Err(FailureKind::Refused));
+    }
+    h.send(found(0, 1, vec![peer(1, 1), peer(2, 1), peer(1, 1)]));
+    h.send(found(0, 2, vec![peer(3, 1)]));
+    h.send(found(1, 1, vec![peer(2, 1), peer(4, 1)]));
+    sleep(Duration::from_secs(2)).await;
+    let peers = || h.handle.stats().pending_peers.load(Ordering::Relaxed);
+    assert_eq!(peers(), 4, "three for key 1, one for key 2");
+    // A tried peer stays in its key's list.
+    sleep(Duration::from_secs(20)).await;
+    assert_eq!(peers(), 4);
+    assert_eq!(h.handle.drop_source(src(0)).await, 1, "key 2");
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(peers(), 3);
+    h.stop().await;
+}
