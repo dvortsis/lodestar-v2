@@ -875,6 +875,8 @@ placement:
   - X-cr-qual-sheet
   - X-cr-qual-watch-start
   - X-cr-balanced-rate
+  - X-cr-balanced-rate-36h
+  - X-serve-memory-return
   - G-cr-qual
   - CR-COMB
   - G-v06-crawler

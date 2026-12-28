@@ -1188,14 +1188,14 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
     - Checks that a newer push has replaced are cancelled.
 
 138. **Prowlarr, when Lodestar runs it, always asks for a login** (owner, 2026-12-26T16:23Z, in the runner session, asked about the setting that let people choose: "Leave it out of 1.0").
-    - It's the simpler and stricter default. X-prowlarr-login-always (#1824) replaces the choice that X-sec-S6-05-b had added.
+    - It's the simpler and stricter default. X-prowlarr-login-always (#1824) replaces that setting.
 
 139. **Eight recommendations for 1.0** (owner, 2026-12-26T21:55Z, in the runner session, to eight recommendations in one message: "I accept").
     - **1. The Legal Notice:** version 7, and the summary's "Your data" point, word for word (X-consent-gate-lift-account).
     - **2. The review says when a text came from a source's listing** (X-claim-origin-shown).
     - **3. FILTER-17** (important, child-safety core): it gets the fix the runner recommended (X-filter17-fix). Detail is held (`docs/security/v1/README.md` §5).
-    - **4. "A rollback puts back your library, not your choices"** (X-sec-SD-15, X-rollback-guide).
-    - **5. Imported torrents whose source doesn't say whether they're private** are still looked up on the public network, and Lodestar says so before an import starts (`docs/decisions/2026-12-26-X-sec-SD-13.md`).
+    - **4. "A rollback puts back your library, not your choices"** (X-rollback-guide).
+    - **5. Imported torrents whose source doesn't say whether they're private** are still looked up on the public network, and Lodestar says so before an import starts.
     - **6. First setup asks "Do you use a VPN?",** and crawls only after the answer. Existing installs don't change (X-setup-vpn-first, #1829).
     - **7. Insights starts with one row of five tiles:** the visual audit's VO-09 (X-va-insights-phone-b, #1827).
     - **8. The guide advises long, random passwords** (M8-DOC-3a-3).

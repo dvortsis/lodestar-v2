@@ -32,11 +32,11 @@ Status as of `main` at `6d182769` (2026-12-22T03:27Z). This is a snapshot and go
 | **Imports** | The 1M and 10M imports and the 10M rebuild passed on testerbox | The 50M import's second run ended on 2026-12-22 (`docs/operations/imports/pilots/50m/RESULTS.md`); then CR-3. Neither gates 1.0 |
 | **v0.7 / M7** | Everything kept for 1.0 is merged | The tails moved to 1.1 (§2.93) |
 | **v0.8** | The five parser slices are merged and ship switched off | The rest is in 1.1 (§2.93) |
-| **M8 hardening** | M8-CI, M8-DR, M8-PERF-2 and the chaos tests are merged | M8-PERF-2b, M8-DOC-3a-3, M8-DOC-3b-5 and M8-DOC-4 |
+| **M8 hardening** | M8-CI, M8-DR, M8-PERF-2, M8-PERF-2b and the chaos tests are merged | M8-DOC-3a-3, M8-DOC-3b-5 and M8-DOC-4 |
 | **Held security fixes** | Every blocking one is merged | The important ones without a merged fix: `R-v1-cut` in `runner/slices.yaml` and `docs/gates/v1/security/early-check.md` have the list |
 | **1.0 release candidate and gates** | Not cut; none of its gates has run | §0.9 |
 
-**Code facts:** the store is at **V28** and search at `SCHEMA_VERSION` **10** (`crates/search/src/schema.rs`), so a user's index is rebuilt once. `release.yml` checks the tag against the workspace version in `Cargo.toml`.
+**Code facts:** the store is at **V30** and search at `SCHEMA_VERSION` **10** (`crates/search/src/schema.rs`), so a user's index is rebuilt once. `release.yml` checks the tag against the workspace version in `Cargo.toml`.
 
 **What the code defers on purpose** (each is stated in the code or the guide, none is a stub):
 - Discover's "rising" and "recently resolved" groups answer unavailable (`crates/api/src/discover.rs`): they need swarm history and a resolution timestamp.
@@ -514,7 +514,7 @@ flowchart LR
 
 ### 0.9 Next actions
 As of 2026-12-27 (runner records r66). No two with overlapping `owns`; fill work waits behind these.
-1. **G-cr-qual's next run** (36 h) on testerbox, once X-cr-balanced-rate and X-serve-memory-return are in; then **CR-COMB** makes the settings it qualified the defaults.
+1. **G-cr-qual's next run** (36 h) on testerbox, once its sheet (X-cr-balanced-rate-36h) and X-serve-memory-return are in; then **CR-COMB** makes the settings it qualified the defaults.
 2. **The held important fixes** that R-v1-cut still waits for.
 3. **The cut's other dependency:** M8-DOC-3a-3.
 4. **testerbox, one run at a time:** one full 10M bench as a rehearsal (from 2026-12-28T03:17Z), G-cr-qual's next run, the comparison with bitmagnet's search, and the recovery run again with 1.0's crawler settings.
