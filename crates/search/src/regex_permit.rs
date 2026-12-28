@@ -1,7 +1,8 @@
 //! How many `/…/` verifies run at once (X-regex-permit): a regex search
 //! may hold a core for its whole 2 s budget ([`crate::regex_verify::VERIFY_BUDGET`])
 //! and is never cached, so without a bound a client could keep every
-//! core busy. Each segment's verify takes a [`Permit`] first.
+//! core busy. A verify holds a [`Permit`] while it runs, and lets one that
+//! waits go first between two segments ([`Permits::take_turns`]).
 //!
 //! - **Size:** half the machine's cores, at least 1 and at most 4
 //!   ([`for_this_machine`]): regex work never takes more than half the
@@ -14,6 +15,12 @@
 //! - **Waiters:** at most [`WAITERS_PER_PERMIT`] × permits wait at once;
 //!   past that a verify stops at once, so a flood can't hold the blocking
 //!   threads plain searches need.
+//!
+//! - **A second thread** (X-regex-verify-speed): a verify that holds a
+//!   permit may take one more for a second thread, but only one that's
+//!   free with no one waiting ([`Permits::spare`]), and it gives that one
+//!   up once another verify waits ([`Permits::wanted`]). So the permits
+//!   still bound every thread that works on patterns.
 //!
 //! One pool serves the whole process ([`shared`]): two indexes in one
 //! process (a rebuild beside the one serving) share one CPU. An index
@@ -113,6 +120,38 @@ impl Permits {
             return None;
         }
         s.waiting += 1;
+        self.wait(s, deadline, cancel)
+    }
+
+    /// `permit` once a verify that waits has had its turn: it goes to the
+    /// waiters, and the caller waits as one of them, `None` when `deadline`
+    /// passes or `cancel` stops first. Kept as it is when no one waits,
+    /// and when the waiters are full: a verify that's half done isn't
+    /// refused in favour of one that hasn't started.
+    pub(crate) fn take_turns(
+        self: &Arc<Self>,
+        permit: Permit,
+        deadline: Instant,
+        cancel: Option<&CancelToken>,
+    ) -> Option<Permit> {
+        let mut s = self.lock();
+        if s.waiting == 0 || s.waiting >= self.waiters {
+            return Some(permit);
+        }
+        // A waiter before the permit goes, so nothing takes its place.
+        s.waiting += 1;
+        drop(s);
+        drop(permit);
+        self.wait(self.lock(), deadline, cancel)
+    }
+
+    /// Waits for a permit, counted as a waiter already.
+    fn wait(
+        self: &Arc<Self>,
+        mut s: std::sync::MutexGuard<'_, State>,
+        deadline: Instant,
+        cancel: Option<&CancelToken>,
+    ) -> Option<Permit> {
         let got = loop {
             let now = Instant::now();
             if now >= deadline || cancel.is_some_and(CancelToken::is_stopped) {
@@ -130,6 +169,21 @@ impl Permits {
         };
         s.waiting -= 1;
         got.then(|| Permit { pool: self.clone() })
+    }
+
+    /// A permit no one else wants, without waiting: for a verify's second
+    /// thread. `None` when none is free or a verify waits for one.
+    pub(crate) fn spare(self: &Arc<Self>) -> Option<Permit> {
+        let mut s = self.lock();
+        (s.held < self.permits && s.waiting == 0).then(|| {
+            s.held += 1;
+            Permit { pool: self.clone() }
+        })
+    }
+
+    /// Whether a verify waits for a permit now.
+    pub(crate) fn wanted(&self) -> bool {
+        self.lock().waiting > 0
     }
 
     /// Permits held now (tests).
@@ -183,6 +237,88 @@ mod tests {
         drop(a);
         assert!(third.join().unwrap(), "the freed permit went to the waiter");
         drop(b);
+        assert_eq!((pool.held(), waiting(&pool)), (0, 0));
+    }
+
+    /// X-regex-verify-speed: a second thread's permit is one that's free
+    /// with no one waiting, and is given back like any other.
+    #[test]
+    fn a_spare_permit_is_never_one_a_waiter_wants() {
+        let pool = Permits::new(2);
+        let later = Instant::now() + Duration::from_secs(30);
+        let a = pool.acquire(later, None).unwrap();
+        let b = pool.spare().unwrap();
+        assert_eq!(pool.held(), 2);
+        assert!(pool.spare().is_none(), "none free");
+        assert!(!pool.wanted());
+        let waiter = std::thread::spawn({
+            let pool = pool.clone();
+            move || pool.acquire(later, None)
+        });
+        until("it waits", || pool.wanted());
+        drop(b);
+        // The waiter's, never a second thread's again.
+        let got = waiter.join().unwrap();
+        assert!(got.is_some());
+        assert!(!pool.wanted());
+        assert!(pool.spare().is_none());
+        drop((a, got));
+        assert_eq!(pool.held(), 0);
+        assert!(Permits::new(0).spare().is_none());
+    }
+
+    /// X-regex-verify-speed: between two segments a verify lets one that
+    /// waits go first and then goes on; it's never refused its own permit
+    /// back because the waiters are full.
+    #[test]
+    fn a_verify_takes_turns_and_is_never_refused_by_a_full_queue() {
+        let pool = Permits::new(1);
+        let later = Instant::now() + Duration::from_secs(60);
+        let mine = pool.acquire(later, None).unwrap();
+        // No one waits: kept.
+        let mine = pool.take_turns(mine, later, None).unwrap();
+        let first = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let waiter = std::thread::spawn({
+            let (pool, first) = (pool.clone(), first.clone());
+            move || {
+                let _permit = pool.acquire(later, None).unwrap();
+                first.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        until("it waits", || pool.wanted());
+        let mine = pool.take_turns(mine, later, None).unwrap();
+        assert!(first.load(std::sync::atomic::Ordering::Relaxed));
+        waiter.join().unwrap();
+        // The queue full: kept, though they wait.
+        let token = CancelToken::new();
+        let waiters: Vec<_> = (0..WAITERS_PER_PERMIT)
+            .map(|_| {
+                let (pool, token) = (pool.clone(), token.clone());
+                std::thread::spawn(move || pool.acquire(later, Some(&token)).is_some())
+            })
+            .collect();
+        until("the waiters are full", || {
+            waiting(&pool) == WAITERS_PER_PERMIT
+        });
+        let mine = pool.take_turns(mine, later, None).unwrap();
+        assert_eq!((pool.held(), waiting(&pool)), (1, WAITERS_PER_PERMIT));
+        token.cancel();
+        for w in waiters {
+            assert!(!w.join().unwrap());
+        }
+        // Its deadline ends the wait for its turn.
+        let other = std::thread::spawn({
+            let pool = pool.clone();
+            move || {
+                let permit = pool.acquire(later, None);
+                until("the first gave up", || waiting(&pool) == 0);
+                drop(permit);
+            }
+        });
+        until("another waits", || pool.wanted());
+        let soon = Instant::now() + Duration::from_millis(100);
+        assert!(pool.take_turns(mine, soon, None).is_none());
+        other.join().unwrap();
         assert_eq!((pool.held(), waiting(&pool)), (0, 0));
     }
 
