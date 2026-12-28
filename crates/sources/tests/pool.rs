@@ -3955,7 +3955,7 @@ enum Step {
     Interest(u32),
     DropSource(u8),
     Withdraw(u32),
-    /// Whether peers below 192.0.2.8 may be dialled from here.
+    /// Whether peers whose address ends below 8 may be dialled from here.
     Policy(bool),
     Wait(u64),
 }
@@ -3985,6 +3985,11 @@ impl PeerIpCap for NotLow {
     }
 }
 
+/// Peer `n`, in one of four networks.
+fn spread(n: u8) -> SocketAddr {
+    SocketAddr::from(([198, 51, 100 + n % 4, n], 6881))
+}
+
 async fn run_steps(steps: Vec<Step>) {
     let (disc, discoveries) = mpsc::channel(64);
     let (finder, mut requests) = mpsc::channel::<lodestar_sources::PeerRequest>(64);
@@ -3994,7 +3999,7 @@ async fn run_steps(steps: Vec<Step>) {
     // Every third address answers, the others refuse; some take longer.
     for n in 1..16u8 {
         fake.scripts.lock().unwrap().insert(
-            peer(n, 6881),
+            spread(n),
             Script {
                 delay: Duration::from_millis(u64::from(n) * 700),
                 result: if n.is_multiple_of(3) {
@@ -4026,7 +4031,7 @@ async fn run_steps(steps: Vec<Step>) {
         HashMap::new(),
         vec![],
     );
-    let addresses = |ns: Vec<u8>| ns.into_iter().map(|n| peer(n, 6881)).collect::<Vec<_>>();
+    let addresses = |ns: Vec<u8>| ns.into_iter().map(spread).collect::<Vec<_>>();
     let mut open = std::collections::VecDeque::new();
     for step in steps {
         match step {
@@ -4064,8 +4069,9 @@ async fn run_steps(steps: Vec<Step>) {
             Step::Wait(ms) => sleep(Duration::from_millis(ms)).await,
         }
         while results.try_recv().is_ok() {}
-        // The pool compares its count with its entries as it answers, in
-        // builds with debug assertions, and stops if they differ.
+        // In builds with debug assertions the pool compares its count with
+        // its entries before it answers, and stops if they differ. A find
+        // may be taken in only after this: the next answer checks it.
         handle.snapshot().await.expect("the count was right");
     }
     // With every key gone nothing is held.

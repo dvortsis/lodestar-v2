@@ -981,9 +981,9 @@ The fetch pool holds info dicts to a byte budget, `max_held_bytes` (64 MiB by de
 | `fetch_reserve_timeouts_total` | counter | Fetches whose deadline ran out while they waited for a reservation. The first two for a key aren't counted as failed fetches, and the peer is tried again later; the third is charged as a `timed_out` failure, so a key can't wait out for ever. A steady rise means the budget is too small for the dicts being fetched. |
 | `fetch_late_room_timeouts_total` | counter | Large-dict fetches that timed out after their room took half the fetch timeout or more in all (4 s at the default; the first window's wait and the growth's together), from a peer still sending at the deadline (one that fell behind its pace, or sent nothing for its last second, is charged as usual). The peer had too little time left, so the timeout isn't charged to it: the peer is tried again later, and the retry's growth goes ahead of growths without that credit. A key gets four of these, apart from the reservation waits above; the fifth is charged as a `timed_out` failure. A steady rise means large dicts are waiting too long for room. |
 
-## Peers held by waiting keys (X-fetch-peers-gauge, 2026-12-28)
+## Peers held by the pool's keys (X-fetch-peers-gauge, 2026-12-28)
 
-`fetch_pending` stops at the queue's 200,000 keys, but each key keeps the peers found for it, up to 32, tried ones included. Their number can still grow in a full queue, and with it the pool's memory: an address takes 32 bytes, and a key's list grows by doubling, so up to twice that. See [the decision](decisions/2026-12-28-X-fetch-peers-gauge.md).
+`fetch_pending` stops at the queue's 200,000 keys, but each key keeps the peers found for it, up to 32, tried ones included. Their number can still grow in a full queue, and with it the pool's memory: an address takes 32 bytes, and a key's list has room for 4 at first and doubles when it's full, so a key with one address already takes 128 bytes. See [the decision](decisions/2026-12-28-X-fetch-peers-gauge.md).
 
 | Series | Type | Meaning |
 | --- | --- | --- |

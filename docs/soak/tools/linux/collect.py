@@ -93,7 +93,7 @@ STORAGE = (
     "mem_sqlite_bytes", "mem_sqlite_highwater_bytes",
     # X-soak-screen: the fetch pool's held bytes, a screen input.
     "fetch_held_bytes",
-    # X-fetch-peers-gauge: the peers its waiting keys hold. Absent from older binaries.
+    # X-fetch-peers-gauge: the peers its keys hold. Absent from older binaries.
     "fetch_pending_peers",
 )
 # CR-COL-3: the crawler gate's evidence (docs/decisions/2026-11-02-CR-SPEC.md rules

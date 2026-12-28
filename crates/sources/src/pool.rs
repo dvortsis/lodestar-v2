@@ -2424,6 +2424,12 @@ struct Entry {
 }
 
 impl Entry {
+    /// Takes one more peer, counted in `held` ([`Pool::held_peers`]).
+    fn gain(&mut self, p: SocketAddr, held: &mut u64) {
+        self.peers.push(p);
+        *held += 1;
+    }
+
     /// A wanted key ([`WANTED`] in the [`WANTED_COHORT`]): only the verify
     /// feeder's. A plugin's own strategy codes are its own, so code 200
     /// from any other cohort (a real discovery hour) is a crawl key.
@@ -3170,8 +3176,7 @@ impl Pool {
                     Err(Full::Network) => continue,
                 }
             }
-            e.peers.push(p);
-            self.held_peers += 1;
+            e.gain(p, &mut self.held_peers);
         }
         if e.peers.len() > before {
             self.gained(key);
@@ -3269,8 +3274,7 @@ impl Pool {
             }
             match self.vouched.take(e.counted(), p) {
                 Ok(()) => {
-                    e.peers.push(p);
-                    self.held_peers += 1;
+                    e.gain(p, &mut self.held_peers);
                     self.vouched.waits.promoted(&ticket);
                     self.gained(ticket.key);
                 }
