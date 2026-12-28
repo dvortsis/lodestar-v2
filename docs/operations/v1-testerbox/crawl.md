@@ -49,7 +49,13 @@ command -v curl iptables python3 tcpdump jq git flock ip                        
 free=$(df -BG --output=avail /opt | tail -1 | tr -dc 0-9); test "$free" -ge 60 && echo "free ${free} GiB"
 ```
 
-**Stop if** a line differs or is missing, and report it. Don't remove a folder or a container you find.
+**If only `gluetun` isn't `healthy`, start it first.** After a restart of the machine it stays down by itself, although its key may still work. This waits up to 5 minutes:
+
+```sh
+docker start gluetun; for i in $(seq 30); do test "$(docker inspect -f '{{.State.Health.Status}}' gluetun)" = healthy && echo "up again" && break; sleep 10; done   # up again
+```
+
+**Stop if** a line still differs or is missing, and report it. Without `up again`, the connection is lost, and only the owner can log in again. Don't remove a folder or a container you find.
 
 **Write the commands that pause testerbox and bring it back,** then pause it. They're the qualification run's:
 

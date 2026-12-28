@@ -670,6 +670,19 @@ class HeavyOnMain(unittest.TestCase):
             self.assertEqual(kv[key], "true", key)
 
 
+class RunSheets(unittest.TestCase):
+    """The sheets for testerbox's VPN runs are held to a rule by the soak tools' tests."""
+
+    def test_a_change_to_one_sheet_runs_the_test_that_guards_it(self):
+        for sheet in ci_changes.SHEETS:
+            self.assertEqual(ci_changes.select([sheet])["soak_tools"], "true", sheet)
+        self.assertEqual(ci_changes.select(["docs/operations/v1-testerbox/README.md"])["soak_tools"], "false")
+
+    def test_the_list_is_the_sheets_that_test_reads(self):
+        guard = (ci_changes.ROOT / "docs/soak/tools/test_cr_qual.py").read_text(encoding="utf-8")
+        self.assertEqual(set(re.findall(r'SHEET = \(HERE\.parents\[2\] / "([^"]+)"\)', guard)), set(ci_changes.SHEETS))
+
+
 class FuzzShards(unittest.TestCase):
     """The fuzz job's matrix (X-ci-fuzz-pack): at most FUZZ_SHARDS jobs, every target in exactly one."""
 

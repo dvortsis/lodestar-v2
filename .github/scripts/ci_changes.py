@@ -23,7 +23,8 @@ below; ci.yml's `untested` job, X-ci-trim). A pull request gets:
   logging bench: `lodestar-log` or the binary's `logging/` runtime). The
   selected fuzz targets are listed in `fuzz` and packed into at most
   FUZZ_SHARDS jobs in `fuzz_shards` (X-ci-fuzz-pack);
-- the soak tools' Python tests only if it touches `docs/soak/tools/`;
+- the soak tools' Python tests only if it touches `docs/soak/tools/`, or one of the run sheets
+  those tests read (SHEETS below);
 - the Unraid template checks only if it touches `packaging/unraid/` (UNRAID below);
 - the companion pin tool's tests only if it touches `tools/companion-pins/`, its
   workflow, the catalogue or the Rust constants the tool mirrors (COMPANION_PINS);
@@ -319,6 +320,12 @@ def push_changes(base: str, head: str) -> list[str] | None:
 
 # The outputs that select ci.yml's heavy jobs on a pull request. A push to main
 # for which none is "true" skips all of them (`heavy`, X-ci-trim).
+# test_cr_qual.py holds these to one rule: no command in them may take testerbox's VPN connection away.
+SHEETS = (
+    "docs/operations/crawler-qual/README.md",
+    "docs/operations/imports/pilots/recovery/README.md",
+    "docs/operations/v1-testerbox/crawl.md",
+)
 HEAVY_OUTPUTS = ("rust", "bench", "filter", "importer", "log_bench", "mmap_retention", "soak_tools")
 
 
@@ -400,7 +407,7 @@ def select(changed: list[str]) -> dict[str, str]:
             for f in changed
         )
     ).lower()
-    out["soak_tools"] = str(everything or any(f.startswith("docs/soak/tools/") for f in changed)).lower()
+    out["soak_tools"] = str(everything or any(f.startswith("docs/soak/tools/") or f in SHEETS for f in changed)).lower()
     out["companion_pins"] = str(everything or any(COMPANION_PINS.match(f) for f in changed)).lower()
     out["unraid"] = str(everything or any(UNRAID.match(f) for f in changed)).lower()
     out["infra"] = str(everything or any(INFRA.match(f) for f in changed)).lower()
