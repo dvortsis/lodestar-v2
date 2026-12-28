@@ -55,7 +55,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Extension, Router};
 use lodestar_classify::Record;
-use lodestar_search::{CancelToken, Lease, Sort, Start};
+use lodestar_search::{CancelToken, FirstRead, Lease, Sort, Start};
 use lodestar_store::{Enriched, TorrentRow, flags};
 
 use self::query::{Function, Mode, Refused};
@@ -304,17 +304,29 @@ async fn run(
     let cancel = CancelToken::new();
     let _guard = cancel.cancel_on_drop();
     let answer = search::guarded(&gate, &cancel, move |cancel| {
+        // Past the search's window, an empty page (§8's offset bound).
+        let limit = limit.min(MAX_WINDOW.saturating_sub(offset));
+        let read = match limit {
+            0 => FirstRead::Count,
+            limit => FirstRead::Page { offset, limit },
+        };
         // A feed must never be short without saying so: *arr apps store
         // what they get. Torznab's `q` is plain words, so a `/…/` term
         // can't reach here today; should one, a stop is an error the
         // client retries, not a partial feed (RX-1).
         let lease = crate::export::whole(
-            Lease::new_at(search.index(), &shown, crate::unix_now(), 0, sort, &cancel)
-                .map_err(search::search_error)?,
+            Lease::new_at(
+                search.index(),
+                &shown,
+                crate::unix_now(),
+                0,
+                sort,
+                read,
+                &cancel,
+            )
+            .map_err(search::search_error)?,
         )?;
         let total = lease.total().value;
-        // Past the search's window, an empty page (§8's offset bound).
-        let limit = limit.min(MAX_WINDOW.saturating_sub(offset));
         if limit == 0 {
             return Ok((total, Vec::new()));
         }

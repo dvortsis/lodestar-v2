@@ -57,7 +57,7 @@ use axum::response::Response;
 use axum::routing::get;
 use axum::{Extension, Router};
 use lodestar_metainfo::InfoHash;
-use lodestar_search::{CancelToken, Lease, Start};
+use lodestar_search::{CancelToken, FirstRead, Lease, Start};
 use lodestar_store::{Enriched, HotColumns, Store, TorrentRow, flags};
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
@@ -531,8 +531,10 @@ pub(crate) fn query_lease(
     sort: lodestar_search::Sort,
     cancel: &CancelToken,
 ) -> ApiResult<Lease> {
+    // The rows are read later, and many at a time: only the count now.
+    let (now, read) = (crate::unix_now(), FirstRead::Count);
     let lease =
-        Lease::new(index, shown, crate::unix_now(), sort, cancel).map_err(search::search_error)?;
+        Lease::new_at(index, shown, now, 0, sort, read, cancel).map_err(search::search_error)?;
     whole(lease)
 }
 

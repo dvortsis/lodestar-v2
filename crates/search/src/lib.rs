@@ -75,7 +75,7 @@ pub use index::{
     Penalty, RankWeights, Result, Results, SEARCH_THREADS, STEM_FALLBACK_BELOW, ScoreParts,
     SearchIndex, Sort, index_dir,
 };
-pub use lease::{EXACT_BUDGET, Lease, LeaseConfig, Leases, Page, Start};
+pub use lease::{EXACT_BUDGET, FirstRead, Lease, LeaseConfig, Leases, Page, Start};
 pub use live::{CommitHook, Committed, IndexStats, LiveConfig, LiveIndexer, RECORD_PATIENCE};
 pub use percolate::{Due, Matched, PercolateLimits, Percolation, percolate, percolate_one};
 pub use population::{Availability, FieldAvailability, Generations};

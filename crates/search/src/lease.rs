@@ -5,7 +5,10 @@
 //! cause a duplicate or a gap while someone scrolls.
 //!
 //! A lease holds the index it was taken from (an `Arc`), the searcher,
-//! the compiled query and the count: nothing per hit. A query with
+//! the compiled query and the count: nothing per hit once its first page
+//! is read. Until then it also keeps the best matches it met while
+//! counting ([`FirstRead`]), so counting and the first page are one pass.
+//! A query with
 //! `/…/` clauses also holds each clause's verified matches, and nothing
 //! else of them: the lease verifies its whole snapshot when it's taken
 //! and drops the verifiers, so every page reads the same matches and
@@ -24,24 +27,57 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use lodestar_store::{Col as HotCol, HotColumns, NEVER};
-use tantivy::collector::{Collector, SegmentCollector};
-use tantivy::query::{EnableScoring, Weight};
-use tantivy::{
-    COLLECT_BLOCK_BUFFER_LEN, DocAddress, DocId, DocSet, Score, Searcher, SegmentOrdinal,
-    SegmentReader, TERMINATED,
-};
+use tantivy::query::EnableScoring;
+use tantivy::{COLLECT_BLOCK_BUFFER_LEN, DocAddress, DocSet, Score, Searcher, SegmentReader};
 
 use crate::cancel::{self, CHECK_EVERY, CancelToken};
 use crate::count::{self, Total};
 use crate::cursor::{LeaseId, Mark, Position, StepId};
-use crate::filter::{self, FastRange};
+use crate::filter;
 use crate::index::{
     self, Compiled, Error, Hit, RERANK_WINDOW, Result, STEM_FALLBACK_BELOW, ScoreParts,
     SearchIndex, Sort,
 };
 use crate::prefix;
 use crate::query::Node;
+use crate::seek_guard::Within;
 use crate::sorted::{self, By, Order};
+
+mod scan;
+
+use scan::score_top;
+
+/// What a lease is read for first, which decides how it counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstRead {
+    /// A page: these hits, from the top. Finding them visits every match,
+    /// so that pass counts them too, and the count is exact. The lease
+    /// keeps what the page needs until it's read (12 bytes a candidate in
+    /// relevance order, 24 in a field's: 2.4 KB for a relevance page of up
+    /// to 200 hits, 1.2 KB for 50 hits by a field), and a
+    /// page of more hits than asked for here scans again.
+    Page { offset: usize, limit: usize },
+    /// Only the count, by the rules of `count.rs`: sampled, then exact
+    /// up to twice [`count::EXACT_UP_TO`], else the estimate. For facets
+    /// and other callers that read no page, or not right away.
+    Count,
+}
+
+impl FirstRead {
+    /// Enough for a page of up to 100 hits.
+    const USUAL: FirstRead = FirstRead::Page {
+        offset: 0,
+        limit: 100,
+    };
+}
+
+/// The best matches in a lease's order, found while it counted them:
+/// `k` of them, or fewer when fewer match.
+#[derive(Debug)]
+enum First {
+    Scored { k: usize, top: Vec<Scored> },
+    Field { k: usize, top: Vec<sorted::Rank> },
+}
 
 /// How long an exact count on demand may run before the estimate stands.
 pub const EXACT_BUDGET: Duration = Duration::from_secs(5);
@@ -58,6 +94,12 @@ pub struct Lease {
     total: Mutex<Total>,
     /// The groups count once collapse-by-group computed it (GS-3).
     groups: Mutex<Option<Total>>,
+    /// What the first page needs, until any page is read ([`FirstRead`]).
+    first: Mutex<Option<First>>,
+    /// Documents a piece of a relevance scan covers ([`scan::piece_of`]).
+    /// One value for every page, so a match's score is summed the same
+    /// way on each of them.
+    piece: u32,
     /// The time relative dates were resolved against.
     now: i64,
     /// The offset `time:` clauses were resolved in (seconds east of UTC).
@@ -110,12 +152,45 @@ enum Mode {
     Field(Order),
 }
 
+/// The order `sort` gives `compiled`'s matches.
+fn mode_of(sort: Sort, compiled: &Compiled) -> Mode {
+    let (by, desc) = match sort {
+        Sort::Relevance => {
+            return if compiled.boosts.is_some() || compiled.hot.is_some() {
+                Mode::TwoPhase
+            } else {
+                Mode::Plain
+            };
+        }
+        Sort::Seeders { desc } => (By::Hot(HotCol::Seeders), desc),
+        Sort::Leechers { desc } => (By::Hot(HotCol::Leechers), desc),
+        Sort::Trackers { desc } => (By::Hot(HotCol::Trackers), desc),
+        Sort::Seen { desc } => (By::Hot(HotCol::LastSeen), desc),
+        Sort::Discovered { desc } | Sort::Size { desc } | Sort::Files { desc } => {
+            let (field, signed) = index::sort_field(sort).expect("a field sort");
+            (By::Fast { field, signed }, desc)
+        }
+    };
+    Mode::Field(Order { by, desc })
+}
+
+/// How many of the best matches a page of `limit` hits from `offset`
+/// reads in `mode`: one more than it shows, or than the windows it's
+/// re-ranked in hold, which says whether another page follows.
+fn candidates(mode: Mode, offset: usize, limit: usize) -> usize {
+    match mode {
+        Mode::Plain | Mode::Field(_) => offset + limit + 1,
+        Mode::TwoPhase => ((offset + limit - 1) / RERANK_WINDOW + 1) * RERANK_WINDOW + 1,
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Lease {
-    /// [`Lease::new_at`] with times of day in UTC.
+    /// [`Lease::new_at`] with times of day in UTC, for a first page of up
+    /// to 100 hits.
     pub fn new(
         index: Arc<SearchIndex>,
         node: &Node,
@@ -123,7 +198,7 @@ impl Lease {
         sort: Sort,
         cancel: &CancelToken,
     ) -> Result<Lease> {
-        Lease::new_at(index, node, now, 0, sort, cancel)
+        Lease::new_at(index, node, now, 0, sort, FirstRead::USUAL, cancel)
     }
 
     /// Takes `index`'s current snapshot and compiles `node` for it
@@ -131,20 +206,60 @@ impl Lease {
     /// `utc_offset`, seconds east of UTC, times of day). The stem
     /// fallback (§8) is decided here by the count, so every page takes
     /// the same branch; a sort on a field the index lacks becomes
-    /// relevance.
+    /// relevance. `first` says what it's read for first: with a page, one
+    /// pass finds that page's candidates and counts every match.
     ///
     /// Swarm values (§7) aren't pinned: hot sorts and priors read them as
-    /// each page is served, so a torrent scraped between two pages can
-    /// move across the cursor.
+    /// each page is served (a hot sort's first page as the lease is taken),
+    /// so a torrent scraped between two pages can move across the cursor.
     pub fn new_at(
         index: Arc<SearchIndex>,
         node: &Node,
         now: i64,
         utc_offset: i32,
         sort: Sort,
+        first: FirstRead,
         cancel: &CancelToken,
     ) -> Result<Lease> {
         let searcher = index.searcher();
+        let sort = if index.sort_available(sort) {
+            sort
+        } else {
+            Sort::Relevance
+        };
+        let piece = scan::piece_of(node, index.sort_piece());
+        let read = |compiled: &Compiled| -> Result<(Total, Option<First>)> {
+            match first {
+                FirstRead::Count => Ok((count::total(&searcher, compiled, cancel)?, None)),
+                FirstRead::Page { offset, limit } => {
+                    let mode = mode_of(sort, compiled);
+                    let k = candidates(mode, offset, limit.max(1));
+                    let (first, value) = match mode {
+                        Mode::Plain | Mode::TwoPhase => {
+                            let (top, n) = score_top(&searcher, compiled, None, k, piece, cancel)?;
+                            (First::Scored { k, top }, n)
+                        }
+                        Mode::Field(order) => {
+                            let (top, n) = sorted::search_cancellable(
+                                &searcher,
+                                index.segment_cache(),
+                                compiled,
+                                order,
+                                0..k,
+                                index.sort_piece(),
+                                cancel,
+                            )?;
+                            (First::Field { k, top }, n)
+                        }
+                    };
+                    let total = Total {
+                        value,
+                        approx: false,
+                    };
+                    Ok((total, Some(first)))
+                }
+            }
+        };
         // Compiled for this snapshot: a field completed after it isn't
         // read from it (X-search-files-5).
         let at = Some(searcher.generation().generation_id());
@@ -152,7 +267,7 @@ impl Lease {
         // request's token, so every later page reads the same matches.
         let exact = index.compile_at(node, now, utc_offset, false, cancel, at)?;
         crate::regex_verify::seal(exact.query.as_ref(), &searcher, cancel)?;
-        let mut total = count::total(&searcher, &exact, cancel)?;
+        let (mut total, mut top) = read(&exact)?;
         let (mut compiled, mut stemmed) = (exact, false);
         if total.value < STEM_FALLBACK_BELOW && crate::compile::has_stem_alternative(node) {
             // Its `/…/` clauses are the exact pass's, already verified: a
@@ -167,9 +282,9 @@ impl Lease {
             };
             let wide = index.compile_shared(node, now, utc_offset, true, cancel, at, how)?;
             crate::regex_verify::seal(wide.query.as_ref(), &searcher, cancel)?;
-            let wider = count::total(&searcher, &wide, cancel)?;
+            let (wider, wide_top) = read(&wide)?;
             if wider.value > total.value {
-                (compiled, stemmed, total) = (wide, true, wider);
+                (compiled, stemmed, total, top) = (wide, true, wider, wide_top);
             }
         }
         // Nothing found, and recovery will count the query without each
@@ -195,11 +310,6 @@ impl Lease {
         let regex_deadline = node
             .has_regex()
             .then(|| cancel.regex_deadline(crate::regex_verify::budget()));
-        let sort = if index.sort_available(sort) {
-            sort
-        } else {
-            Sort::Relevance
-        };
         Ok(Lease {
             index,
             searcher,
@@ -209,6 +319,8 @@ impl Lease {
             sort,
             total: Mutex::new(total),
             groups: Mutex::new(None),
+            first: Mutex::new(top),
+            piece,
             now,
             utc_offset,
             regex_bytes,
@@ -229,6 +341,8 @@ impl Lease {
             sort: Sort::Relevance,
             total: Mutex::new(total),
             groups: Mutex::new(None),
+            first: Mutex::new(None),
+            piece: u32::MAX,
             now: 0,
             utc_offset: 0,
             regex_bytes: 0,
@@ -302,10 +416,24 @@ impl Lease {
         self.stemmed
     }
 
-    /// The count: exact up to [`count::EXACT_UP_TO`], else estimated
-    /// unless an exact count was asked for.
+    /// The count: exact when the lease was taken for a page
+    /// ([`FirstRead`]) or an exact count was asked for, else exact up to
+    /// [`count::EXACT_UP_TO`] and estimated above it.
     pub fn total(&self) -> Total {
         *lock(&self.total)
+    }
+
+    /// Whether this many matches would only ever be estimated by a count
+    /// alone (`count.rs`), though the lease may know their number from its
+    /// first page: another walk over all of them (a groups count) is as
+    /// long as it ever was, so it stays an estimate unless asked for.
+    pub(crate) fn many(&self) -> bool {
+        self.total().value > 2 * count::EXACT_UP_TO
+            && self
+                .searcher
+                .segment_readers()
+                .iter()
+                .any(|r| r.max_doc() > count::SAMPLE_ABOVE)
     }
 
     /// The groups count kept for later pages (`collapse.rs`).
@@ -355,24 +483,7 @@ impl Lease {
     }
 
     fn mode(&self) -> Mode {
-        let (by, desc) = match self.sort {
-            Sort::Relevance => {
-                return if self.compiled.boosts.is_some() || self.compiled.hot.is_some() {
-                    Mode::TwoPhase
-                } else {
-                    Mode::Plain
-                };
-            }
-            Sort::Seeders { desc } => (By::Hot(HotCol::Seeders), desc),
-            Sort::Leechers { desc } => (By::Hot(HotCol::Leechers), desc),
-            Sort::Trackers { desc } => (By::Hot(HotCol::Trackers), desc),
-            Sort::Seen { desc } => (By::Hot(HotCol::LastSeen), desc),
-            Sort::Discovered { desc } | Sort::Size { desc } | Sort::Files { desc } => {
-                let (field, signed) = index::sort_field(self.sort).expect("a field sort");
-                (By::Fast { field, signed }, desc)
-            }
-        };
-        Mode::Field(Order { by, desc })
+        mode_of(self.sort, &self.compiled)
     }
 
     /// Whether `p` is a position in this lease's order: a cursor's
@@ -416,23 +527,23 @@ impl Lease {
         cancel.check()?;
         let limit = limit.max(1);
         let s = &self.searcher;
+        // Found by the pass that counted, for the first page read. Later
+        // ones scan the snapshot again, so nothing is kept for them.
+        let first = lock(&self.first).take();
         let mut explain = Vec::new();
         let mut positions = Vec::new();
         let (ranked, next) = match (self.mode(), start) {
             (Mode::Plain, Start::Offset(o)) => {
-                let top = score_top(s, &self.compiled, None, o + limit + 1, cancel)?;
+                let top = self.best(first, o + limit + 1, cancel)?;
                 cut_scored(top.into_iter().skip(o).collect(), limit)
             }
             (Mode::Plain, Start::After(Position::Score { score, addr })) => {
                 let after = Scored { score, addr };
-                cut_scored(
-                    score_top(s, &self.compiled, Some(after), limit + 1, cancel)?,
-                    limit,
-                )
+                cut_scored(self.score_top(Some(after), limit + 1, cancel)?, limit)
             }
             (Mode::TwoPhase, Start::Offset(o)) => {
                 let (ranked, parts, next) =
-                    self.windows_from_offset(o, limit, &mut positions, cancel)?;
+                    self.windows_from_offset(o, limit, first, &mut positions, cancel)?;
                 explain = parts;
                 (ranked, next)
             }
@@ -451,17 +562,32 @@ impl Lease {
                 (ranked, next)
             }
             (Mode::Field(order), Start::Offset(o)) => {
-                let cache = self.index.segment_cache();
-                let (addrs, _) = sorted::search_cancellable(
-                    s,
-                    cache,
-                    &self.compiled,
-                    order,
-                    o..o + limit + 1,
-                    self.index.sort_piece(),
-                    cancel,
-                )?;
-                let ranks = field_ranks(s, &self.compiled, order, &addrs)?;
+                let need = o + limit + 1;
+                let top = match first {
+                    Some(First::Field { k, mut top }) if k >= need => {
+                        top.truncate(need);
+                        top.drain(..o.min(top.len()));
+                        top
+                    }
+                    _ => {
+                        let cache = self.index.segment_cache();
+                        let piece = self.index.sort_piece();
+                        let page = o..need;
+                        sorted::search_cancellable(
+                            s,
+                            cache,
+                            &self.compiled,
+                            order,
+                            page,
+                            piece,
+                            cancel,
+                        )?
+                        .0
+                    }
+                };
+                // The next page starts after the value this one was ranked
+                // by, read again it could have moved past other hits.
+                let ranks: Vec<FieldRank> = top.iter().map(FieldRank::of).collect();
                 positions = field_positions(&ranks, limit);
                 cut_field(ranks, limit)
             }
@@ -595,11 +721,34 @@ impl Lease {
     /// The last phase-1 candidate of the two-phase window after `start`:
     /// the window's lower bound (`None`: no window there).
     fn window_bound(&self, start: Option<Scored>, cancel: &CancelToken) -> Result<Option<Scored>> {
-        Ok(
-            score_top(&self.searcher, &self.compiled, start, RERANK_WINDOW, cancel)?
-                .last()
-                .copied(),
-        )
+        Ok(self
+            .score_top(start, RERANK_WINDOW, cancel)?
+            .last()
+            .copied())
+    }
+
+    /// The best `k` matches by phase-1 score that rank after `after`,
+    /// best first.
+    fn score_top(
+        &self,
+        after: Option<Scored>,
+        k: usize,
+        cancel: &CancelToken,
+    ) -> Result<Vec<Scored>> {
+        let (s, c) = (&self.searcher, &self.compiled);
+        Ok(score_top(s, c, after, k, self.piece, cancel)?.0)
+    }
+
+    /// The best `k` matches by phase-1 score: from `first` when it holds
+    /// that many, else by a scan.
+    fn best(&self, first: Option<First>, k: usize, cancel: &CancelToken) -> Result<Vec<Scored>> {
+        match first {
+            Some(First::Scored { k: held, mut top }) if held >= k => {
+                top.truncate(k);
+                Ok(top)
+            }
+            _ => self.score_top(None, k, cancel),
+        }
     }
 
     /// Each of `addrs`' phase-1 score under this lease's query, as
@@ -642,38 +791,25 @@ impl Lease {
         Ok(out)
     }
 
-    /// The windows covering hits `o..o + limit`, from one phase-1 pass.
+    /// The windows covering hits `o..o + limit`, from one phase-1 pass
+    /// (the one that counted, when `first` holds enough of it).
     fn windows_from_offset(
         &self,
         o: usize,
         limit: usize,
+        first: Option<First>,
         positions: &mut Vec<Position>,
         cancel: &CancelToken,
     ) -> Result<Windowed> {
         let w = RERANK_WINDOW;
-        let first = o / w;
-        let last = (o + limit - 1) / w;
-        // One more than the windows needed: whether a later one exists.
-        let cands = score_top(
-            &self.searcher,
-            &self.compiled,
-            None,
-            (last + 1) * w + 1,
-            cancel,
-        )?;
-        let start = first
+        let at = o / w;
+        let cands = self.best(first, candidates(Mode::TwoPhase, o, limit), cancel)?;
+        let start = at
             .checked_sub(1)
             .and_then(|p| cands.get(p * w + w - 1))
             .copied();
-        let src = Windows::Fixed { cands, at: first };
-        self.windows(
-            src,
-            start,
-            From::Skip(o - first * w),
-            limit,
-            positions,
-            cancel,
-        )
+        let src = Windows::Fixed { cands, at };
+        self.windows(src, start, From::Skip(o - at * w), limit, positions, cancel)
     }
 
     /// Serves `limit` hits window by window, from the window after the
@@ -703,13 +839,7 @@ impl Lease {
                     (cands[lo..hi].to_vec(), cands.len() > hi)
                 }
                 Windows::Live => {
-                    let mut c = score_top(
-                        &self.searcher,
-                        &self.compiled,
-                        start,
-                        RERANK_WINDOW + 1,
-                        cancel,
-                    )?;
+                    let mut c = self.score_top(start, RERANK_WINDOW + 1, cancel)?;
                     let more = c.len() > RERANK_WINDOW;
                     c.truncate(RERANK_WINDOW);
                     (c, more)
@@ -852,138 +982,6 @@ fn cut_scored(mut top: Vec<Scored>, limit: usize) -> (Vec<Scored>, Option<Positi
     (top, next)
 }
 
-/// The best `k` matches by phase-1 score that rank after `after`, best
-/// first.
-fn score_top(
-    searcher: &Searcher,
-    compiled: &Compiled,
-    after: Option<Scored>,
-    k: usize,
-    cancel: &CancelToken,
-) -> Result<Vec<Scored>> {
-    let collector = ScoreTop {
-        k,
-        after,
-        ranges: &compiled.filters,
-        hot: compiled.hot.as_ref(),
-        cancel,
-    };
-    searcher
-        .search(compiled.query.as_ref(), &collector)
-        .map_err(|e| cancel::stopped_or(cancel, e))
-}
-
-struct ScoreTop<'a> {
-    k: usize,
-    after: Option<Scored>,
-    ranges: &'a [FastRange],
-    hot: Option<&'a Arc<HotColumns>>,
-    cancel: &'a CancelToken,
-}
-
-struct ScoreTopSegment {
-    seg: SegmentOrdinal,
-    k: usize,
-    after: Option<Scored>,
-    checks: Vec<filter::Check>,
-    /// The best `k` so far, worst on top.
-    heap: BinaryHeap<Reverse<ByRank>>,
-}
-
-impl ScoreTopSegment {
-    fn offer(&mut self, doc: DocId, score: Score) {
-        let e = Scored {
-            score,
-            addr: DocAddress::new(self.seg, doc),
-        };
-        if self.after.is_some_and(|a| !a.before(&e)) {
-            return;
-        }
-        if self.heap.len() < self.k {
-            self.heap.push(Reverse(ByRank(e)));
-        } else if self.heap.peek().is_some_and(|w| e.before(&w.0.0)) {
-            self.heap.pop();
-            self.heap.push(Reverse(ByRank(e)));
-        }
-    }
-}
-
-impl SegmentCollector for ScoreTopSegment {
-    type Fruit = Vec<Scored>;
-
-    fn collect(&mut self, doc: DocId, score: Score) {
-        if self.checks.iter().all(|c| c.passes(doc)) {
-            self.offer(doc, score);
-        }
-    }
-
-    fn harvest(self) -> Vec<Scored> {
-        self.heap.into_iter().map(|r| r.0.0).collect()
-    }
-}
-
-impl Collector for ScoreTop<'_> {
-    type Fruit = Vec<Scored>;
-    type Child = ScoreTopSegment;
-
-    fn for_segment(
-        &self,
-        seg: SegmentOrdinal,
-        reader: &SegmentReader,
-    ) -> tantivy::Result<Self::Child> {
-        Ok(ScoreTopSegment {
-            seg,
-            k: self.k,
-            after: self.after,
-            checks: filter::checks(self.ranges, reader, self.hot)?,
-            heap: BinaryHeap::with_capacity(self.k.min(4096) + 1),
-        })
-    }
-
-    fn requires_scoring(&self) -> bool {
-        true
-    }
-
-    fn merge_fruits(&self, fruits: Vec<Vec<Scored>>) -> tantivy::Result<Vec<Scored>> {
-        let mut all = fruits.concat();
-        all.sort_unstable_by(|a, b| b.rank(a));
-        all.truncate(self.k);
-        Ok(all)
-    }
-
-    /// Tantivy's loop, with the range checks before scoring and the
-    /// token checked as it goes.
-    fn collect_segment(
-        &self,
-        weight: &dyn Weight,
-        seg: SegmentOrdinal,
-        reader: &SegmentReader,
-    ) -> tantivy::Result<Vec<Scored>> {
-        if self.cancel.is_stopped() {
-            return Err(cancel::interrupted());
-        }
-        let mut child = self.for_segment(seg, reader)?;
-        let mut scorer = prefix::scorer(weight, reader, self.cancel)?;
-        let alive = reader.alive_bitset();
-        let mut since = 0;
-        let mut doc = scorer.doc();
-        while doc != TERMINATED {
-            if alive.is_none_or(|a| a.is_alive(doc)) && child.checks.iter().all(|c| c.passes(doc)) {
-                child.offer(doc, scorer.score());
-            }
-            since += 1;
-            if since == CHECK_EVERY {
-                since = 0;
-                if self.cancel.is_stopped() {
-                    return Err(cancel::interrupted());
-                }
-            }
-            doc = scorer.advance();
-        }
-        Ok(child.harvest())
-    }
-}
-
 /// A hit in a fast-field order, as `sorted.rs` ranks it: documents with a
 /// value first, then by the ordered key, then lower addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -991,6 +989,16 @@ struct FieldRank {
     present: bool,
     key: u64,
     addr: DocAddress,
+}
+
+impl FieldRank {
+    fn of(r: &sorted::Rank) -> FieldRank {
+        FieldRank {
+            present: r.present,
+            key: r.value,
+            addr: r.addr(),
+        }
+    }
 }
 
 impl PartialOrd for FieldRank {
@@ -1151,7 +1159,10 @@ fn field_top(
             let checks = filter::checks(&compiled.filters, reader, compiled.hot.as_ref())?;
             let alive = reader.alive_bitset();
             let mut heap: BinaryHeap<Reverse<FieldRank>> = BinaryHeap::with_capacity(k + 1);
-            let mut docs = prefix::scorer(weight.as_ref(), reader, cancel)?;
+            let mut docs = {
+                let _within = Within::on_this_thread(0..reader.max_doc(), cancel);
+                prefix::scorer(weight.as_ref(), reader, cancel)?
+            };
             let mut buf = [0; COLLECT_BLOCK_BUFFER_LEN];
             let mut since = 0;
             loop {
@@ -1183,6 +1194,10 @@ fn field_top(
                 if n < buf.len() {
                     break;
                 }
+            }
+            // A phrase ends early once the token stops ([`Within`]).
+            if cancel.is_stopped() {
+                return Err(cancel::interrupted());
             }
             Ok(heap.into_iter().map(|r| r.0).collect::<Vec<_>>())
         },
@@ -1649,5 +1664,7 @@ impl Leases {
     }
 }
 
+#[cfg(test)]
+mod one_pass_tests;
 #[cfg(test)]
 mod tests;

@@ -17,9 +17,9 @@ use lodestar_search::natural::{NaturalError, natural};
 use lodestar_search::query::TagKey;
 use lodestar_search::recovery::{self, RECOVERY_BUDGET};
 use lodestar_search::{
-    CancelToken, Cursor, EXPLAIN_MAX, Error as SearchError, Explanation, KeyCursor, Lease, Mark,
-    Node, ParseError, RebuildProgress, SearchSpec, Sort, Start, StepId, Unavailable, Units,
-    WEIGHTS, collapse, parse, parse_with,
+    CancelToken, Cursor, EXPLAIN_MAX, Error as SearchError, Explanation, FirstRead, KeyCursor,
+    Lease, Mark, Node, ParseError, RebuildProgress, SearchSpec, Sort, Start, StepId, Unavailable,
+    Units, WEIGHTS, collapse, parse, parse_with,
 };
 use lodestar_store::{Enriched, RollupBy, Store};
 use rand::RngExt;
@@ -1023,9 +1023,20 @@ async fn run_search(
             None => {
                 // The index serving now, once for this request; the lease
                 // keeps it for the pages after.
-                let lease =
-                    Lease::new_at(search.index(), &shown, unix_now(), tz * 60, sort, &cancel)
-                        .map_err(failed)?;
+                let lease = Lease::new_at(
+                    search.index(),
+                    &shown,
+                    unix_now(),
+                    tz * 60,
+                    sort,
+                    if collapse {
+                        collapse::first_read(offset, limit)
+                    } else {
+                        FirstRead::Page { offset, limit }
+                    },
+                    &cancel,
+                )
+                .map_err(failed)?;
                 (Arc::new(lease), Start::Offset(offset), offset as u64, None)
             }
         };
@@ -1418,6 +1429,7 @@ fn count_hidden(
             now,
             utc_offset,
             Sort::Relevance,
+            FirstRead::Count,
             &deadline,
         ) {
             Ok(lease) => Ok(Some(lease)),
