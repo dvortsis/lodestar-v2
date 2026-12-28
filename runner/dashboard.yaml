@@ -1462,6 +1462,7 @@ placement:
   - X-cr-latency-regimes
   - X-search-load-10m
   - X-search-load-10m-b
+  - X-suggest-parallel
 unplaced_workstream: ws-small
 pinned:
   X-required-web-checks: ws-small

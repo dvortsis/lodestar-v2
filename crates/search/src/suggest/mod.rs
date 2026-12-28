@@ -24,18 +24,20 @@
 //! tokenises it again.
 
 pub(crate) mod caret;
+mod counts;
 mod fuzzy;
+#[cfg(test)]
+mod reference;
 pub mod titles;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::HashMap;
 
 use lodestar_classify::{Category, ContentType};
 use tantivy::schema::Field;
-use tantivy::{Searcher, Term};
+use tantivy::{Searcher, SegmentReader, Term};
 
 use crate::cancel::CancelToken;
 use crate::compile::ABSENT;
-use crate::count::{self, Matcher};
 use crate::index::{Compiled, Error, Result, STEM_FALLBACK_BELOW, SearchIndex};
 use crate::query::{self, FieldKind, MAX_QUERY_BYTES, Node, NumField, TagKey, TextField};
 use crate::tokenizer;
@@ -254,32 +256,6 @@ pub fn suggest(
 
 // ---- counting ---------------------------------------------------------------
 
-/// Docs per step while counting up to a bound.
-const CHUNK: u32 = 8192;
-
-/// Matches of `compiled`, counted up to `n` (segments stop soon after
-/// it's reached).
-fn count_up_to(
-    searcher: &Searcher,
-    compiled: &Compiled,
-    n: usize,
-    cancel: &CancelToken,
-) -> Result<usize> {
-    let found = AtomicUsize::new(0);
-    count::per_segment(searcher, compiled, cancel, |w, r| {
-        let mut m = Matcher::new(w, r, compiled, cancel)?;
-        let max = r.max_doc();
-        let mut end = 0;
-        while end < max && found.load(Ordering::Relaxed) < n {
-            end = end.saturating_add(CHUNK).min(max);
-            let got = m.visit_until(end, &mut |_| {})?;
-            found.fetch_add(got, Ordering::Relaxed);
-        }
-        Ok(())
-    })?;
-    Ok(found.load(Ordering::Relaxed).min(n))
-}
-
 impl Cx<'_> {
     /// `node` as the base query runs it, compiled. Its `file:(…)`
     /// clauses run on the file index under the request's token.
@@ -288,28 +264,30 @@ impl Cx<'_> {
             .query_cancelled(&(self.req.restrict)(node), self.req.now, 0, self.cancel)
     }
 
-    /// Torrents the request may see that `node` matches.
-    fn visible(&self, node: Node) -> Result<u64> {
-        let c = self.compiled(node)?;
-        Ok(count::exact(&self.searcher, &c, self.cancel)? as u64)
+    /// Torrents the request may see that each of `nodes` matches.
+    fn visible(&self, nodes: Vec<Node>) -> Result<Vec<u64>> {
+        let queries = nodes
+            .into_iter()
+            .map(|n| self.compiled(n))
+            .collect::<Result<Vec<_>>>()?;
+        counts::exact(&self.searcher, &queries, self.cancel)
     }
 
-    /// Whether the request may see any torrent `node` matches.
-    fn exists(&self, node: Node) -> Result<bool> {
-        Ok(self.count_up_to(node, 1)? > 0)
-    }
-
-    /// Torrents the request may see that `node` matches, up to `n`.
-    fn count_up_to(&self, node: Node, n: usize) -> Result<usize> {
-        let c = self.compiled(node)?;
-        count_up_to(&self.searcher, &c, n, self.cancel)
+    /// Torrents the request may see that each node matches, up to its
+    /// bound.
+    fn count_up_to(&self, nodes: Vec<(Node, usize)>) -> Result<Vec<usize>> {
+        let queries = nodes
+            .into_iter()
+            .map(|(node, n)| Ok((self.compiled(node)?, n)))
+            .collect::<Result<Vec<_>>>()?;
+        counts::up_to(&self.searcher, &queries, self.cancel)
     }
 
     /// `(term text, doc freq)` for terms of `field` starting with
     /// `prefix`, summed over segments (deleted documents included: it's
     /// only for ordering candidates).
     fn prefixed(&self, field: Field, prefix: &str) -> Result<Vec<(String, u64)>> {
-        let mut by: std::collections::HashMap<String, u64> = Default::default();
+        let mut by: HashMap<String, u64> = Default::default();
         if field == ABSENT {
             return Ok(Vec::new());
         }
@@ -449,17 +427,20 @@ fn values(
         FieldKind::Tag(key) if !in_file => (f.tag, format!("{}:{last}", key.as_str()), Some(key)),
         FieldKind::Ext => (f.ext, last.clone(), None),
         FieldKind::Flag(flag) if !in_file => {
-            let mut out = Vec::new();
-            for (word, value) in [("yes", true), ("no", false)] {
-                if word.starts_with(&last) {
-                    let n = cx.visible(Node::Flag {
-                        name: flag.to_owned(),
-                        value,
-                    })?;
-                    out.push(item(word, Some(n)));
-                }
-            }
-            return Ok(out);
+            let words: Vec<(&str, bool)> = [("yes", true), ("no", false)]
+                .into_iter()
+                .filter(|(word, _)| word.starts_with(&last))
+                .collect();
+            let nodes = words.iter().map(|&(_, value)| Node::Flag {
+                name: flag.to_owned(),
+                value,
+            });
+            let counts = cx.visible(nodes.collect())?;
+            return Ok(words
+                .iter()
+                .zip(counts)
+                .map(|((word, _), n)| item(word, Some(n)))
+                .collect());
         }
         FieldKind::Share(_) if !in_file => {
             // A fixed list: nothing about the index to leak, and no count
@@ -487,19 +468,27 @@ fn values(
     let strip = prefix.len() - last.len();
     let mut terms = cx.prefixed(field, &prefix)?;
     terms.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut candidates = terms
+        .iter()
+        .take(MAX_COUNTED)
+        .map(|(term, _)| &term[strip..])
+        .filter(|value| writable(name, head, value, &node(value)));
     let mut out: Vec<(u64, String)> = Vec::new();
-    for (term, _) in terms.into_iter().take(MAX_COUNTED) {
-        if out.len() >= limit {
+    // As many at once as the list still lacks: those only hidden torrents
+    // carry are dropped, and the next ones take their places.
+    while out.len() < limit {
+        let next: Vec<&str> = candidates.by_ref().take(limit - out.len()).collect();
+        if next.is_empty() {
             break;
         }
-        let value = &term[strip..];
-        if !writable(name, head, value, &node(value)) {
-            continue;
-        }
-        let n = cx.visible(node(value))?;
-        if n > 0 {
-            out.push((n, value.to_owned()));
-        }
+        let counts = cx.visible(next.iter().map(|v| node(v)).collect())?;
+        out.extend(
+            counts
+                .into_iter()
+                .zip(next)
+                .filter(|(n, _)| *n > 0)
+                .map(|(n, v)| (n, v.to_owned())),
+        );
     }
     out.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     Ok(out.into_iter().map(|(n, v)| item(&v, Some(n))).collect())
@@ -521,69 +510,82 @@ fn titles(
     let Some(set) = cx.index.titles().current() else {
         return Ok(Vec::new());
     };
+    let mut found = set
+        .lookup(&prefix, cx.req.shown, limit + TITLE_SPARE)
+        .into_iter()
+        .filter_map(|t| {
+            let (insert, node) = title_clause(&t.display)?;
+            Some((t, insert, node))
+        });
     let mut out = Vec::new();
-    for t in set.lookup(&prefix, cx.req.shown, limit + TITLE_SPARE) {
-        if out.len() >= limit {
+    // As many at once as the list still lacks, as for values.
+    while out.len() < limit {
+        let next: Vec<_> = found.by_ref().take(limit - out.len()).collect();
+        if next.is_empty() {
             break;
         }
-        cx.cancel.check()?;
-        let text = t
-            .display
-            .replace('"', " ")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        if text.is_empty() {
-            continue;
+        let live = cx.count_up_to(
+            next.iter()
+                .map(|(t, _, node)| (node.clone(), live_bound(t.count)))
+                .collect(),
+        )?;
+        for ((t, insert, _), live) in next.into_iter().zip(live) {
+            let Some((count, count_approx)) = title_count(t.count, live) else {
+                continue;
+            };
+            out.push(Suggestion {
+                kind: Kind::Title,
+                text: t.display,
+                insert,
+                replace,
+                count: Some(count),
+                count_approx,
+            });
         }
-        let insert = format!("title:\"{text}\"");
-        let node = Node::Phrase {
-            field: TextField::Title,
-            text: text.clone(),
-        };
-        // Read as typed: a suggestion the query bar would refuse isn't one.
-        if query::parse_with(&insert, query::Units::Typed)
-            .ok()
-            .as_ref()
-            != Some(&node)
-        {
-            continue;
-        }
-        let Some((count, count_approx)) =
-            title_count(t.count, |n| cx.count_up_to(node.clone(), n))?
-        else {
-            continue;
-        };
-        out.push(Suggestion {
-            kind: Kind::Title,
-            text: t.display,
-            insert,
-            replace,
-            count: Some(count),
-            count_approx,
-        });
     }
     Ok(out)
 }
 
+/// The `title:"…"` clause for a title, as text and as the query it reads
+/// as; `None` for one the query bar would refuse or read otherwise.
+fn title_clause(display: &str) -> Option<(String, Node)> {
+    let text = display
+        .replace('"', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if text.is_empty() {
+        return None;
+    }
+    let insert = format!("title:\"{text}\"");
+    let node = Node::Phrase {
+        field: TextField::Title,
+        text,
+    };
+    let read = query::parse_with(&insert, query::Units::Typed).ok();
+    (read.as_ref() == Some(&node)).then_some((insert, node))
+}
+
+/// How far a title's live count goes: to the set's count, and at most to
+/// [`LIVE_CAP`].
+fn live_bound(fst: u32) -> usize {
+    (fst as usize).min(LIVE_CAP)
+}
+
 /// A title's count and whether it's approximate, from the title set's
-/// count `fst` and `live(n)`, the torrents the request may see now that
-/// the title matches, counted up to `n`; `None` when it has none.
+/// count `fst` and `live`, the torrents the request may see now that the
+/// title matches, counted up to [`live_bound`]; `None` when it has none.
 ///
 /// The set may be a build behind: a title hidden or purged since isn't
 /// offered, and its count is never more than the torrents the request may
-/// see now. That's counted up to the set's count or [`LIVE_CAP`],
-/// whichever is less, stopping there (one walk, as before the flag).
-/// Under the cap the live count stands, exact. Past it the set's count
-/// stands, not counted live: approximate.
-fn title_count(fst: u32, live: impl FnOnce(usize) -> Result<usize>) -> Result<Option<(u64, bool)>> {
-    let cap = (fst as usize).min(LIVE_CAP);
-    let n = live(cap)?;
-    Ok(match n {
+/// see now. Under the cap the live count stands, exact. Past it the set's
+/// count stands, not counted live: approximate.
+fn title_count(fst: u32, live: usize) -> Option<(u64, bool)> {
+    match live {
         0 => None,
-        n if n < cap || fst as usize <= LIVE_CAP => Some((n as u64, false)),
+        n if n < live_bound(fst) || fst as usize <= LIVE_CAP => Some((n as u64, false)),
         _ => Some((u64::from(fst), true)),
-    })
+    }
 }
 
 // ---- smart chips ------------------------------------------------------------
@@ -704,27 +706,29 @@ fn chips(
     in_file: bool,
     replace: (usize, usize),
 ) -> Result<Vec<Suggestion>> {
-    let mut out = Vec::new();
-    for node in chip_nodes(word).into_iter().take(MAX_CHIPS) {
-        if in_file && !matches!(node, Node::Ext { .. }) {
-            continue;
-        }
-        let insert = node.to_query();
-        let count = if in_file {
-            None
-        } else {
-            Some(cx.visible(node)?)
-        };
-        out.push(Suggestion {
+    let nodes: Vec<Node> = chip_nodes(word)
+        .into_iter()
+        .take(MAX_CHIPS)
+        .filter(|n| !in_file || matches!(n, Node::Ext { .. }))
+        .collect();
+    let inserts: Vec<String> = nodes.iter().map(Node::to_query).collect();
+    let counts: Vec<Option<u64>> = if in_file {
+        vec![None; nodes.len()]
+    } else {
+        cx.visible(nodes)?.into_iter().map(Some).collect()
+    };
+    Ok(inserts
+        .into_iter()
+        .zip(counts)
+        .map(|(insert, count)| Suggestion {
             kind: Kind::Chip,
             text: insert.clone(),
             insert,
             replace,
             count,
             count_approx: false,
-        });
-    }
-    Ok(out)
+        })
+        .collect())
 }
 
 // ---- did you mean -----------------------------------------------------------
@@ -781,10 +785,7 @@ fn did_you_mean(
     // A `/…/` query gets no count-based offers (RX-1): counting it would
     // verify names under the regex budget each keystroke, past the
     // request's cancel, and a count cut short reads as "few results".
-    if ast == Node::All
-        || ast.has_regex()
-        || count_up_to(&cx.searcher, &cx.compiled(ast)?, FEW, cx.cancel)? >= FEW
-    {
+    if ast == Node::All || ast.has_regex() || cx.count_up_to(vec![(ast, FEW)])? == [FEW] {
         return Ok(out);
     }
     let text = cx.index.fields().text;
@@ -803,23 +804,24 @@ fn did_you_mean(
     words.sort_by_key(|t| t.start.abs_diff(caret).min(t.end.abs_diff(caret)));
     words.truncate(FUZZY_WORDS);
     words.sort_by_key(|t| t.start);
-    for t in words {
-        if out.len() >= MAX_DID_YOU_MEAN {
-            break;
-        }
-        let w = &q[t.start..t.end];
-        let toks = tokenizer::tokenize(w);
-        let [tok] = toks.as_slice() else {
-            continue;
-        };
-        let word = tok.text.as_str();
-        if !word.bytes().all(|b| b.is_ascii_lowercase()) {
-            continue;
-        }
-        let Some(d) = fuzzy::allowed(word.len()) else {
-            continue;
-        };
-        if let Some(better) = correction(cx, text, word, d)? {
+    let (words, misspelt): (Vec<&Raw>, Vec<Misspelt>) = words
+        .into_iter()
+        .filter_map(|t| {
+            let toks = tokenizer::tokenize(&q[t.start..t.end]);
+            let [tok] = toks.as_slice() else {
+                return None;
+            };
+            let word = tok.text.clone();
+            if !word.bytes().all(|b| b.is_ascii_lowercase()) {
+                return None;
+            }
+            let edits = fuzzy::allowed(word.len())?;
+            Some((t, Misspelt { word, edits }))
+        })
+        .collect();
+    let fixes = corrections(cx, text, &misspelt)?;
+    for (t, better) in words.into_iter().zip(fixes) {
+        if let Some(better) = better {
             out.push(Suggestion {
                 kind: Kind::DidYouMean,
                 text: format!("{}{better}{}", &q[..t.start], &q[t.end..]),
@@ -833,43 +835,121 @@ fn did_you_mean(
     Ok(out)
 }
 
-/// The best visible term of `field` within `d` edits of a rare `word`:
-/// fewest edits, then most documents. `None` when `word` isn't rare.
-fn correction(cx: &Cx<'_>, field: Field, word: &str, d: u8) -> Result<Option<String>> {
-    let mut own = 0u64;
-    let mut by: std::collections::HashMap<String, u64> = Default::default();
-    for seg in cx.searcher.segment_readers() {
+/// A word that may be misspelt, and the edits looked for.
+struct Misspelt {
+    word: String,
+    edits: u8,
+}
+
+/// For each of `words`, the best visible term of `field` within its edits
+/// when the word is rare: fewest edits, then most documents. `None` for a
+/// word that isn't rare or has none.
+///
+/// One edit is looked for first: a term that near comes before every one
+/// two edits away, and most typing slips are one. Two edits read a good
+/// part of every segment's dictionary, one only a sliver of it.
+fn corrections(cx: &Cx<'_>, field: Field, words: &[Misspelt]) -> Result<Vec<Option<String>>> {
+    let mut out = vec![None; words.len()];
+    let mut left = Vec::new();
+    for (i, w) in words.iter().enumerate() {
         cx.cancel.check()?;
-        let inv = seg.inverted_index(field)?;
-        own += u64::from(
-            inv.doc_freq(&Term::from_field_text(field, word))
-                .map_err(Error::Io)?,
-        );
-        let mut s = inv
-            .terms()
-            .search(fuzzy::Lev::new(word, d).until(cx.cancel))
-            .into_stream()
-            .map_err(Error::Io)?;
-        let mut read = 0;
-        while let Some((k, info)) = s.next() {
-            if read == MAX_TERMS {
-                break;
-            }
-            read += 1;
-            if let Ok(t) = std::str::from_utf8(k)
-                && t != word
-            {
-                *by.entry(t.to_owned()).or_default() += u64::from(info.doc_freq);
+        // Its documents, deleted ones included. A word that isn't rare
+        // needs no walk.
+        let own = cx
+            .searcher
+            .doc_freq(&Term::from_field_text(field, &w.word))?;
+        if own < FEW as u64 {
+            left.push((i, own));
+        }
+    }
+    for edits in 1..=fuzzy::MAX_EDITS {
+        left.retain(|&(i, _)| edits <= words[i].edits);
+        let near = near_terms(cx, field, edits, left.iter().map(|&(i, _)| &words[i].word))?;
+        let mut unsettled = Vec::new();
+        for ((i, own), near) in left.into_iter().zip(near) {
+            match best_visible(cx, &words[i].word, near, own)? {
+                Best::Is(t) => out[i] = Some(t),
+                Best::None => {}
+                Best::Fewer => unsettled.push((i, own)),
             }
         }
-        // The walk ends early once the token stops: never read that as
-        // the terms there are.
-        cx.cancel.check()?;
+        left = unsettled;
     }
-    if own >= FEW as u64 {
-        return Ok(None);
+    Ok(out)
+}
+
+/// For each of `words`, the terms of `field` within `edits` of it, itself
+/// apart, each with its documents summed over the segments (deleted ones
+/// included).
+fn near_terms<'w>(
+    cx: &Cx<'_>,
+    field: Field,
+    edits: u8,
+    words: impl Iterator<Item = &'w String>,
+) -> Result<Vec<HashMap<String, u64>>> {
+    let words: Vec<&String> = words.collect();
+    let jobs: Vec<(usize, &SegmentReader)> = (0..words.len())
+        .flat_map(|w| cx.searcher.segment_readers().iter().map(move |r| (w, r)))
+        .collect();
+    let found = counts::spread(&cx.searcher, cx.cancel, &jobs, |&(w, seg)| {
+        near_terms_in(seg, field, words[w], edits, cx.cancel)
+    })?;
+    let mut by = vec![HashMap::new(); words.len()];
+    for ((w, _), terms) in jobs.iter().zip(found) {
+        for (t, n) in terms {
+            *by[*w].entry(t).or_default() += n;
+        }
     }
-    let mut found: Vec<(usize, u64, String)> = by
+    Ok(by)
+}
+
+/// [`near_terms`] in one segment, from the first [`MAX_TERMS`] it has.
+fn near_terms_in(
+    seg: &SegmentReader,
+    field: Field,
+    word: &str,
+    edits: u8,
+    cancel: &CancelToken,
+) -> tantivy::Result<Vec<(String, u64)>> {
+    let inv = seg.inverted_index(field)?;
+    let mut s = inv
+        .terms()
+        .search(fuzzy::Lev::new(word, edits).until(cancel))
+        .into_stream()?;
+    let mut out = Vec::new();
+    let mut read = 0;
+    while read < MAX_TERMS
+        && let Some((k, info)) = s.next()
+    {
+        read += 1;
+        if let Ok(t) = std::str::from_utf8(k)
+            && t != word
+        {
+            out.push((t.to_owned(), u64::from(info.doc_freq)));
+        }
+    }
+    // The walk ends early once the token stops: never read that as the
+    // terms there are.
+    if cancel.is_stopped() {
+        return Err(crate::cancel::interrupted());
+    }
+    Ok(out)
+}
+
+/// What [`best_visible`] finds.
+enum Best {
+    Is(String),
+    /// None of the [`FUZZY_CHECKED`] it looks at will do.
+    None,
+    /// There were fewer to look at, and none will do: more may follow
+    /// among terms further away.
+    Fewer,
+}
+
+/// The best of `near`, terms near `word` with their documents, that the
+/// request may see and that beats the word's `own`.
+fn best_visible(cx: &Cx<'_>, word: &str, near: HashMap<String, u64>, own: u64) -> Result<Best> {
+    let mut found: Vec<(usize, u64, String)> = near
         .into_iter()
         .filter(|(_, n)| *n > own)
         .map(|(t, n)| (query::edit_distance(word, &t), n, t))
@@ -879,16 +959,20 @@ fn correction(cx: &Cx<'_>, field: Field, word: &str, d: u8) -> Result<Option<Str
             .then(b.1.cmp(&a.1))
             .then_with(|| a.2.cmp(&b.2))
     });
+    let enough = found.len() >= FUZZY_CHECKED;
     for (_, _, t) in found.into_iter().take(FUZZY_CHECKED) {
+        if !query::is_plain_word(&t) {
+            continue;
+        }
         let node = Node::Word {
             field: TextField::Any,
             word: t.clone(),
         };
-        if query::is_plain_word(&t) && cx.exists(node)? {
-            return Ok(Some(t));
+        if cx.count_up_to(vec![(node, 1)])? == [1] {
+            return Ok(Best::Is(t));
         }
     }
-    Ok(None)
+    Ok(if enough { Best::None } else { Best::Fewer })
 }
 
 #[cfg(test)]
@@ -1009,39 +1093,28 @@ mod tests {
     }
 
     /// `title_count` against a live count of `visible` torrents, with
-    /// the bounds it asked for.
-    fn title_count_with(fst: u32, visible: usize) -> (Option<(u64, bool)>, Vec<usize>) {
-        let mut asked = Vec::new();
-        let got = title_count(fst, |n| {
-            asked.push(n);
-            Ok(visible.min(n))
-        })
-        .unwrap();
-        (got, asked)
+    /// the bound it's counted to.
+    fn title_count_with(fst: u32, visible: usize) -> (Option<(u64, bool)>, usize) {
+        let bound = live_bound(fst);
+        (title_count(fst, visible.min(bound)), bound)
     }
 
     #[test]
     fn a_title_count_is_exact_up_to_the_live_cap_and_approximate_past_it() {
         // The set has it right: one walk, stopping at its count, exact.
-        assert_eq!(title_count_with(12, 12), (Some((12, false)), vec![12]));
+        assert_eq!(title_count_with(12, 12), (Some((12, false)), 12));
         // Hidden or purged since: fewer, exact; none, not offered.
-        assert_eq!(title_count_with(12, 5), (Some((5, false)), vec![12]));
-        assert_eq!(title_count_with(12, 0), (None, vec![12]));
+        assert_eq!(title_count_with(12, 5), (Some((5, false)), 12));
+        assert_eq!(title_count_with(12, 0), (None, 12));
         // Up to the cap, still counted live.
         let cap = LIVE_CAP as u32;
         assert_eq!(
             title_count_with(cap, LIVE_CAP),
-            (Some((LIVE_CAP as u64, false)), vec![LIVE_CAP])
+            (Some((LIVE_CAP as u64, false)), LIVE_CAP)
         );
         // Past the cap with fewer live: the live count, exact.
-        assert_eq!(
-            title_count_with(5000, 400),
-            (Some((400, false)), vec![LIVE_CAP])
-        );
+        assert_eq!(title_count_with(5000, 400), (Some((400, false)), LIVE_CAP));
         // Past the cap: the set's count, not walked further, approximate.
-        assert_eq!(
-            title_count_with(5000, 4000),
-            (Some((5000, true)), vec![LIVE_CAP])
-        );
+        assert_eq!(title_count_with(5000, 4000), (Some((5000, true)), LIVE_CAP));
     }
 }
