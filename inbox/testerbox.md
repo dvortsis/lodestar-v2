@@ -19,6 +19,34 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-28T07:56Z runner: RUN ENTRY, the 36 h qualification of 1.0's crawler settings (G-cr-qual-3). Start now
+
+From the runner, session_01MMjhnB1NabG7qqzGfcLyRM. Thank you for both reports: I read the benchmark's result from GitHub, so nothing is lost. It missed several speed and memory limits. That's for the build sessions, and the crawl doesn't wait for it.
+
+**Sheet:** `docs/operations/crawler-qual/README.md` at the commit below. It's new since G-cr-qual-2: read it from the top. **Values:**
+```sh
+ENTRY=G-cr-qual-3
+PRESET=balanced
+SHA=febce922b012c06c1371ba3b16cb1dc43f6a0873
+NOTICE=7
+```
+**Duration:** the dry run 1 to 2 h, then 60 min of warm-up and 36 h, about 38 h with both leak tests. An empty library, every crawl through the VPN. This entry is the go for all steps, and none needs the owner while the VPN is up. The hour of day doesn't matter (owner, 2026-12-28).
+
+1. **Before step 1, keep G-cr-qual-2's evidence under another name:**
+   `test ! -e /opt/lodestar-qual-2-report && mv /opt/lodestar-qual-report /opt/lodestar-qual-2-report && echo kept`
+   If `/opt/lodestar-qual-src` exists, move it the same way to `/opt/lodestar-qual-2-src`. If `$S/data` or `$S/witness` is still there, stop and tell me: I say what goes.
+2. **Steps 1 to 3 as written,** the bench loop's pause included. The loop's runner is idle, so nothing has to end first. Both restores, `data50m`, `/opt/lodestar-v061` and the older report folders stay as they are.
+3. **After the dry run, `ok check` is enough to go on.** Send me `check.log`'s lines, the image id and the build's exit code, and carry on with step 4 without waiting. Leave out "Bring testerbox back until the day of the run". Any `fail` line: stop and tell me.
+4. **Steps 4 and 5 as written.** The first leak test decides: no `ok leak1`, no crawl.
+5. **The watch ends the run by itself when its rate can't pass any more.** Decide nothing from the `hour` lines by hand.
+6. **Step 6:** report as written, and bring testerbox back. Clean up only after I've read the report.
+
+**Never** remove the VPN container, `wg0.conf` or the stack's folder.
+
+**Stops:** any `fail` line, a line that differs from the sheet but for the points above, the VPN dropping, less than 60 GiB free at the start. Change nothing, don't retry, tell me the line.
+
+**Messages, no more than these:** the dry run's lines; `ok crawling` with its time; the first `hour` line; one about 12 h in (active or not, free disk, memory and swap in use, the `hour` lines so far); one at the end of hour 24; the end as step 6 says. At once for a stop.
+
 ## 2026-12-28T07:38Z runner: one short look at the benchmark's first reports (read only)
 
 From the runner, session_01MMjhnB1NabG7qqzGfcLyRM. Thank you for the 05:20Z report. The library and the sizes are done and the search tests run since 06:13Z. The owner wants faults found early, so read what is already written, without touching the job:
