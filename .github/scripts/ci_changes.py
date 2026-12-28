@@ -23,7 +23,9 @@ below; ci.yml's `untested` job, X-ci-trim). A pull request gets:
   logging bench: `lodestar-log` or the binary's `logging/` runtime). The
   selected fuzz targets are listed in `fuzz` and packed into at most
   FUZZ_SHARDS jobs in `fuzz_shards` (X-ci-fuzz-pack);
-- the soak tools' Python tests only if it touches `docs/soak/tools/`;
+- the soak tools' Python tests only if it touches `docs/soak/tools/` or a run
+  sheet they read (RUN_SHEETS below), and the Windows collector's test only if it
+  touches `docs/soak/tools/`;
 - the Unraid template checks only if it touches `packaging/unraid/` (UNRAID below);
 - the companion pin tool's tests only if it touches `tools/companion-pins/`, its
   workflow, the catalogue or the Rust constants the tool mirrors (COMPANION_PINS);
@@ -196,6 +198,13 @@ ADVISORIES = re.compile(
 # the templates, so one prefix covers all of them.
 UNRAID = re.compile(r"^packaging/unraid/")
 
+# The run sheets that testerbox follows by hand. The soak tools' tests read them and
+# run some of their commands (X-run-sheet-guard). test_ci_changes.py greps those tests,
+# so a sheet they start to read can't go unnoticed.
+RUN_SHEETS = re.compile(
+    r"^docs/operations/(crawler-qual/README|v1-testerbox/[^/]+|imports/pilots/recovery/README)\.md$"
+)
+
 # The Windows service smoke (X-win-service-smoke): what it installs and drives
 # (the Windows service, its update helper and rollback, the update crate's
 # verifier, the MSI), its own test, fixtures and failure dump, and what decides
@@ -319,7 +328,7 @@ def push_changes(base: str, head: str) -> list[str] | None:
 
 # The outputs that select ci.yml's heavy jobs on a pull request. A push to main
 # for which none is "true" skips all of them (`heavy`, X-ci-trim).
-HEAVY_OUTPUTS = ("rust", "bench", "filter", "importer", "log_bench", "mmap_retention", "soak_tools")
+HEAVY_OUTPUTS = ("rust", "bench", "filter", "importer", "log_bench", "mmap_retention", "soak_collector")
 
 
 def main() -> None:
@@ -346,6 +355,7 @@ def main() -> None:
             log_bench="true",
             mmap_retention="true",
             soak_tools="true",
+            soak_collector="true",
             companion_pins="true",
             infra="true",
             unraid="true",
@@ -400,7 +410,10 @@ def select(changed: list[str]) -> dict[str, str]:
             for f in changed
         )
     ).lower()
-    out["soak_tools"] = str(everything or any(f.startswith("docs/soak/tools/") for f in changed)).lower()
+    collector = everything or any(f.startswith("docs/soak/tools/") for f in changed)
+    out["soak_collector"] = str(collector).lower()
+    # A run sheet needs the Python tests only: not the Windows job, nor main's heavy jobs.
+    out["soak_tools"] = str(collector or any(RUN_SHEETS.match(f) for f in changed)).lower()
     out["companion_pins"] = str(everything or any(COMPANION_PINS.match(f) for f in changed)).lower()
     out["unraid"] = str(everything or any(UNRAID.match(f) for f in changed)).lower()
     out["infra"] = str(everything or any(INFRA.match(f) for f in changed)).lower()

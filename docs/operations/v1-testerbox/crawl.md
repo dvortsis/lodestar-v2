@@ -51,6 +51,14 @@ free=$(df -BG --output=avail /opt | tail -1 | tr -dc 0-9); test "$free" -ge 60 &
 
 **Stop if** a line differs or is missing, and report it. Don't remove a folder or a container you find.
 
+**One exception: if only the `gluetun` line differs, start it first.** After a restart of the machine it stays down by itself, although its key may still work. This waits up to 5 minutes:
+
+```sh
+docker start gluetun; for i in $(seq 30); do test "$(docker inspect -f '{{.State.Health.Status}}' gluetun)" = healthy && echo "up again" && break; sleep 10; done   # up again
+```
+
+**With no `up again`, stop** and report it. Leave the container as it is: never remove it, and never make it again yourself.
+
 **Write the commands that pause testerbox and bring it back,** then pause it. They're the qualification run's:
 
 ```sh

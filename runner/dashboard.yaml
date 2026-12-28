@@ -725,6 +725,7 @@ placement:
   - X-release-level
   - X-vs-bitmagnet-testerbox
   - X-vs-bitmagnet-inputs
+  - X-run-sheet-guard
   - X-update-notice-guide
   - X-update-failure-words
   - X-update-outcomes
