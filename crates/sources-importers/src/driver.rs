@@ -39,7 +39,8 @@ use lodestar_store::import::{
     ImportRecord, ImportTorrent, Phase, Reason,
 };
 use lodestar_store::{
-    ClassCorrection, Error, Filtered, Held, Prepared, Preparer, SHADOW, SourceId, Store, flags,
+    ClassCorrection, Error, Filtered, Held, LISTED, Prepared, Preparer, SHADOW, SourceId, Store,
+    flags,
 };
 
 use crate::{bitmagnet, magnetico};
@@ -613,7 +614,7 @@ pub async fn run(
                     .map(|h| Filtered {
                         hashes: &j.hashes,
                         rule: &h.rule,
-                        action: h.action,
+                        action: h.action | LISTED,
                         held: h.held,
                         sealed: h.sealed.as_deref(),
                         evidence: &h.evidence,

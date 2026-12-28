@@ -879,6 +879,8 @@ mod wired {
         assert!(store.find(&key).unwrap().is_none(), "never stored");
         assert!(store.unverified(Network::Bt, &key.0).unwrap().is_none());
         assert_eq!(store.held_among(&[key.0]).unwrap(), [true]);
+        let row = store.quarantine_row(&key.0).unwrap().unwrap();
+        assert_eq!(row.listed, Some(false), "the file's own name");
         // The hold records the rule.
         let hits = store.filter_hits(0).unwrap();
         assert!(hits.iter().any(|h| h.hash == key.0));

@@ -2760,6 +2760,65 @@ async fn switching_a_core_rule_off_releases_what_it_holds() {
     assert!(f.api.held.contains(&[0x26; 20]));
 }
 
+/// Drops judged on a source's listing can be listed with their count, by
+/// hash and rule, and a held one says which it was.
+#[tokio::test]
+async fn drops_on_a_listing_can_be_listed() {
+    let f = fixture();
+    let c = logged_in(&f).await;
+    let now = lodestar_api_now();
+    let on_listing = |b: u8, held, at, listed: bool| {
+        f.api
+            .store
+            .lock()
+            .unwrap()
+            .write(&WriteBatch {
+                filtered: &[Filtered {
+                    hashes: &[[b; 20]],
+                    rule: "CS-3a",
+                    action: Action::Drop.code() | if listed { lodestar_store::LISTED } else { 0 },
+                    held: Some(held),
+                    sealed: None,
+                    evidence: &[],
+                    at,
+                    expires_at: at + 86_400,
+                    adult_hold: false,
+                }],
+                ..WriteBatch::default()
+            })
+            .unwrap();
+    };
+    on_listing(0x51, Held::Tombstone, now, true);
+    on_listing(0x52, Held::Tombstone, now - 1, true);
+    on_listing(0x53, Held::Tombstone, now - 2, false);
+    on_listing(0x54, Held::Quarantine, now, true);
+    let (status, _, page) = call(
+        &f.app,
+        get("/api/v1/filters/tombstones?listed=true&limit=1", &c),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(
+        (&page["total"], &page["total_adult"]),
+        (&json!(2), &json!(0))
+    );
+    assert_eq!(page["tombstones"][0]["hash"], json!("51".repeat(20)));
+    let next = page["next_cursor"].as_str().unwrap();
+    let uri = format!("/api/v1/filters/tombstones?listed=true&cursor={next}");
+    let (_, _, page) = call(&f.app, get(&uri, &c)).await;
+    assert_eq!(page["tombstones"].as_array().unwrap().len(), 1);
+    assert_eq!(page["tombstones"][0]["listed"], json!(true));
+
+    let (_, _, all) = call(&f.app, get("/api/v1/filters/tombstones", &c)).await;
+    assert_eq!(all["tombstones"].as_array().unwrap().len(), 3);
+    assert!(all.get("total").is_none());
+    let (_, _, q) = call(&f.app, get("/api/v1/filters/queue", &c)).await;
+    assert_eq!(q["quarantine"][0]["listed"], json!(true));
+    let both = "/api/v1/filters/tombstones?listed=true&adult=true";
+    let (status, _, _) = call(&f.app, get(both, &c)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
 #[tokio::test]
 async fn adult_tombstones_can_be_listed_and_released() {
     let f = fixture();

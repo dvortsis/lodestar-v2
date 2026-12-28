@@ -360,7 +360,7 @@ Open **Settings → Workers** on the main Lodestar. Each row shows whether a wor
 >
 > A restart of the main Lodestar ends a drain too. A pause stays.
 
-**The budget.** Each worker has its own limits, because it has its own connection and CPU. Set **Intensity** to **Low**, **Balanced** or **Aggressive**. Balanced is the default. Aggressive sends about five times as many DHT requests, which can overload some home routers. **Crawl the DHT** set to **Off** keeps the worker fetching and processing, but stops its own crawling.
+**The budget.** Each worker has its own limits, because it has its own connection and CPU. Set **Intensity** to **Low**, **Balanced** or **Aggressive**. Balanced is the default. Aggressive sends up to four times as many DHT requests, which can overload some home routers. **Crawl the DHT** set to **Off** keeps the worker fetching and processing, but stops its own crawling.
 
 The other fields are for a small computer. Leave them as they are unless you have a reason:
 

@@ -41,6 +41,9 @@ mod pack_scan;
 pub mod pair_key;
 #[cfg(test)]
 mod pair_tests;
+pub mod pair_use;
+#[cfg(test)]
+mod pair_use_tests;
 mod pairs;
 mod queue_log;
 pub mod reindex_prune;
@@ -86,8 +89,8 @@ pub use filter::{
     CORE_GATE_STALL_AFTER, CORE_HELD_KEY, CORE_JUDGED_KEY, CORE_PASS_KEY, CORE_PHASE_KEY,
     CORE_SEEN_KEY, CORE_START_KEY, CORE_UNREADABLE_KEY, CoreGate, CorePass, FLOOR_RULES,
     FilesBound, FilterHit, FilterState, Filtered, Floored, GATE_DONE, Held, HoldRow, KEPT_RULES,
-    LATEST_HITS_CHUNK, Quarantined, Refiled, SHADOW, SigAside, Tombstone, WORKER_FLOOR_PREFIX,
-    held_rule, hold_rank, is_floor_hold, is_kept_hold,
+    LATEST_HITS_CHUNK, LISTED, Quarantined, Refiled, SHADOW, SigAside, Tombstone,
+    WORKER_FLOOR_PREFIX, held_rule, hold_rank, is_floor_hold, is_kept_hold,
 };
 pub use floor::{FloorSource, LISTS_GEN_KEY, PendingFloor, Settled};
 pub use history::{History, trend};
@@ -256,6 +259,9 @@ pub enum Error {
         needed: u64,
         free: u64,
     },
+    /// The call panicked (a bug), and whoever made it caught that: nothing
+    /// it had open was committed.
+    Panicked,
 }
 
 impl fmt::Display for Error {
@@ -304,6 +310,7 @@ impl fmt::Display for Error {
                 dir.display(),
                 free >> 20
             ),
+            Error::Panicked => write!(f, "an internal error stopped this step"),
         }
     }
 }
@@ -1317,7 +1324,9 @@ impl Store {
         for r in refiled {
             if r.filtered.held.is_some() {
                 filter::refiled_sig(&tx, &self.codec, r, &mut sigs)?;
+                filtered.push(filter::refiled_hold(&tx, r)?);
                 deleted |= !delete_stored_ids(&tx, &[r.id])?.is_empty();
+                continue;
             } else if r.flags != 0 {
                 let marked = tx.execute(
                     "UPDATE torrents SET flags = flags | ?2 WHERE id = ?1 AND flags & ?2 != ?2",
@@ -1425,8 +1434,8 @@ impl Store {
         for r in refiled {
             if r.filtered.held.is_some() {
                 filter::refiled_sig(&tx, &self.codec, r, &mut sigs)?;
+                filtered.push(filter::refiled_hold(&tx, r)?);
                 deleted |= !delete_stored_ids(&tx, &[r.id])?.is_empty();
-                filtered.push(r.filtered);
             } else {
                 marks.insert(r.id, r);
             }
@@ -2519,6 +2528,9 @@ fn commit_live(
         .filter_map(|h| finders.get(&h))
         .fold(0u64, |a, b| a | b);
     if live == 0 {
+        // Nothing is stored for the pair recorded above.
+        let hs: Vec<[u8; 20]> = t.torrent.swarm_hashes().map(|h| h.0).collect();
+        pair_use::forget(tx, &hs)?;
         return Ok((Inserted::Refused, false));
     }
     let source = SourceId::new(live.trailing_zeros() as u8).expect("bit under 64");
@@ -3403,6 +3415,185 @@ pub(crate) fn note_core_written(c: &Connection, judged: i64, ids: &[i64]) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        static PANICS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static PANICKED: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    pub(crate) fn panic_where(what: &'static str) {
+        if PANICS.with(|p| p.get()) {
+            PANICKED.with(|p| p.borrow_mut().push(what));
+            panic!("injected");
+        }
+    }
+
+    /// What follows a batch's commit can't take it back: a panic there
+    /// leaves it written, and the connection as it was.
+    #[test]
+    fn a_batch_stands_when_what_follows_it_panics() {
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let source = store.register_source("dht", "1", 0).unwrap();
+        let key = InfoHash([1; 20]);
+        let hashes = [[2; 20]];
+        let ended = [(key, source)];
+        let batch = WriteBatch {
+            queue: QueueDelta {
+                ended: &ended,
+                added: &[],
+            },
+            cohorts: &[CohortCount {
+                cohort: 1,
+                source,
+                stage: 1,
+                reason: 0,
+                count: 5,
+            }],
+            filtered: &[Filtered {
+                hashes: &hashes,
+                rule: "CS-4a",
+                action: 0,
+                held: Some(Held::Quarantine),
+                sealed: None,
+                evidence: &[],
+                at: 1,
+                expires_at: 10,
+                adult_hold: false,
+            }],
+            ..WriteBatch::default()
+        };
+        PANICS.with(|p| p.set(true));
+        let written = store.write(&batch);
+        store.scrub_wal();
+        PANICS.with(|p| p.set(false));
+        written.unwrap();
+        assert_eq!(PANICKED.with(|p| p.take()), ["fold", "scrub"]);
+        assert!(store.scrub_pending);
+        assert_eq!(
+            store.quarantine_rule(&hashes[0]).unwrap().as_deref(),
+            Some("CS-4a")
+        );
+        let busy: i64 = store
+            .conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(busy, schema::BUSY_TIMEOUT.as_millis() as i64);
+        store.scrub_wal();
+        assert!(!store.scrub_pending);
+    }
+
+    /// Claims taken off a stored torrent that panic when they're asked
+    /// whether they shape its record count as ones that do.
+    #[test]
+    fn claims_are_taken_off_when_their_shape_panics() {
+        for panics in [false, true] {
+            let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+            let source = store.register_source("feed", "1", 0).unwrap();
+            let row = "INSERT INTO torrents (info_hash, name, size, piece_len, piece_count,
+                           file_count, info_size, flags, discovered_at, metadata_at, last_seen_at)
+                       VALUES (?1, 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1)";
+            store.conn.execute(row, [&[1; 20][..]]).unwrap();
+            let id = store.conn.last_insert_rowid();
+            let claims = claims::Claims {
+                name: Some("Garden Tour".into()),
+                ..claims::Claims::default()
+            };
+            assert!(store.put_claims(id, source, &claims, false).unwrap());
+            let off = unverified::RefiledClaims {
+                torrent_id: id,
+                source,
+                filtered: None,
+            };
+            PANICS.with(|p| p.set(panics));
+            let done = store.refile_claims(&[off], || true);
+            PANICS.with(|p| p.set(false));
+            let done = done.unwrap().unwrap();
+            assert_eq!((done.claims, done.rederive), (1, panics));
+            assert!(store.torrent_claims(id).unwrap().is_empty());
+        }
+    }
+
+    /// A stored torrent whose file list panics when it's read for its
+    /// signature is held all the same, without one: by a rule, a report or
+    /// a confirmation.
+    #[test]
+    fn a_hold_is_written_when_its_list_panics() {
+        for how in ["refiled", "reported", "confirmed"] {
+            held_when_the_list_panics(how);
+        }
+    }
+
+    fn held_when_the_list_panics(how: &str) {
+        use lodestar_bencode::{OwnedValue, to_vec};
+        for panics in [false, true] {
+            let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+            let source = store.register_source("dht", "1", 0).unwrap();
+            let raw = to_vec(&OwnedValue::Dict(
+                [
+                    (b"length".to_vec(), OwnedValue::Int(900 << 20)),
+                    (b"name".to_vec(), OwnedValue::Bytes(b"Garden Tour".to_vec())),
+                    (b"piece length".to_vec(), OwnedValue::Int(1 << 20)),
+                    (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 20])),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+            let info = Info::parse(&raw).unwrap();
+            let put = store.insert(&[NewTorrent {
+                info: &info,
+                raw_info: Some(&raw),
+                discovered_at: 1,
+                metadata_at: 1,
+                extra_flags: 0,
+                source,
+            }]);
+            let id = put.unwrap()[0].id();
+            let hashes = [info.primary_hash().0];
+            let refiled = Refiled {
+                id,
+                filtered: Filtered {
+                    hashes: &hashes,
+                    rule: "CS-0a",
+                    action: 0,
+                    held: Some(Held::Quarantine),
+                    sealed: None,
+                    evidence: &[],
+                    at: 1,
+                    expires_at: 10,
+                    adult_hold: false,
+                },
+                flags: 0,
+            };
+            let generation = store.class_gen().unwrap();
+            PANICS.with(|p| p.set(panics));
+            let sigs = match how {
+                "refiled" => store
+                    .set_marks_rejudged(generation, &[refiled], &[])
+                    .map(|n| n.expect("written")),
+                "reported" => store.report_cs_hashes(&hashes, 1, 1).map(|f| f.sigs.len()),
+                _ => store.confirm_cs(&hashes[0], 0, 1).map(|f| f.sigs.len()),
+            };
+            PANICS.with(|p| p.set(false));
+            let sigs = sigs.unwrap();
+            assert_eq!(PANICKED.with(|p| p.take()).contains(&"list"), panics);
+            assert!(store.torrent_any(id).unwrap().is_none(), "{how}");
+            if how != "refiled" {
+                assert_eq!(store.filter_state().unwrap().cs_hashes.len(), 1, "{how}");
+                assert_eq!(sigs, usize::from(!panics), "{how}");
+                assert_eq!(store.cs_sigs().unwrap().len(), sigs, "{how}");
+                continue;
+            }
+            let sig: Option<i64> = store
+                .conn
+                .query_row(
+                    "SELECT sig FROM quarantine WHERE hash = ?1",
+                    [&hashes[0][..]],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(sig.is_none(), panics);
+        }
+    }
 
     #[test]
     fn reads_alike_cases() {

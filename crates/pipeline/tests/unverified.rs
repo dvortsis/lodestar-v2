@@ -231,14 +231,11 @@ fn floor_and_core_claim_hits_hold_and_are_never_stored() {
         assert!(held(&store, key(k)), "{k} is held");
         assert!(store.unverified(Network::Bt, &key(k)).unwrap().is_none());
     }
-    assert!(
-        store
-            .tombstones(10)
-            .unwrap()
-            .iter()
-            .any(|t| t.hash == key(1))
-    );
+    // Held for its key alone, whatever the source says of it.
+    let t = store.tombstone_row(&key(1)).unwrap().expect("tombstoned");
+    assert_eq!(t.listed, Some(false));
     let q = store.quarantined(10).unwrap();
+    assert!(q.iter().all(|q| q.listed == Some(true)), "a claim's text");
     let q2 = q.iter().find(|q| q.hash == key(2)).expect("quarantined");
     assert!(q2.rule.starts_with("CS-"), "{}", q2.rule);
     // The name is kept only sealed.

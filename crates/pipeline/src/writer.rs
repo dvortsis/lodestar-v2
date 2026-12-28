@@ -24,7 +24,7 @@ use lodestar_store::hold_sig::Payload;
 use lodestar_store::hot::flags as hot_flags;
 use lodestar_store::unverified::{Network, Promoted, RefiledUnverified};
 use lodestar_store::{
-    CohortCount, Counter, Enriched, Event, Filtered, Held, HotColumns, Inserted, Prepared,
+    CohortCount, Counter, Enriched, Event, Filtered, Held, HotColumns, Inserted, LISTED, Prepared,
     PreparedTorrent, QueuedKey, SHADOW, SourceId, Store, SwarmUpdate, Touch, WriteBatch, flags,
     swarm_flags,
 };
@@ -32,6 +32,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, interval_at};
 
 use crate::books::{Owed, Rows, Taken};
+use crate::caught::step;
 use crate::coordinator::Coordinator;
 use crate::gate::{Excluded, GateStats, Origin};
 use crate::have::{Bloom, Have, capacity_for};
@@ -279,6 +280,7 @@ pub(crate) struct Writer {
     /// The background enrichment pass: the last id it reached, and whether
     /// it has found nothing left to do.
     pub backfill_after: i64,
+    pub backfill_skipped: Skipped,
     pub backfill_done: bool,
     /// The backfill's wait after a store error.
     pub backfill_backoff: Backoff,
@@ -326,6 +328,7 @@ pub(crate) struct Writer {
     pub retained: Option<Retained>,
     /// The retained batch's wait between tries.
     pub ingest_backoff: Backoff,
+    pub upkeep: Upkeep,
     /// The stop has begun: a write that fails is lost at once, as before
     /// PIPE-03, so the stop never waits on a store that doesn't recover.
     pub stopping: bool,
@@ -372,7 +375,9 @@ fn hold_committed(store: &Store, pending: Option<Pending<'_>>, ingest: bool) {
     let Some(pending) = pending else { return };
     // Before intake's lock: the hold checks under it find the copy current.
     let _ = store.sync_floor_lists();
-    if let Err(e) = pending.settle(|hs| store.held_among(hs)) {
+    // Unsettled by a panic, they stay refused ([`Pending`]).
+    let settled = crate::caught::unwound(|| pending.settle(|hs| store.held_among(hs)));
+    if let Err(e) = settled.unwrap_or(Err(lodestar_store::Error::Panicked)) {
         let error = crate::log_events::store_error(&e);
         if ingest {
             lodestar_log::log_event!(crate::log_events::STORE_WRITE_FAILED, error = error);
@@ -422,10 +427,104 @@ impl Backoff {
         self.failures = 0;
     }
 
+    /// [`Backoff::succeeded`] or [`Backoff::failed`] now, as `result` says.
+    fn note<T>(&mut self, result: &Result<T, lodestar_store::Error>) {
+        match result {
+            Ok(_) => self.succeeded(),
+            Err(_) => self.failed(unix_now()),
+        }
+    }
+
     /// Ends the wait once it's due.
     pub(crate) fn retry_due(&mut self, now: i64) {
         if self.retry_at.is_some_and(|at| now >= at) {
             self.retry_at = None;
+        }
+    }
+}
+
+/// The waits, after an error, of the flush tick's small jobs.
+#[derive(Debug, Default)]
+pub(crate) struct Upkeep {
+    pub verify: Backoff,
+    /// Recording what today's core has judged.
+    pub judged: Backoff,
+    pub age_out: Backoff,
+}
+
+impl Upkeep {
+    fn retry_due(&mut self, now: i64) {
+        for b in [&mut self.verify, &mut self.judged, &mut self.age_out] {
+            b.retry_due(now);
+        }
+    }
+}
+
+/// The ranges of rows a pass went past because most of each couldn't be
+/// judged: it comes back to them once it's been through the rest, and isn't
+/// done before each has gone through. In memory: each start begins the pass
+/// from the first row.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Skipped {
+    /// Tries at the batch it stands at.
+    tries: u32,
+    /// The end of the range it has come back to.
+    to: Option<i64>,
+    /// The others: after the first id, up to the second.
+    left: std::collections::VecDeque<(i64, i64)>,
+}
+
+impl Skipped {
+    /// Tries at a batch before the pass goes on past it.
+    const TRIES: u32 = 3;
+
+    /// The batch from `after` went through, up to `last`.
+    fn through(&mut self, after: &mut i64, last: i64) {
+        self.tries = 0;
+        *after = last;
+        if self.to.is_some_and(|to| last >= to) && !self.back(after) {
+            // The last range: what's past it was gone through before.
+            *after = i64::MAX;
+        }
+    }
+
+    /// Comes back to the next range, if there is one.
+    fn back(&mut self, after: &mut i64) -> bool {
+        self.to = None;
+        let Some((from, to)) = self.left.pop_front() else {
+            return false;
+        };
+        (*after, self.to) = (from, Some(to));
+        true
+    }
+
+    /// Most of the batch from `after` up to `last` couldn't be judged.
+    /// Whether the pass goes on at once, past it; it waits otherwise.
+    fn stalled(&mut self, after: &mut i64, last: i64) -> bool {
+        if let Some(to) = self.to {
+            // To the back, so the next try is at another.
+            self.left.push_back((*after, to));
+            self.back(after);
+            return false;
+        }
+        self.tries += 1;
+        if self.tries < Self::TRIES {
+            return false;
+        }
+        self.tries = 0;
+        self.left.push_back((*after, last));
+        *after = last;
+        true
+    }
+
+    /// [`Skipped::stalled`], with the log line and the wait.
+    fn stall(&mut self, pass: &'static str, after: &mut i64, last: i64, wait: &mut Backoff) {
+        if self.stalled(after, last) {
+            crate::log_events::stalled(pass, "go_on");
+            wait.succeeded();
+        } else {
+            crate::log_events::stalled(pass, "try_again");
+            wait.failed(unix_now());
         }
     }
 }
@@ -443,6 +542,7 @@ pub(crate) struct CandidateSweep {
     pub done: bool,
     /// The wait after a store error.
     pub backoff: Backoff,
+    pub skipped: Skipped,
 }
 
 impl CandidateSweep {
@@ -720,6 +820,21 @@ impl Committing {
         }
     }
 
+    /// Whether its row is an import's. A refetch's is, even when it comes
+    /// back new: kept out of the crawl's cohorts and yield. So is a torrent
+    /// cache's (SRC-13b): it never came through the crawl's funnel, live or
+    /// in a repair.
+    fn imported(&self) -> bool {
+        !(crate::in_funnel(self.lease.cohort) && self.leased)
+    }
+
+    /// Whether what it's judged on counts as a source's listing ([`LISTED`]):
+    /// an import a remote worker completed, which this node hasn't checked.
+    /// As [`Store`] reads it once it's stored.
+    fn read_listing(&self) -> bool {
+        self.imported() && self.results.torrent.flags & flags::REMOTE_UNVERIFIED != 0
+    }
+
     /// A cache's admitted file from source `source`, found at `at`: the
     /// record a worker would hand over for a BEP 9 fetch, under a lease
     /// that names the plugin as its only finder. Never in the funnel or
@@ -777,6 +892,14 @@ impl Committing {
     fn settled(&self) -> Option<Judgment> {
         let with = &self.corrected.as_ref()?.with;
         Some(self.core.over(with))
+    }
+
+    /// What it's judged now.
+    fn stands(&self) -> Verdict {
+        Verdict {
+            decision: self.verdict.clone(),
+            shadow: self.shadow.clone(),
+        }
     }
 
     /// Whether a hold on `d` is an adult hold (§20.9): one by the
@@ -966,6 +1089,8 @@ pub(crate) struct Failed {
     transient: bool,
     /// It only met a correction set since it was judged: not counted yet.
     moved: bool,
+    /// Writing it panicked ([`Writer::lose`]).
+    panicked: bool,
 }
 
 /// A store error worth trying the same batch again for (PIPE-03): the
@@ -996,6 +1121,11 @@ fn transient(e: &lodestar_store::Error) -> bool {
 /// it.
 fn moved(e: &lodestar_store::Error) -> bool {
     matches!(e, lodestar_store::Error::CorrectionsMoved)
+}
+
+/// The step panicked, and that was caught ([`crate::caught::step`]).
+fn panicked(e: &lodestar_store::Error) -> bool {
+    matches!(e, lodestar_store::Error::Panicked)
 }
 
 /// A test hook run in the write's own task just before the transaction:
@@ -1137,6 +1267,7 @@ impl Writer {
                 _ = flush.tick() => {
                     if self.reenrich.swap(false, Ordering::AcqRel) {
                         self.backfill_after = 0;
+                        self.backfill_skipped = Skipped::default();
                         self.backfill_done = false;
                     }
                     self.note_engine();
@@ -1153,14 +1284,21 @@ impl Writer {
                     self.backfill_backoff.retry_due(unix_now());
                     self.hold_retry.backoff.retry_due(unix_now());
                     self.ingest_backoff.retry_due(unix_now());
-                    self.verify(&io.retry).await;
+                    self.upkeep.retry_due(unix_now());
+                    if self.upkeep.verify.ready() {
+                        self.verify(&io.retry).await;
+                    }
                     self.flush_counts(&io.retry).await;
-                    self.note_judged().await;
+                    if self.upkeep.judged.ready() {
+                        self.note_judged().await;
+                    }
                     self.scan_turn().await;
                     if unix_now() - self.last_purge >= PURGE_EVERY {
                         self.purge().await;
                     }
-                    self.age_out().await;
+                    if self.upkeep.age_out.ready() {
+                        self.age_out().await;
+                    }
                 }
             }
         }
@@ -1227,12 +1365,14 @@ impl Writer {
         let mut store = self.store.take().expect("store");
         let pool = self.core_rejudge.prefetch.take();
         let (store, checkpointed) = tokio::task::spawn_blocking(move || {
-            // The re-judge's readers end first; their record goes with
-            // them, and a start puts it back from where the pass stands.
-            if let Some(pool) = pool {
-                let _ = pool.stop(&mut store);
-            }
-            let checkpointed = store.checkpoint();
+            let checkpointed = step(&mut store, "checkpoint", |store| {
+                // The re-judge's readers end first; their record goes with
+                // them, and a start puts it back from where the pass stands.
+                if let Some(pool) = pool {
+                    let _ = pool.stop(store);
+                }
+                store.checkpoint()
+            });
             if let Err(e) = &checkpointed {
                 lodestar_log::log_event!(
                     crate::log_events::CHECKPOINT_FAILED,
@@ -1309,10 +1449,16 @@ impl Writer {
         }
         let mut store = self.store.take().expect("store");
         let (store, result, fallback) = tokio::task::spawn_blocking(move || {
-            let result = crate::enrich::mark_matched(&mut store, &ids);
+            let result = step(&mut store, "mark", |store| {
+                crate::enrich::mark_matched(store, &ids)
+            });
             // Failed (a busy claims read): mark them all, as
             // `adult_by_source` does, so the backfill finds out (ENR-1c).
-            let fallback = result.is_err().then(|| store.mark_unenriched(&ids));
+            let fallback = result.is_err().then(|| {
+                step(&mut store, "mark_again", |store| {
+                    store.mark_unenriched(&ids)
+                })
+            });
             (store, result, fallback)
         })
         .await
@@ -1366,11 +1512,18 @@ impl Writer {
             let mark = |_st: &Store, hs: &[[u8; 20]]| {
                 *pending.borrow_mut() = Some(held.pend(hs));
             };
-            let result = crate::enrich::adult_by_source(&mut store, &ids, &ctx, &mark);
+            let result = step(&mut store, "source_adult", |store| {
+                crate::enrich::adult_by_source(store, &ids, &ctx, &mark)
+            });
             hold_committed(&store, pending.into_inner(), false);
             // Failed: the backfill applies the same once it reaches them.
             // If even the mark fails, the next sighting tries again.
-            let marked = result.is_err() && store.mark_unenriched(&ids).is_ok();
+            let mut mark = || {
+                step(&mut store, "mark_again", |store| {
+                    store.mark_unenriched(&ids)
+                })
+            };
+            let marked = result.is_err() && mark().is_ok();
             (store, result, marked)
         })
         .await
@@ -1408,12 +1561,15 @@ impl Writer {
         let now = unix_now();
         let mut store = self.store.take().expect("store");
         let (store, result) = tokio::task::spawn_blocking(move || {
-            let r = store.age_out_unverified(now, lodestar_store::unverified::MAX_PURGE_STEP);
+            let r = step(&mut store, "age_out", |store| {
+                store.age_out_unverified(now, lodestar_store::unverified::MAX_PURGE_STEP)
+            });
             (store, r)
         })
         .await
         .expect("age-out task");
         self.store = Some(store);
+        self.upkeep.age_out.note(&result);
         match result {
             Ok(aged) => self
                 .stats
@@ -1442,56 +1598,59 @@ impl Writer {
         let mut store = self.store.take().expect("store");
         let held = self.held.clone();
         let (store, result) = tokio::task::spawn_blocking(move || {
-            let r = store.purge_filter(now, hits_before);
-            // Only what nothing holds again since: a batch on another
-            // connection may have held an expired hash anew.
-            let _ = store.sync_floor_lists();
-            // With the hashes paired with them, which a hold counts for too.
-            if let Ok((expired, _)) = &r
-                && let Err(e) = store.swarm_partners(expired).and_then(|partners| {
-                    let all = [&expired[..], &partners[..]].concat();
-                    held.remove_released(&all, |hs| store.held_among(hs))
-                })
-            {
-                lodestar_log::log_event!(
-                    crate::log_events::FILTER_PURGE_FAILED,
-                    error = crate::log_events::store_error(&e)
-                );
-            }
-            let snaps = store.purge_snapshots(now, hits_before);
-            for s in &snaps.expired {
-                let days = lodestar_store::snapshots::RETAIN_DAYS;
-                lodestar_log::log_event!(
-                    crate::log_events::SNAPSHOT_EXPIRED,
-                    what = s.kind.describe(),
-                    path = lodestar_log::Path::new(&s.path),
-                    days = days
-                );
-            }
-            // Failing closed: a snapshot whose identify claims couldn't be
-            // checked against their terms is deleted, and named here.
-            for path in &snaps.unchecked {
-                lodestar_log::log_event!(
-                    crate::log_events::SNAPSHOT_UNCHECKED,
-                    path = lodestar_log::Path::new(path)
-                );
-            }
-            // A snapshot stuck on an error the purge retries, at most once
-            // a day each.
-            for (path, error) in &snaps.stuck {
-                lodestar_log::log_event!(
-                    crate::log_events::SNAPSHOT_STUCK,
-                    path = lodestar_log::Path::new(path),
-                    error = *error
-                );
-            }
-            // Their text names paths and errors: counted, not repeated.
-            if !snaps.warnings.is_empty() {
-                lodestar_log::log_event!(
-                    crate::log_events::SNAPSHOT_PURGE_PROBLEMS,
-                    count = snaps.warnings.len()
-                );
-            }
+            let r = step(&mut store, "purge", |store| {
+                let r = store.purge_filter(now, hits_before);
+                // Only what nothing holds again since: a batch on another
+                // connection may have held an expired hash anew.
+                let _ = store.sync_floor_lists();
+                // With the hashes paired with them, which a hold counts for too.
+                if let Ok((expired, _)) = &r
+                    && let Err(e) = store.swarm_partners(expired).and_then(|partners| {
+                        let all = [&expired[..], &partners[..]].concat();
+                        held.remove_released(&all, |hs| store.held_among(hs))
+                    })
+                {
+                    lodestar_log::log_event!(
+                        crate::log_events::FILTER_PURGE_FAILED,
+                        error = crate::log_events::store_error(&e)
+                    );
+                }
+                let snaps = store.purge_snapshots(now, hits_before);
+                for s in &snaps.expired {
+                    let days = lodestar_store::snapshots::RETAIN_DAYS;
+                    lodestar_log::log_event!(
+                        crate::log_events::SNAPSHOT_EXPIRED,
+                        what = s.kind.describe(),
+                        path = lodestar_log::Path::new(&s.path),
+                        days = days
+                    );
+                }
+                // Failing closed: a snapshot whose identify claims couldn't be
+                // checked against their terms is deleted, and named here.
+                for path in &snaps.unchecked {
+                    lodestar_log::log_event!(
+                        crate::log_events::SNAPSHOT_UNCHECKED,
+                        path = lodestar_log::Path::new(path)
+                    );
+                }
+                // A snapshot stuck on an error the purge retries, at most once
+                // a day each.
+                for (path, error) in &snaps.stuck {
+                    lodestar_log::log_event!(
+                        crate::log_events::SNAPSHOT_STUCK,
+                        path = lodestar_log::Path::new(path),
+                        error = *error
+                    );
+                }
+                // Their text names paths and errors: counted, not repeated.
+                if !snaps.warnings.is_empty() {
+                    lodestar_log::log_event!(
+                        crate::log_events::SNAPSHOT_PURGE_PROBLEMS,
+                        count = snaps.warnings.len()
+                    );
+                }
+                r
+            });
             (store, r)
         })
         .await
@@ -1760,14 +1919,16 @@ impl Writer {
             let (corrections_gen, unread) = match store.class_gen() {
                 Ok(g) => {
                     let moved = class_gen != Some(g);
-                    let read = refresh_corrections(
-                        &store,
-                        &engine,
-                        sealer.as_deref(),
-                        &mut committing,
-                        moved,
-                        engine.version != judged_under,
-                    );
+                    let read = step(&mut store, "corrections", |store| {
+                        refresh_corrections(
+                            store,
+                            &engine,
+                            sealer.as_deref(),
+                            &mut committing,
+                            moved,
+                            engine.version != judged_under,
+                        )
+                    });
                     (Some(g), read.err())
                 }
                 Err(e) => (None, Some(e)),
@@ -1789,7 +1950,8 @@ impl Writer {
             // waited, and the commit must never make it public (§18.7).
             let mut committing = committing;
             for c in committing.iter_mut().filter(|c| !c.leased) {
-                c.results.private_source |= stored_private(&store, &c.results);
+                c.results.private_source |=
+                    crate::caught::unwound(|| stored_private(&store, &c.results)).unwrap_or(true);
             }
             // Judged under rules that changed while it waited: a rule added
             // since applies to it (PIPE-03).
@@ -1849,38 +2011,43 @@ impl Writer {
             if let (Some(f), Some(_)) = (marked, &pending) {
                 f(&store, &held, &filter, &holding);
             }
-            #[cfg(test)]
-            let injected = fail_write.as_ref().and_then(|f| f(&mut store));
-            #[cfg(not(test))]
-            let injected: Option<lodestar_store::Error> = None;
-            let mut result = match unread.or(injected) {
+            let mut result = match unread {
                 Some(e) => Err(e),
-                None => transaction(
-                    &mut store,
-                    &committing,
-                    &touches,
-                    &swarm,
-                    &cohorts,
-                    &counters,
-                    &rows,
-                    &events,
-                    backfill_until,
-                    now,
-                    quarantine_until,
-                    class_gen,
-                    corrections_gen,
-                    &refused,
-                    &promo,
-                ),
+                None => step(&mut store, "commit", |store| {
+                    #[cfg(test)]
+                    if let Some(e) = fail_write.as_ref().and_then(|f| f(store)) {
+                        return Err(e);
+                    }
+                    transaction(
+                        store,
+                        &committing,
+                        &touches,
+                        &swarm,
+                        &cohorts,
+                        &counters,
+                        &rows,
+                        &events,
+                        backfill_until,
+                        now,
+                        quarantine_until,
+                        class_gen,
+                        corrections_gen,
+                        &refused,
+                        &promo,
+                    )
+                }),
             };
             if let Ok(o) = &mut result {
-                o.corrected = corrected_marked(&store, &o.stored);
+                o.corrected =
+                    crate::caught::unwound(|| corrected_marked(&store, &o.stored)).unwrap_or(true);
             }
             // SP-4's signatures this batch added (RP-5), in one row: after
             // the batch, whether or not it committed, so the set in memory
             // and the store agree. A failed write stays pending for the
             // next batch's flush.
-            if let Err(e) = engine.spam_sigs.flush(&mut store) {
+            if let Err(e) = step(&mut store, "spam_sigs", |store| {
+                engine.spam_sigs.flush(store)
+            }) {
                 lodestar_log::log_event!(
                     crate::log_events::STORE_WRITE_FAILED,
                     error = crate::log_events::store_error(&e)
@@ -1967,6 +2134,7 @@ impl Writer {
                         batch: Box::new(rest),
                         transient: transient(&e),
                         moved: moved(&e),
+                        panicked: panicked(&e),
                     });
                 } else if !batch.committing.is_empty() {
                     // A batch of torrents went through. A transaction of
@@ -1988,6 +2156,7 @@ impl Writer {
                     batch: Box::new(batch),
                     transient: transient(&e),
                     moved: moved(&e),
+                    panicked: panicked(&e),
                 });
             }
         };
@@ -2305,10 +2474,13 @@ impl Writer {
     /// begun, or should a batch already wait.
     fn retain(&mut self, failed: Failed) {
         let Failed {
-            batch, transient, ..
+            batch,
+            transient,
+            panicked,
+            ..
         } = failed;
         if !transient || self.stopping || self.retained.is_some() {
-            self.lose(*batch);
+            self.lose(*batch, panicked);
             return;
         }
         let now = unix_now();
@@ -2338,9 +2510,11 @@ impl Writer {
                     charges,
                 });
             }
-            Err(Failed { batch, .. }) => {
+            Err(Failed {
+                batch, panicked, ..
+            }) => {
                 self.ingest_backoff.succeeded();
-                self.lose(*batch);
+                self.lose(*batch, panicked);
             }
         }
     }
@@ -2357,7 +2531,7 @@ impl Writer {
         let Some(Retained { batch, .. }) = self.retained.take() else {
             return false;
         };
-        self.lose(batch);
+        self.lose(batch, false);
         true
     }
 
@@ -2366,8 +2540,19 @@ impl Writer {
     /// they are, its leases left held, so its keys aren't fetched again
     /// this run. What the funnel needs of its counts goes with the next
     /// batch; the rest are lost.
-    fn lose(&mut self, batch: Ingest) {
+    ///
+    /// The leases aren't left held when writing it `panicked` (a bug), as
+    /// one of its torrents may do that each time. They end as an invalid
+    /// torrent's do, so none is handed out again when it expires: a key
+    /// found once more is passed over while the pool remembers it, then
+    /// fetched once.
+    fn lose(&mut self, batch: Ingest, panicked: bool) {
         self.hold_retry.queue(commit_holds(&batch.committing, &[]));
+        if panicked {
+            for c in batch.committing.iter().filter(|c| c.leased) {
+                self.end_lease(c, Some(Loss::Invalid));
+            }
+        }
         let (leased, cache) = batch.counts();
         self.gate.exclude(Excluded::StoreFailed, leased);
         self.owed.keep(batch.cohorts, &batch.counters, batch.rows);
@@ -2456,6 +2641,7 @@ impl Writer {
                         adult_hold,
                         core: matches!(d.rule, lodestar_filter::RuleRef::Core(_)),
                         sig: None,
+                        listed: false,
                     });
                     continue;
                 }
@@ -2515,7 +2701,10 @@ impl Writer {
         let store = self.store.take().expect("store");
         let (store, over) = tokio::task::spawn_blocking(move || {
             let stored = |h: &[u8; 20]| store.find(&InfoHash(*h)).map_or(true, |id| id.is_some());
-            let over = hashes.iter().map(|hs| hs.iter().any(stored)).collect();
+            let n = hashes.len();
+            let over =
+                crate::caught::unwound(|| hashes.iter().map(|hs| hs.iter().any(stored)).collect())
+                    .unwrap_or_else(|_| vec![true; n]);
             (store, over)
         })
         .await
@@ -2555,7 +2744,7 @@ impl Writer {
                 if matches!(t.judged, Judged::Held { version, .. } if version != engine.version) {
                     // A panic judging one file mustn't take the writer
                     // down: it stays held, as it was, under these rules.
-                    let judged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let judged = crate::caught::unwound(|| {
                         crate::torrent_cache::judge_sealed(
                             &engine,
                             &mut preparer,
@@ -2565,11 +2754,12 @@ impl Writer {
                             &t.info_raw,
                             unix_now(),
                         )
-                    }));
+                    });
                     match judged {
                         Ok(j) => crate::torrent_cache::rejudge(&mut t.judged, j, engine.version),
                         Err(_) => {
                             failed += 1;
+                            preparer = preparer.renewed();
                             if let Judged::Held { version, .. } = &mut t.judged {
                                 *version = engine.version;
                             }
@@ -2605,7 +2795,7 @@ impl Writer {
             let pending = held.pend(&hashes);
             // One transaction per hold: those before an error are written.
             let mut written = 0u64;
-            let result = (|| {
+            let result = step(&mut store, "cache_hold", |store| {
                 for h in &holds {
                     let f = h.filtered(now, quarantine_secs);
                     let item = h
@@ -2627,8 +2817,8 @@ impl Writer {
                     }
                     written += 1;
                 }
-                Ok::<_, lodestar_store::Error>(())
-            })();
+                Ok(())
+            });
             // Written or failed: the store says which hold.
             hold_committed(&store, Some(pending), true);
             (store, written, result, holds)
@@ -2675,10 +2865,12 @@ impl Writer {
             let mut error = None;
             for h in holds {
                 let f = h.filtered(now, quarantine_secs);
-                let written = store.write(&WriteBatch {
-                    filtered: std::slice::from_ref(&f),
-                    hold_sigs: &hold_sig(&h),
-                    ..WriteBatch::default()
+                let written = step(&mut store, "hold_retry", |store| {
+                    store.write(&WriteBatch {
+                        filtered: std::slice::from_ref(&f),
+                        hold_sigs: &hold_sig(&h),
+                        ..WriteBatch::default()
+                    })
                 });
                 if let Err(e) = written {
                     error.get_or_insert(e);
@@ -2744,13 +2936,9 @@ impl Writer {
                     f(_st, &held, &filter, hs);
                 }
             };
-            let result = crate::enrich::enrich_stored_marking(
-                &mut store,
-                after,
-                BACKFILL_BATCH,
-                &ctx,
-                &mark,
-            );
+            let result = step(&mut store, "backfill", |store| {
+                crate::enrich::enrich_stored_marking(store, after, BACKFILL_BATCH, &ctx, &mark)
+            });
             let pending = pending.into_inner();
             #[cfg(test)]
             if let (Some(f), Some(_)) = (between, &pending) {
@@ -2766,15 +2954,21 @@ impl Writer {
         match result {
             // The rules changed under the batch: the same batch again.
             Ok(Some(b)) if b.rejected => {}
+            Ok(Some(b)) if b.tripped => self.backfill_skipped.stall(
+                "backfill",
+                &mut self.backfill_after,
+                b.last,
+                &mut self.backfill_backoff,
+            ),
             Ok(Some(b)) => {
-                self.backfill_after = b.last;
+                (self.backfill_skipped).through(&mut self.backfill_after, b.last);
                 self.backfill_backoff.succeeded();
                 self.stats
                     .enriched
                     .fetch_add(b.enriched as u64, Ordering::Relaxed);
             }
             Ok(None) => {
-                self.backfill_done = true;
+                self.backfill_done = !self.backfill_skipped.back(&mut self.backfill_after);
                 self.backfill_backoff.succeeded();
             }
             Err(e) => {
@@ -2875,15 +3069,17 @@ impl Writer {
                 page: None,
                 consent: Some(&consent),
             };
-            let result = unverified::ingest(
-                &mut store,
-                &engine,
-                ctx,
-                &batch,
-                &stats.unverified,
-                unix_now(),
-                &mark,
-            );
+            let result = step(&mut store, "claims", |store| {
+                unverified::ingest(
+                    store,
+                    &engine,
+                    ctx,
+                    &batch,
+                    &stats.unverified,
+                    unix_now(),
+                    &mark,
+                )
+            });
             let pending = pending.into_inner();
             #[cfg(test)]
             if let (Some(f), Some(_)) = (between, &pending) {
@@ -2977,17 +3173,19 @@ impl Writer {
                 reenrich: Some(&reenrich),
                 ..Default::default()
             };
-            let result = unverified::refile_step(
-                &mut store,
-                &filter,
-                version,
-                phase,
-                after_item,
-                after_claims,
-                ctx,
-                unix_now(),
-                &mark,
-            );
+            let result = step(&mut store, "refile", |store| {
+                unverified::refile_step(
+                    store,
+                    &filter,
+                    version,
+                    phase,
+                    after_item,
+                    after_claims,
+                    ctx,
+                    unix_now(),
+                    &mark,
+                )
+            });
             let pending = pending.into_inner();
             #[cfg(test)]
             if let (Some(f), Some(_)) = (between, &pending) {
@@ -3096,7 +3294,9 @@ impl Writer {
         let (store, fill, result, next) = tokio::task::spawn_blocking(move || {
             let started = std::time::Instant::now();
             let wrote = fill.writes();
-            let result = fill.step(&mut store, page, ClaimFill::TIME);
+            let result = step(&mut store, "claim_fill", |store| {
+                fill.step(store, page, ClaimFill::TIME)
+            });
             let next = if fill.writes() == wrote {
                 ClaimFill::paced(page, started.elapsed())
             } else {
@@ -3125,14 +3325,14 @@ impl Writer {
         }
     }
 
-    /// Runs one `step` that judges claims on stored torrents, off the
+    /// Runs one step, `judge`, of the claims on stored torrents, off the
     /// async threads: what it holds is marked for intake before its commit
     /// and settled after. `false` when it failed, which is counted and
     /// logged.
     async fn claims_step<T: Send + 'static>(
         &mut self,
         mut state: T,
-        step: ClaimsStep<T>,
+        judge: ClaimsStep<T>,
     ) -> (T, bool) {
         let mut store = self.store.take().expect("store");
         let filter = self.filter.clone();
@@ -3159,7 +3359,9 @@ impl Writer {
                 reenrich: Some(&reenrich),
                 ..Default::default()
             };
-            let result = step(&mut store, &filter, &mut state, ctx, &mark);
+            let result = step(&mut store, "judge_claims", |store| {
+                judge(store, &filter, &mut state, ctx, &mark)
+            });
             // Committed, rejected or failed: the store says which hold.
             for pending in pending.into_inner() {
                 hold_committed(&store, Some(pending), false);
@@ -3201,16 +3403,19 @@ impl Writer {
         if limit == 0 {
             return;
         }
-        let store = self.store.take().expect("store");
+        let mut store = self.store.take().expect("store");
         let mut verify = std::mem::take(&mut self.verify);
         let (store, verify, result) = tokio::task::spawn_blocking(move || {
-            let r = verify.next(&store, limit, unix_now());
+            let r = step(&mut store, "verify", |store| {
+                verify.next(store, limit, unix_now())
+            });
             (store, verify, r)
         })
         .await
         .expect("verify task");
         self.store = Some(store);
         self.verify = verify;
+        self.upkeep.verify.note(&result);
         match result {
             Ok(keys) => {
                 for d in keys {
@@ -3267,15 +3472,17 @@ impl Writer {
                     f(_st, &held, &filter, hs);
                 }
             };
-            let result = crate::enrich::refile_candidates_marking(
-                &mut store,
-                &filter,
-                version,
-                after,
-                REFILE_BATCH,
-                &ctx,
-                &mark,
-            );
+            let result = step(&mut store, "candidates", |store| {
+                crate::enrich::refile_candidates_marking(
+                    store,
+                    &filter,
+                    version,
+                    after,
+                    REFILE_BATCH,
+                    &ctx,
+                    &mark,
+                )
+            });
             let pending = pending.into_inner();
             #[cfg(test)]
             if let (Some(f), Some(_)) = (between, &pending) {
@@ -3296,12 +3503,18 @@ impl Writer {
                     ..CandidateSweep::default()
                 };
             }
+            Ok(Some(b)) if b.tripped => {
+                let c = &mut self.candidates;
+                (c.skipped).stall("candidates", &mut c.after, b.last, &mut c.backoff);
+            }
             Ok(Some(b)) => {
-                self.candidates.after = b.last;
+                let c = &mut self.candidates;
+                c.skipped.through(&mut c.after, b.last);
                 self.candidates.backoff.succeeded();
             }
             Ok(None) => {
-                self.candidates.done = true;
+                let c = &mut self.candidates;
+                c.done = !c.skipped.back(&mut c.after);
                 self.candidates.backoff.succeeded();
             }
             Err(e) => {
@@ -3345,15 +3558,17 @@ impl Writer {
             let mark = |_st: &Store, hs: &[[u8; 20]]| {
                 pending.borrow_mut().push(held.pend(hs));
             };
-            let result = crate::core_rejudge::judge_pending(
-                &mut store,
-                &filter,
-                after,
-                CORE_REJUDGE_BATCH,
-                &ctx,
-                Some(&reenrich),
-                &mark,
-            );
+            let result = step(&mut store, "judge_pending", |store| {
+                crate::core_rejudge::judge_pending(
+                    store,
+                    &filter,
+                    after,
+                    CORE_REJUDGE_BATCH,
+                    &ctx,
+                    Some(&reenrich),
+                    &mark,
+                )
+            });
             // Committed, rejected or failed: the store says which hold.
             for pending in pending.into_inner() {
                 hold_committed(&store, Some(pending), false);
@@ -3413,7 +3628,12 @@ impl Writer {
                 ..crate::change_scan::Setup::new(path, config, self.filter.clone())
             });
         let (store, scan, result) = tokio::task::spawn_blocking(move || {
-            let result = scan.turn(&mut store, &engine, core_due, setup.as_ref());
+            let result = step(&mut store, "change_scan", |store| {
+                scan.turn(store, &engine, core_due, setup.as_ref())
+            });
+            if result.as_ref().is_err_and(panicked) {
+                scan.start_over();
+            }
             (store, scan, result)
         })
         .await
@@ -3500,12 +3720,12 @@ impl Writer {
             let mark = |_st: &Store, hs: &[[u8; 20]]| {
                 *pending.borrow_mut() = Some(held.pend(hs));
             };
-            let result = match pool.as_mut() {
+            let result = step(&mut store, "core_rejudge", |store| match pool.as_mut() {
                 Some(p) if pooled => {
-                    crate::core_rejudge::rejudge_pooled(&mut store, &filter, limit, &ctx, &mark, p)
+                    crate::core_rejudge::rejudge_pooled(store, &filter, limit, &ctx, &mark, p)
                 }
-                _ => crate::core_rejudge::rejudge_stored(&mut store, &filter, limit, &ctx, &mark),
-            };
+                _ => crate::core_rejudge::rejudge_stored(store, &filter, limit, &ctx, &mark),
+            });
             // Committed, rejected or failed: the store says which hold.
             hold_committed(&store, pending.into_inner(), false);
             // The readers go on while the first two phases do: through a
@@ -3517,13 +3737,14 @@ impl Writer {
                 && match &result {
                     Ok(Some(b)) => !b.finished && b.after.phase < crate::core_rejudge::RETRY_PHASE,
                     Ok(None) => false,
-                    Err(e) => !crate::core_rejudge::is_breaker(e),
+                    // Nor past a panic: new readers start from the store.
+                    Err(e) => !crate::core_rejudge::is_breaker(e) && !panicked(e),
                 };
             let mut handed = 0;
             let pool = match pool {
                 Some(p) if !goes_on => {
                     handed = p.handed();
-                    let _ = p.stop(&mut store);
+                    let _ = step(&mut store, "core_readers", |store| p.stop(store));
                     None
                 }
                 p => p,
@@ -3540,7 +3761,8 @@ impl Writer {
                         }))
                 )
             {
-                let _ = crate::core_rejudge::clear_record(&mut store);
+                let clear = crate::core_rejudge::clear_record;
+                let _ = step(&mut store, "core_readers", clear);
             }
             (store, pool, off, handed, result)
         })
@@ -3666,14 +3888,15 @@ impl Writer {
         }
         let mut store = self.store.take().expect("store");
         let (store, result) = tokio::task::spawn_blocking(move || {
-            let result = crate::core_rejudge::note_judged(&mut store);
+            let result = step(&mut store, "core_marker", crate::core_rejudge::note_judged);
             (store, result)
         })
         .await
         .expect("core marker task");
         self.store = Some(store);
+        self.upkeep.judged.note(&result);
         if let Err(e) = result {
-            // The next tick tries again; a torrent above the old mark is
+            // Tried again after a wait; a torrent above the old mark is
             // only judged once more.
             self.stats.errors.fetch_add(1, Ordering::Relaxed);
             self.stats.write_failures.failed(unix_now());
@@ -3688,13 +3911,14 @@ impl Writer {
 
     /// Rebuilds the have-filter at twice the size from the store.
     async fn rebuild_have(&mut self) {
-        let store = self.store.take().expect("store");
+        let mut store = self.store.take().expect("store");
         let capacity = capacity_for(self.have.len());
         let (store, result) = tokio::task::spawn_blocking(move || {
             let bloom = Bloom::new(capacity);
-            let result = store
-                .for_each_swarm_hash(|h| bloom.insert(&h))
-                .map(|()| bloom);
+            let result = step(&mut store, "have_rebuild", |store| {
+                store.for_each_swarm_hash(|h| bloom.insert(&h))?;
+                Ok(bloom)
+            });
             (store, result)
         })
         .await
@@ -3732,7 +3956,7 @@ impl Writer {
     ) -> bool {
         let mut store = self.store.take().expect("store");
         let (store, result) = tokio::task::spawn_blocking(move || {
-            let result = write(&mut store);
+            let result = step(&mut store, "queue_save", write);
             (store, result)
         })
         .await
@@ -3909,8 +4133,9 @@ fn judge(
     let sigs = &engine.spam_sigs;
     // One small read per batch while you've corrected nothing. One that
     // fails leaves it to each torrent's own read.
-    let corrected = store.corrections(1).map_or(true, |c| !c.is_empty());
-    for c in &mut committing {
+    let corrected = crate::caught::unwound(|| store.corrections(1).map_or(true, |c| !c.is_empty()))
+        .unwrap_or(true);
+    let mut judge_one = |c: &mut Committing| {
         // A cache's file was looked up as public. Whether a private
         // source has stored the key since is read here, so the commit
         // never clears a private mark from the lookup's old view.
@@ -3984,8 +4209,30 @@ fn judge(
         {
             sigs.add(s, original);
         }
+    };
+    for c in &mut committing {
+        let came = c.results.verdict.clone();
+        if crate::caught::judged("commit", || judge_one(c)).is_none() {
+            hold_unjudged(engine, sealer, c, came);
+        }
     }
     committing
+}
+
+/// Holds `c`, whose judging panicked (a bug), as what can't be judged is
+/// held: the strictest of that, `then` (what was decided before) and any
+/// hold of the core's found meanwhile. A core hold among them isn't lifted
+/// from this commit by a correction or a later judgment ([`CoreHolds`]).
+fn hold_unjudged(engine: &Engine, sealer: Option<&Sealer>, c: &mut Committing, then: Verdict) {
+    let mut held = crate::caught::cannot_judge(engine, &swarm_hashes(&c.results));
+    if let Some(core) = &c.core.hold {
+        held = lodestar_filter::stricter(core.verdict.clone(), held);
+    }
+    c.results.trail = Default::default();
+    c.judged_with = Correction::default();
+    c.corrected = None;
+    c.core.found(&held, c.results.fix, false);
+    set_plain(sealer, c, lodestar_filter::stricter(then, held));
 }
 
 /// `verdict` with SP-3 and SP-4 judged as `at` found them: the stricter of
@@ -4064,7 +4311,13 @@ fn refresh_corrections(
 ) -> Result<(), lodestar_store::Error> {
     for c in committing.iter_mut().filter(|c| moved || c.own.is_none()) {
         match own_correction(store, &swarm_hashes(&c.results)) {
-            Ok(own) => judge_corrected(engine, sealer, c, Some(own), rules_moved),
+            Ok(own) => {
+                let then = c.stands();
+                let judge = || judge_corrected(engine, sealer, c, Some(own), rules_moved);
+                if crate::caught::judged("commit", judge).is_none() {
+                    hold_unjudged(engine, sealer, c, then);
+                }
+            }
             Err(e) => {
                 c.own = None;
                 return Err(e);
@@ -4102,12 +4355,14 @@ fn judge_corrected(
             relabelled: c.results.fix == Some(true),
         },
     };
+    #[cfg(test)]
+    tests::panic_on_correcting(c.results.key);
     let (at, now) = (c.at, unix_now());
     let discovered = c.lease.discovered_at;
     let r = &mut c.results;
-    if own != Correction::default()
-        && let Ok(mut with) = read_with(engine, r, own, discovered, at, now)
-    {
+    let read =
+        (own != Correction::default()).then(|| read_with(engine, r, own, discovered, at, now));
+    if let Some(Ok(mut with)) = read {
         core_beneath(engine, r, &plain, &mut c.core, discovered, now);
         if c.rules_moved {
             with = plain.clone().join(with);
@@ -4116,8 +4371,12 @@ fn judge_corrected(
         c.judged_with = own;
         c.corrected = Some(Box::new(Corrected { plain, with }));
         settle(sealer, c);
+    } else if read.is_some() && own.adult == Some(true) {
+        // Judging it as adult panicked: only that says whether it's held.
+        hold_unjudged(engine, sealer, c, plain.verdict);
     } else {
-        // Nothing to follow any more, or judging it with yours panicked.
+        // Nothing to follow any more, or judging it with yours panicked: one
+        // that only loosens. What it's judged without it stands.
         uncorrected(sealer, c, plain);
     }
 }
@@ -4168,7 +4427,7 @@ fn read_with(
     now: i64,
 ) -> std::thread::Result<Judgment> {
     let (class, trail) = (r.class.clone(), std::mem::take(&mut r.trail));
-    let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let read = crate::caught::unwound(|| {
         let of = Correction { adult: None, ..own };
         r.class = lodestar_classify::classify_corrected(&r.torrent.name, &r.files, of);
         // An always-adult source found it: adult whatever the rules say.
@@ -4188,8 +4447,11 @@ fn read_with(
             fix,
             relabelled: fix == Some(true) || (own.adult.is_some() && !detected),
         }
-    }));
-    read.inspect_err(|_| (r.class, r.trail) = (class, trail))
+    });
+    read.inspect_err(|_| {
+        (r.class, r.trail) = (class, trail);
+        lodestar_log::log_event!(crate::log_events::JUDGE_CRASHED, what = "commit");
+    })
 }
 
 /// Adds to `core` the child-safety core's own hold on `r` without your
@@ -4245,6 +4507,8 @@ fn corrected_marked(store: &Store, stored: &[(usize, i64, bool, Vec<InfoHash>)])
 /// The writer is the store's only writer apart from imports, which never
 /// clear a private mark, so what's read here holds at the commit.
 fn stored_private(store: &Store, r: &Results) -> bool {
+    #[cfg(test)]
+    crate::caught::tests::crash(store, "stored_private");
     r.torrent.swarm_hashes().any(|h| {
         let torrent = match store.find(&h) {
             Ok(Some(id)) => store.torrent_any(id).map_or(true, |t| {
@@ -4303,58 +4567,74 @@ fn source_adult(store: &Store, adult: AdultSources, c: &Committing, unverified: 
 /// what the rules say now, so a rule added while it waited applies, and
 /// one removed never loosens what was judged (fail closed). Only the
 /// rules: the at-commit counts (SP-3's rate, SP-4's signatures) were
-/// taken when it was judged, and aren't taken twice.
+/// taken when it was judged, and aren't taken twice. One whose judging
+/// panics (a bug) is held ([`hold_unjudged`]), and the rest go on.
 fn judge_again(engine: &Engine, sealer: Option<&Sealer>, committing: &mut [Committing]) {
     for c in committing {
         c.rules_moved = true;
-        let (at, now) = (c.lease.discovered_at, unix_now());
-        if let Some(mut k) = c.corrected.take() {
-            let (r, own, none) = (&mut c.results, c.judged_with, Correction::default());
-            if !c.came_held {
-                match read_with(engine, r, none, at, AtCommit::default(), now) {
-                    Ok(plain) => {
-                        c.core.found(&plain.verdict, plain.fix, false);
-                        k.plain = k.plain.join(plain);
-                        c.core.found(&k.plain.verdict, k.plain.fix, true);
-                    }
-                    // The core holds it already, whatever you correct next.
-                    // Nothing else goes on without this reading.
-                    Err(panic) if c.core.hold.is_none() => std::panic::resume_unwind(panic),
-                    Err(_) => {}
+        let then = c.stands();
+        if crate::caught::judged("commit", || judge_one_again(engine, sealer, c)).is_none() {
+            hold_unjudged(engine, sealer, c, then);
+        }
+    }
+}
+
+fn judge_one_again(engine: &Engine, sealer: Option<&Sealer>, c: &mut Committing) {
+    let (at, now) = (c.lease.discovered_at, unix_now());
+    if let Some(mut k) = c.corrected.take() {
+        let (r, own, none) = (&mut c.results, c.judged_with, Correction::default());
+        if !c.came_held {
+            match read_with(engine, r, none, at, AtCommit::default(), now) {
+                Ok(plain) => {
+                    c.core.found(&plain.verdict, plain.fix, false);
+                    k.plain = k.plain.join(plain);
+                    c.core.found(&k.plain.verdict, k.plain.fix, true);
+                }
+                // The core holds it already, whatever you correct next.
+                Err(_) if c.core.hold.is_some() => {}
+                Err(_) => {
+                    let then = c.stands();
+                    hold_unjudged(engine, sealer, c, then);
+                    return;
                 }
             }
-            core_beneath(engine, r, &k.plain, &mut c.core, at, now);
-            match read_with(engine, r, own, at, AtCommit::default(), now) {
-                Ok(with) => k.with = k.with.join(with),
-                Err(_) if !holds(&c.core.over(&k.with).verdict) => {
+        }
+        core_beneath(engine, r, &k.plain, &mut c.core, at, now);
+        match read_with(engine, r, own, at, AtCommit::default(), now) {
+            Ok(with) => k.with = k.with.join(with),
+            Err(_) if !holds(&c.core.over(&k.with).verdict) => {
+                // As in [`judge_corrected`].
+                if own.adult == Some(true) {
+                    hold_unjudged(engine, sealer, c, k.plain.verdict);
+                } else {
                     uncorrected(sealer, c, k.plain);
-                    continue;
                 }
-                Err(_) => {}
+                return;
             }
-            record_as(r, own, k.with.fix);
-            c.corrected = Some(k);
-            settle(sealer, c);
-            continue;
+            Err(_) => {}
         }
-        if c.came_held {
-            continue;
-        }
-        let then = Verdict {
-            decision: c.verdict.take(),
-            shadow: std::mem::take(&mut c.shadow),
-        };
-        let fix = c.results.fix;
-        let now = rejudge(engine, &mut c.results, at, now);
-        c.core.found(&now, c.results.fix, false);
-        set_plain(sealer, c, lodestar_filter::stricter(then, now));
-        // An adult hold keeps the correction it was judged by.
-        if c.verdict
-            .as_ref()
-            .is_some_and(lodestar_filter::reclassify::adult_hold)
-        {
-            c.results.fix = c.results.fix.or(fix);
-        }
+        record_as(r, own, k.with.fix);
+        c.corrected = Some(k);
+        settle(sealer, c);
+        return;
+    }
+    if c.came_held {
+        return;
+    }
+    let then = Verdict {
+        decision: c.verdict.take(),
+        shadow: std::mem::take(&mut c.shadow),
+    };
+    let fix = c.results.fix;
+    let now = rejudge(engine, &mut c.results, at, now);
+    c.core.found(&now, c.results.fix, false);
+    set_plain(sealer, c, lodestar_filter::stricter(then, now));
+    // An adult hold keeps the correction it was judged by.
+    if c.verdict
+        .as_ref()
+        .is_some_and(lodestar_filter::reclassify::adult_hold)
+    {
+        c.results.fix = c.results.fix.or(fix);
     }
 }
 
@@ -4765,6 +5045,7 @@ fn commit_holds(committing: &[Committing], written: &[usize]) -> Vec<unverified:
                 adult_hold: c.adult_hold(d),
                 core: matches!(d.rule, lodestar_filter::RuleRef::Core(_)),
                 sig: quarantine_sig(held, &c.results),
+                listed: c.read_listing(),
             })
         })
         .collect()
@@ -4773,17 +5054,25 @@ fn commit_holds(committing: &[Committing], written: &[usize]) -> Vec<unverified:
 /// The payload signature a quarantine of `r` keeps (CS-8a, §20.5.1): a
 /// specific payload's, from a file list this node verified itself. A
 /// remote worker's result keeps none.
+///
+/// None either when working it out panics (a bug): the hold is written
+/// without one.
 fn quarantine_sig(held: Held, r: &Results) -> Option<Payload> {
-    let p = (held == Held::Quarantine && r.worker == WorkerId::LOCAL)
-        .then(|| lodestar_filter::payload_sig(&r.files))
-        .flatten()
-        .filter(|s| s.specific)?;
-    let content = || r.files.iter().filter(|f| !f.padding);
-    Some(Payload {
-        sig: p.sig,
-        files: Some(content().count() as u64),
-        bytes: Some(content().fold(0, |a: u64, f| a.saturating_add(f.size))),
-    })
+    let kept = held == Held::Quarantine && r.worker == WorkerId::LOCAL;
+    let sig = kept.then(|| {
+        crate::caught::judged("commit", || {
+            #[cfg(test)]
+            tests::panic_on_sig(r.key);
+            let p = lodestar_filter::payload_sig(&r.files).filter(|s| s.specific)?;
+            let content = || r.files.iter().filter(|f| !f.padding);
+            Some(Payload {
+                sig: p.sig,
+                files: Some(content().count() as u64),
+                bytes: Some(content().fold(0, |a: u64, f| a.saturating_add(f.size))),
+            })
+        })
+    });
+    sig.flatten().flatten()
 }
 
 /// A hold's signature as the store takes it, by its first hash.
@@ -4852,7 +5141,9 @@ fn transaction(
             Filtered {
                 hashes: &hashes[i],
                 rule,
-                action: d.action.code() | if shadow { SHADOW } else { 0 },
+                action: d.action.code()
+                    | if shadow { SHADOW } else { 0 }
+                    | if c.read_listing() { LISTED } else { 0 },
                 held: if shadow { None } else { held(c) },
                 sealed: c.sealed.as_deref().filter(|_| !shadow),
                 evidence,
@@ -4892,14 +5183,10 @@ fn transaction(
                 } else {
                     0
                 } | marks(committing[i].verdict.as_ref())
-                    // A refetch's row is an import's, even when it comes
-                    // back new: kept out of the crawl's cohorts and yield.
-                    // So is a torrent cache's (SRC-13b): it never came
-                    // through the crawl's funnel, live or in a repair.
-                    | if crate::in_funnel(lease.cohort) && committing[i].leased {
-                        0
-                    } else {
+                    | if committing[i].imported() {
                         flags::IMPORTED
+                    } else {
+                        0
                     },
                 source: lease.source,
                 verified: true,
@@ -4922,6 +5209,8 @@ fn transaction(
     let mut promoted: Vec<(usize, i64, bool)> = Vec::new();
     let mut promoted_as: Vec<(usize, i64, SourceId)> = Vec::new();
     let mut promo_held: Vec<usize> = Vec::new();
+    // A promotion failed: nothing after it is tried.
+    let mut failed: Option<lodestar_store::Error> = None;
     let mut rest: Vec<usize> = Vec::with_capacity(accepted.len());
     let mut prepared: Vec<PreparedTorrent<'_>> = Vec::with_capacity(accepted.len());
     let check = !accepted.is_empty() && store.has_unverified()?;
@@ -4936,18 +5225,25 @@ fn transaction(
             prepared.push(*pt);
             continue;
         }
-        match promote(store, &committing[i], pt, now, stale_promo, promo)? {
-            Promotion::None => {
+        let done = step(store, "promote", |store| {
+            promote(store, &committing[i], pt, now, stale_promo, promo)
+        });
+        match done {
+            Ok(Promotion::None) => {
                 rest.push(i);
                 prepared.push(*pt);
             }
-            Promotion::Stored(id, new, by) => {
+            Ok(Promotion::Stored(id, new, by)) => {
                 promoted.push((i, id, new));
                 if let Some((cohort, source)) = by {
                     promoted_as.push((i, cohort, source));
                 }
             }
-            Promotion::Held => promo_held.push(i),
+            Ok(Promotion::Held) => promo_held.push(i),
+            Err(e) => {
+                failed = Some(e);
+                break;
+            }
         }
     }
     blocked.extend(&promo_held);
@@ -4980,7 +5276,7 @@ fn transaction(
         public: !d.found.private_source,
     }));
     let hashes_of = |i: usize| committing[i].results.torrent.swarm_hashes().collect();
-    let written = match store.write(&WriteBatch {
+    let batch = WriteBatch {
         prepared: &prepared,
         touches: &all_touches,
         swarm,
@@ -5002,7 +5298,12 @@ fn transaction(
             .map(|&i| committing[i].results.worker.0)
             .collect::<Vec<_>>(),
         ..WriteBatch::default()
-    }) {
+    };
+    let written = match failed {
+        Some(e) => Err(e),
+        None => step(store, "write", |store| store.write(&batch)),
+    };
+    let written = match written {
         Ok(w) => w,
         // The promotions before it committed on their own: report them.
         Err(e) if !promoted.is_empty() || !promo_held.is_empty() => {
@@ -5299,6 +5600,24 @@ mod tests {
         Engine::new(Core::new(lists, CsList::default(), Switches::default()))
     }
 
+    /// The keys whose payload signature panics, and those whose judging
+    /// with a correction does, beside what [`read_with`] catches.
+    static SIG_PANICS: std::sync::Mutex<Vec<InfoHash>> = std::sync::Mutex::new(Vec::new());
+    static CORRECTING_PANICS: std::sync::Mutex<Vec<InfoHash>> = std::sync::Mutex::new(Vec::new());
+
+    fn panics_on(on: &std::sync::Mutex<Vec<InfoHash>>, key: InfoHash) {
+        let on = on.lock().unwrap_or_else(|e| e.into_inner()).contains(&key);
+        assert!(!on, "injected");
+    }
+
+    pub(super) fn panic_on_sig(key: InfoHash) {
+        panics_on(&SIG_PANICS, key);
+    }
+
+    pub(super) fn panic_on_correcting(key: InfoHash) {
+        panics_on(&CORRECTING_PANICS, key);
+    }
+
     fn results() -> Results {
         results_named(NAME)
     }
@@ -5451,6 +5770,7 @@ mod tests {
             enrichers: Default::default(),
             enricher_consent: Default::default(),
             backfill_after: 0,
+            backfill_skipped: Default::default(),
             backfill_done: true,
             backfill_backoff: Default::default(),
             reenrich: Arc::default(),
@@ -5489,6 +5809,7 @@ mod tests {
             hold_retry: Default::default(),
             retained: None,
             ingest_backoff: Default::default(),
+            upkeep: Default::default(),
             stopping: false,
             gate_claims: GateClaims::default(),
             key_scan: KeyScan::default(),
@@ -7563,6 +7884,10 @@ mod tests {
             let id = g.ids[0];
             let e = || lodestar_store::Error::Corrupt("once");
             assert!(crate::core_rejudge::row_level(&e()));
+            // A panic isn't one claim's fault: the store's write fails.
+            assert!(!crate::core_rejudge::row_level(
+                &lodestar_store::Error::Panicked
+            ));
             let flag = AtomicBool::new(false);
             let got = pass_unreadable(g.store(), (0, 0), Some(&flag), e());
             assert!(matches!(got, Err(lodestar_store::Error::Corrupt("once"))));
@@ -8397,6 +8722,8 @@ mod tests {
         sweep(&mut w).await;
         assert!(w.held.contains(&[1; 20]));
         assert!(!w.held.contains(&[2; 20]));
+        let row = w.store.as_ref().unwrap().quarantine_row(&[1; 20]);
+        assert_eq!(row.unwrap().unwrap().listed, Some(true), "an import's");
         let open = |w: &Writer| {
             let store = w.store.as_ref().unwrap();
             let job = store.import_job(job.id).unwrap().unwrap();
@@ -8964,17 +9291,31 @@ mod tests {
     /// again too.
     #[tokio::test]
     async fn an_expired_quarantine_frees_the_paired_hash() {
-        let (mut w, _) = arms_writer();
-        w.cfg.quarantine_secs = -1;
-        let other = [0x5a; 20];
-        let pair = "INSERT INTO swarm_pair_keys (k, sealed)
+        // The core's hold, whose end keeps the pair's record, and another's.
+        for rule in [None, Some("P-1")] {
+            let (mut w, _) = arms_writer();
+            w.cfg.quarantine_secs = -1;
+            let other = [0x5a; 20];
+            let pair = "INSERT INTO swarm_pair_keys (k, sealed)
                     VALUES (pair_k(?1), pair_open(?1, ?2)), (pair_k(?2), pair_open(?2, ?1))";
-        let c = w.store.as_ref().unwrap().connection();
-        c.execute(pair, [&[1u8; 20][..], &other[..]]).unwrap();
-        run_arms(&mut w).await;
-        w.held.insert(other);
-        w.purge().await;
-        assert!(!w.held.contains(&[1; 20]) && !w.held.contains(&other));
+            let c = w.store.as_ref().unwrap().connection();
+            c.execute(pair, [&[1u8; 20][..], &other[..]]).unwrap();
+            run_arms(&mut w).await;
+            w.held.insert(other);
+            if let Some(rule) = rule {
+                let c = w.store.as_ref().unwrap().connection();
+                let n = c.execute(
+                    "UPDATE quarantine SET rule = ?1 WHERE hash = ?2",
+                    (rule, &[1u8; 20][..]),
+                );
+                assert_eq!(n.unwrap(), 1);
+            }
+            w.purge().await;
+            assert!(
+                !w.held.contains(&[1; 20]) && !w.held.contains(&other),
+                "{rule:?}"
+            );
+        }
     }
 
     /// The passes that wait for the core re-judge run once it's done, and
@@ -9396,6 +9737,724 @@ mod tests {
                 .filter(|l| l.to_lowercase().contains(&needle))
                 .cloned()
                 .collect()
+        }
+    }
+
+    /// A panic (a bug) while the writer works costs what it was doing, never
+    /// the writer.
+    mod panics {
+        use super::promotion::claimed;
+        use super::*;
+        use crate::caught::tests::{crash_after, crash_on, left};
+        use crate::torrent_cache::PANICS_ON;
+        use lodestar_store::claims::Claims;
+        use lodestar_store::unverified::{NewUnverified, Put};
+
+        /// The word that makes judging a claim's text panic.
+        const BAD: &str = "panicword";
+        const CORE: &str = "Rolea Lexa clip";
+
+        fn on(store: Store) -> (Writer, Arc<Coordinator>, mpsc::Sender<Discovery>) {
+            let coordinator = Arc::new(Coordinator::new(1, 600, Arc::default()));
+            let mut w = writer(store, coordinator.clone(), Arc::new(GateStats::new(0)));
+            let s = w.store.as_mut().unwrap();
+            s.register_source("dht", "1", 0).unwrap();
+            s.register_source("feed", "1", 0).unwrap();
+            let (retry, _) = mpsc::channel(4);
+            (w, coordinator, retry)
+        }
+
+        fn in_memory() -> (Writer, Arc<Coordinator>, mpsc::Sender<Discovery>) {
+            on(Store::open_in_memory(StoreConfig::default()).unwrap())
+        }
+
+        /// A claim on key `n` with a name and a description.
+        fn both(n: u8, name: &str, description: &str) -> unverified::Claimed {
+            let mut c = claimed([n; 20], name);
+            c.0.found.claims.as_mut().unwrap().description = Some(description.into());
+            c
+        }
+
+        fn item(w: &Writer, n: u8) -> bool {
+            let s = w.store.as_ref().unwrap();
+            s.unverified(Network::Bt, &[n; 20]).unwrap().is_some()
+        }
+
+        fn hold(w: &Writer, key: &[u8; 20]) -> Option<String> {
+            w.store.as_ref().unwrap().quarantine_rule(key).unwrap()
+        }
+
+        fn hold_of(w: &Writer, n: u8) -> bool {
+            hold(w, &[n; 20]).is_some()
+        }
+
+        /// Claims whose judging panics are never stored and don't hold their
+        /// key; the ones beside them are, and the core's hold on another of
+        /// their texts stands, whichever comes first.
+        #[tokio::test]
+        async fn claims_that_cannot_be_judged_are_refused() {
+            capture::install();
+            let (mut w, ..) = in_memory();
+            w.ingest_claims(vec![
+                claimed([1; 20], &format!("Garden {BAD}")),
+                claimed([2; 20], "Garden Tour"),
+                both(3, &format!("Garden {BAD}"), CORE),
+                both(4, CORE, &format!("Garden {BAD}")),
+                both(5, "Garden Tour", &format!("Garden {BAD}")),
+            ])
+            .await;
+            let stored: Vec<bool> = (1..=5).map(|n| item(&w, n)).collect();
+            assert_eq!(stored, [false, true, false, false, false]);
+            let held: Vec<bool> = (1..=5).map(|n| w.held.contains(&[n; 20])).collect();
+            assert_eq!(held, [false, false, true, true, false]);
+            for n in [3, 4] {
+                assert_eq!(hold(&w, &[n; 20]).as_deref(), Some("CS-4a"));
+            }
+            // The writer goes on.
+            w.ingest_claims(vec![claimed([6; 20], "Garden Tour")]).await;
+            assert!(item(&w, 6));
+            assert!(!capture::lines("pipeline.judge_crashed").is_empty());
+            assert_eq!(capture::lines(BAD), Vec::<String>::new());
+        }
+
+        /// The sweep takes off claims it can't judge, holds the key of those
+        /// the core matches, and gets to its end.
+        #[tokio::test]
+        async fn the_sweep_goes_past_claims_it_cannot_judge() {
+            let (mut w, c, retry) = in_memory();
+            let r = leased(&c, results());
+            let stored = r.key;
+            w.commit(vec![r], vec![], vec![], vec![], &retry).await;
+            let feed = SourceId::new(1).unwrap();
+            let bad = format!("Garden {BAD}");
+            let named = |name: &str, description: Option<&str>| Claims {
+                name: Some(name.into()),
+                description: description.map(Into::into),
+                ..Claims::default()
+            };
+            let store = w.store.as_mut().unwrap();
+            for (n, claims) in [
+                (1, named(&bad, None)),
+                (2, named("Garden Tour", None)),
+                (3, named(&bad, Some(CORE))),
+                (4, named("Garden Tour", None)),
+                (5, named("Garden panicreading", None)),
+            ] {
+                let put = store.put_unverified(&[NewUnverified {
+                    network: Network::Bt,
+                    key: &[n; 20],
+                    source: feed,
+                    private_source: false,
+                    claims: Some(&claims),
+                    at: unix_now(),
+                }]);
+                assert!(matches!(put.unwrap()[0], Put::New(_)));
+            }
+            let id = store.find(&stored).unwrap().unwrap();
+            assert!(
+                store
+                    .put_claims(id, feed, &named(&bad, None), false)
+                    .unwrap()
+            );
+            w.sweep = unverified::Sweep::default();
+            for step in 0.. {
+                if w.sweep.done {
+                    break;
+                }
+                assert!(step < 100, "the sweep never finished: {:?}", w.sweep);
+                w.refile_unverified().await;
+            }
+            assert_eq!(w.sweep.backoff.failures, 0);
+            let left: Vec<bool> = (1..=5).map(|n| item(&w, n)).collect();
+            assert_eq!(left, [false, true, false, true, false]);
+            assert!(!w.held.contains(&[1; 20]) && w.held.contains(&[3; 20]));
+            // The torrent stays: only what a source said of it goes.
+            let store = w.store.as_ref().unwrap();
+            assert!(store.torrent_claims(id).unwrap().is_empty());
+            assert!(!w.held.contains(&stored.0));
+        }
+
+        /// A torrent the commit can't judge again is held, never stored, and
+        /// its lease ends; the ones beside it are stored. A firmer hold from
+        /// before stands.
+        #[tokio::test]
+        async fn a_torrent_the_commit_cannot_judge_is_held() {
+            let (mut w, c, retry) = in_memory();
+            let of = |name: &str| leased(&c, results_named(name));
+            let bad = of("Pond Panics Once");
+            let mut core = of("Pond Panics Twice");
+            let fine = of("Pond Is Fine");
+            core.verdict = Verdict {
+                decision: Some(lodestar_filter::Decision {
+                    rule: lodestar_filter::RuleRef::Core(lodestar_filter::CoreRule::Cs8a),
+                    action: Action::Drop,
+                    ..w.filter.current().unjudgeable()
+                }),
+                shadow: Vec::new(),
+            };
+            let keys = [bad.key, core.key, fine.key];
+            PANICS_ON.lock().unwrap().extend(&keys[..2]);
+            w.commit(vec![bad, core, fine], vec![], vec![], vec![], &retry)
+                .await;
+            PANICS_ON.lock().unwrap().retain(|k| !keys.contains(k));
+            let found = |w: &Writer, k| w.store.as_ref().unwrap().find(&k).unwrap().is_some();
+            assert_eq!(keys.map(|k| found(&w, k)), [false, false, true]);
+            assert_eq!(hold(&w, &keys[0].0).as_deref(), Some("CS-0a"));
+            // A tombstone, not a quarantine.
+            assert_eq!(hold(&w, &keys[1].0), None);
+            assert_eq!(keys.map(|k| w.held.contains(&k.0)), [true, true, false]);
+            assert_eq!(c.outstanding(), 0, "every lease ended");
+        }
+
+        /// A write that panics loses its batch alone: its holds are written
+        /// after all, and its leases end, so none comes back when it expires.
+        #[tokio::test]
+        async fn a_write_that_panics_loses_its_batch_alone() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("t.db");
+            let (mut w, c, retry) = on(Store::open(&path, StoreConfig::default()).unwrap());
+            let held = leased(&c, results_named(CORE));
+            let lost = leased(&c, results_named("Pond One"));
+            let (held_key, lost_key) = (held.key, lost.key);
+            crash_on(&path, "commit", 1);
+            w.commit(vec![held, lost], vec![], vec![], vec![], &retry)
+                .await;
+            assert_eq!(left(&path, "commit"), 0);
+            assert!(w.retained.is_none());
+            assert_eq!(c.outstanding(), 0, "every lease ended");
+            assert_eq!(hold(&w, &held_key.0), None);
+            w.retry_holds().await;
+            assert_eq!(hold(&w, &held_key.0).as_deref(), Some("CS-4a"));
+            assert!(w.held.contains(&held_key.0));
+            // Found again, it's fetched and stored.
+            let again = leased(&c, results_named("Pond One"));
+            w.commit(vec![again], vec![], vec![], vec![], &retry).await;
+            let store = w.store.as_ref().unwrap();
+            assert!(store.find(&lost_key).unwrap().is_some());
+        }
+
+        /// A panic after a promotion committed: the promoted torrent is
+        /// counted as stored, and only the rest is lost.
+        #[tokio::test]
+        async fn a_write_that_panics_after_a_promotion_keeps_it() {
+            for name in ["write", "promote"] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("t.db");
+                let (mut w, c, retry) = on(Store::open(&path, StoreConfig::default()).unwrap());
+                let first = leased(&c, results_named("Pond One"));
+                let second = leased(&c, results_named("Pond Two"));
+                let keys = [first.key, second.key];
+                w.ingest_claims(vec![claimed(first.key.0, "Garden Tour")])
+                    .await;
+                if name == "promote" {
+                    // The first goes through.
+                    crash_after(&path, name, 1);
+                } else {
+                    crash_on(&path, name, 1);
+                }
+                w.commit(vec![first, second], vec![], vec![], vec![], &retry)
+                    .await;
+                assert_eq!(left(&path, name), 0, "{name}");
+                let found = |k: &InfoHash| w.store.as_ref().unwrap().find(k).unwrap().is_some();
+                assert_eq!(keys.map(|k| found(&k)), [true, false], "{name}");
+                assert_eq!(w.stats.stored.load(Ordering::Relaxed), 1, "{name}");
+                assert!(w.have.contains(&keys[0]), "{name}");
+                assert_eq!(c.outstanding(), 0, "{name}: every lease ended");
+            }
+        }
+
+        /// A writer whose core gate waits for the claims `claims`, one on a
+        /// torrent of its own each. With the keys and ids of those.
+        async fn gated(store: Store, claims: &[&str]) -> (Writer, Vec<InfoHash>, Vec<i64>) {
+            let (mut w, c, retry) = on(store);
+            let names = (0..claims.len()).map(|n| format!("Pond {n}"));
+            let batch: Vec<Results> = names.map(|n| leased(&c, results_named(&n))).collect();
+            let keys: Vec<InfoHash> = batch.iter().map(|r| r.key).collect();
+            w.commit(batch, vec![], vec![], vec![], &retry).await;
+            let feed = SourceId::new(1).unwrap();
+            let store = w.store.as_mut().unwrap();
+            let ids: Vec<i64> = (keys.iter().map(|k| store.find(k).unwrap().unwrap())).collect();
+            for (id, name) in ids.iter().zip(claims) {
+                let claims = Claims {
+                    name: Some((*name).into()),
+                    ..Claims::default()
+                };
+                assert!(store.put_claims(*id, feed, &claims, false).unwrap());
+            }
+            let place = "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, 0)";
+            for key in [
+                lodestar_store::CORE_GATE_KEY,
+                lodestar_store::CORE_GATE_CLAIMS_KEY,
+            ] {
+                store.connection().execute(place, [key]).unwrap();
+            }
+            (w, keys, ids)
+        }
+
+        async fn through_the_gate(w: &mut Writer) {
+            for step in 0.. {
+                if w.gate_claims.done {
+                    break;
+                }
+                assert!(step < 100, "never finished: {:?}", w.gate_claims);
+                w.judge_gate_claims().await;
+            }
+        }
+
+        /// The gate goes past claims whose judging panics: they're taken
+        /// off, the ones beside them stay, and what the core holds of them
+        /// holds the torrent.
+        #[tokio::test]
+        async fn the_gate_goes_past_claims_that_panic() {
+            let core = format!("{CORE} panicbeside");
+            let claims = [
+                "Garden Tour",
+                "panicreading",
+                &core,
+                "panicbeside",
+                "Garden Tour",
+            ];
+            let store = Store::open_in_memory(StoreConfig::default()).unwrap();
+            let (mut w, keys, ids) = gated(store, &claims).await;
+            through_the_gate(&mut w).await;
+            assert_eq!(w.gate_claims.backoff.failures, 0);
+            let store = w.store.as_ref().unwrap();
+            let left = ids
+                .iter()
+                .map(|id| store.torrent_claims(*id).unwrap().len());
+            assert_eq!(left.collect::<Vec<_>>(), [1, 0, 0, 0, 1]);
+            let stored = ids
+                .iter()
+                .map(|id| store.torrent_any(*id).unwrap().is_some());
+            assert_eq!(stored.collect::<Vec<_>>(), [true, true, false, true, true]);
+            assert_eq!(hold(&w, &keys[2].0).as_deref(), Some("CS-4a"));
+            assert!(w.held.contains(&keys[2].0));
+        }
+
+        /// While the store's write panics, the gate stays shut on a claim
+        /// the core holds, and it's judged and held once the write goes
+        /// through.
+        #[tokio::test]
+        async fn the_gate_stays_shut_while_its_write_panics() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("t.db");
+            let store = Store::open(&path, StoreConfig::default()).unwrap();
+            let (mut w, keys, ids) = gated(store, &["Garden Tour", CORE]).await;
+            crash_on(&path, "refile_claims", 3);
+            for n in 1..=3 {
+                w.judge_gate_claims().await;
+                assert!(!w.gate_claims.done);
+                assert_eq!(w.gate_claims.backoff.failures, n);
+                let store = w.store.as_ref().unwrap();
+                assert_eq!(store.torrent_claims(ids[1]).unwrap().len(), 1);
+                assert_eq!(store.core_gate_claims().unwrap(), Some(0));
+            }
+            through_the_gate(&mut w).await;
+            assert_eq!(hold(&w, &keys[1].0).as_deref(), Some("CS-4a"));
+            assert!(
+                w.store
+                    .as_ref()
+                    .unwrap()
+                    .torrent_any(ids[1])
+                    .unwrap()
+                    .is_none()
+            );
+        }
+
+        /// A claim whose judging panics beside its texts keeps a hold of the
+        /// core's found on them, and costs its batch nothing else.
+        #[tokio::test]
+        async fn a_claim_that_panics_beside_its_texts_costs_itself_alone() {
+            let (mut w, ..) = in_memory();
+            w.ingest_claims(vec![
+                claimed([1; 20], "Garden panicbeside"),
+                claimed([2; 20], &format!("{CORE} panicbeside")),
+                claimed([3; 20], CORE),
+                claimed([4; 20], "Garden Tour"),
+                // Before any text is judged.
+                claimed([5; 20], "Garden panicreading"),
+            ])
+            .await;
+            let stored: Vec<bool> = (1..=5).map(|n| item(&w, n)).collect();
+            assert_eq!(stored, [false, false, false, true, false]);
+            for n in [1, 5] {
+                assert_eq!(hold(&w, &[n; 20]), None);
+            }
+            for n in [2, 3] {
+                assert_eq!(hold(&w, &[n; 20]).as_deref(), Some("CS-4a"), "{n}");
+                assert!(w.held.contains(&[n; 20]));
+            }
+        }
+
+        /// However many of a claim's texts panic, it's logged once.
+        #[test]
+        fn a_claim_that_panics_is_logged_once() {
+            let c = Claims {
+                name: Some(format!("Garden {BAD}")),
+                description: Some(BAD.into()),
+                publisher: Some(BAD.into()),
+                ..Claims::default()
+            };
+            let filter = crate::default_filter();
+            let judge = || unverified::judge(&filter.current(), [1; 20], &c, None, false, 0);
+            let (held, logged) = crate::caught::tests::logged(judge);
+            assert_eq!(held.map(|h| h.rule).as_deref(), Some("CS-0a"));
+            assert_eq!(logged, 1);
+        }
+
+        /// A pass most of whose batch can't be judged goes past it after
+        /// three tries, so what's behind it is judged; it comes back to the
+        /// batch, and isn't done before that has gone through. Nothing of it
+        /// is deleted or marked as judged meanwhile.
+        #[tokio::test]
+        async fn a_pass_goes_past_a_batch_that_stalls_and_comes_back() {
+            use crate::enrich::tests::{waiting, waiting_hash};
+            capture::install();
+            const BEHIND: usize = 20;
+            let batches = [("backfill", BACKFILL_BATCH), ("candidates", REFILE_BATCH)];
+            for (pass, size) in batches {
+                let backfill = pass == "backfill";
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("t.db");
+                let (mut w, ..) = on(Store::open(&path, StoreConfig::default()).unwrap());
+                let all = size + BEHIND;
+                let names: Vec<String> = (0..all)
+                    .map(|n| match n {
+                        n if n == all - 1 => CORE.to_owned(),
+                        n => format!("Pond {n}"),
+                    })
+                    .collect();
+                let store = w.store.as_mut().unwrap();
+                let last = if backfill {
+                    let infos: Vec<Info> = names
+                        .iter()
+                        .map(|n| Info::parse(&super::corrected::raw_of(n, 900 << 20)).unwrap())
+                        .collect();
+                    let new: Vec<lodestar_store::NewTorrent<'_>> = infos
+                        .iter()
+                        .map(|info| lodestar_store::NewTorrent {
+                            info,
+                            raw_info: None,
+                            discovered_at: 1,
+                            metadata_at: 1,
+                            extra_flags: 0,
+                            source: SourceId::new(1).unwrap(),
+                        })
+                        .collect();
+                    assert_eq!(store.insert(&new).unwrap().len(), all);
+                    infos[all - 1].primary_hash().0
+                } else {
+                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                    assert_eq!(waiting(store, &names).len(), all);
+                    waiting_hash(all - 1)
+                };
+                // Each one is judged as adult for the first time.
+                w.adult = AdultSources(1 << 1);
+                (w.backfill_after, w.backfill_done) = (0, !backfill);
+                let row = if backfill {
+                    "backfill_row"
+                } else {
+                    "candidate_row"
+                };
+                async fn turn(w: &mut Writer, backfill: bool) -> u32 {
+                    if backfill {
+                        w.backfill_backoff.retry_due(i64::MAX);
+                        w.backfill().await;
+                        w.backfill_backoff.failures
+                    } else {
+                        w.candidates.backoff.retry_due(i64::MAX);
+                        w.refile_candidates().await;
+                        w.candidates.backoff.failures
+                    }
+                }
+                let untouched = |w: &Writer| {
+                    let s = w.store.as_ref().unwrap();
+                    if backfill {
+                        let version = lodestar_classify::ENRICHMENT_VERSION;
+                        s.unenriched(0, version, 1024).unwrap().len()
+                    } else {
+                        s.waiting_candidates(0, 1024).unwrap().len()
+                    }
+                };
+                crash_on(&path, row, 3 * size);
+                for failures in [1, 2, 0] {
+                    assert_eq!(turn(&mut w, backfill).await, failures, "{pass}");
+                    assert_eq!(untouched(&w), all, "{pass}");
+                    assert_eq!(hold(&w, &last), None, "{pass}");
+                }
+                // What's behind it.
+                assert_eq!(turn(&mut w, backfill).await, 0, "{pass}");
+                assert_eq!(hold(&w, &last).as_deref(), Some("CS-4a"), "{pass}");
+                let left = if backfill { size } else { all - 1 };
+                assert_eq!(untouched(&w), left, "{pass}");
+                // Back to it: it isn't done, and waits after a failure.
+                turn(&mut w, backfill).await;
+                crash_on(&path, row, size);
+                assert_eq!(turn(&mut w, backfill).await, 1, "{pass}");
+                assert_eq!(
+                    super::super::super::caught::tests::left(&path, row),
+                    0,
+                    "{pass}"
+                );
+                let done = |w: &Writer| {
+                    if backfill {
+                        w.backfill_done
+                    } else {
+                        w.candidates.done
+                    }
+                };
+                assert!(!done(&w), "{pass}");
+                for _ in 0..3 {
+                    turn(&mut w, backfill).await;
+                }
+                assert!(done(&w), "{pass}");
+                assert_eq!(untouched(&w), if backfill { 0 } else { all - 1 }, "{pass}");
+                let said = capture::lines(pass);
+                for next in ["try_again", "go_on"] {
+                    let said = said.iter().any(|l| l.contains(next));
+                    assert!(said, "{pass} {next}");
+                }
+            }
+        }
+
+        /// The ranges a pass went past are each gone back to, a failing one
+        /// after the others, and it's done only then.
+        #[test]
+        fn skipped_ranges_are_all_gone_back_to() {
+            let (mut s, mut after) = (Skipped::default(), 0);
+            for (tries, end) in [(3, 10), (3, 20)] {
+                for n in 1..=tries {
+                    assert_eq!(s.stalled(&mut after, end), n == tries);
+                }
+            }
+            s.through(&mut after, 30);
+            assert_eq!(after, 30);
+            assert!(s.back(&mut after));
+            assert_eq!(after, 0);
+            assert!(!s.stalled(&mut after, 10));
+            assert_eq!(after, 10, "the other one first");
+            s.through(&mut after, 15);
+            assert_eq!(after, 15);
+            s.through(&mut after, 20);
+            assert_eq!(after, 0);
+            s.through(&mut after, 12);
+            assert_eq!(after, i64::MAX);
+            assert!(!s.back(&mut after));
+            assert_eq!(s, Skipped::default());
+        }
+
+        /// Whether a hold keeps a payload signature.
+        fn sig_of(w: &Writer, key: &[u8; 20]) -> Option<i64> {
+            let store = w.store.as_ref().unwrap();
+            let sig = "SELECT sig FROM quarantine WHERE hash = ?1";
+            let conn = store.connection();
+            conn.query_row(sig, [&key[..]], |r| r.get(0)).unwrap()
+        }
+
+        /// A quarantine whose payload signature panics is written without
+        /// one, in its batch's write and after a write that's lost.
+        #[tokio::test]
+        async fn a_hold_is_written_when_its_signature_panics() {
+            for lost in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("t.db");
+                let (mut w, c, retry) = on(Store::open(&path, StoreConfig::default()).unwrap());
+                let mut r = results_named(&format!("{CORE} Sig {lost}"));
+                r.worker = WorkerId::LOCAL;
+                let r = leased(&c, r);
+                let key = r.key;
+                SIG_PANICS.lock().unwrap().push(key);
+                if lost {
+                    crash_on(&path, "commit", 1);
+                }
+                w.commit(vec![r], vec![], vec![], vec![], &retry).await;
+                assert_eq!(left(&path, "commit"), 0);
+                if lost {
+                    assert_eq!(hold(&w, &key.0), None);
+                    w.retry_holds().await;
+                }
+                assert_eq!(hold(&w, &key.0).as_deref(), Some("CS-4a"), "{lost}");
+                assert_eq!(sig_of(&w, &key.0), None, "{lost}");
+                assert!(w.held.contains(&key.0));
+                assert_eq!(c.outstanding(), 0);
+                // One that doesn't panic keeps its signature.
+                let mut r = results_named(&format!("{CORE} Kept {lost}"));
+                r.worker = WorkerId::LOCAL;
+                let r = leased(&c, r);
+                let key = r.key;
+                w.commit(vec![r], vec![], vec![], vec![], &retry).await;
+                assert!(sig_of(&w, &key.0).is_some(), "{lost}");
+            }
+        }
+
+        /// An identification for a torrent whose class can't be read is
+        /// refused, as for an adult one.
+        #[tokio::test]
+        async fn an_identification_is_refused_when_the_class_cannot_be_read() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("t.db");
+            for panics in [true, false] {
+                let path = path.with_extension(if panics { "a" } else { "b" });
+                let (mut w, c, retry) = on(Store::open(&path, StoreConfig::default()).unwrap());
+                let r = leased(&c, results_named("Pond One"));
+                let key = r.key;
+                w.commit(vec![r], vec![], vec![], vec![], &retry).await;
+                let mut found = claimed(key.0, "x");
+                let claims = found.0.found.claims.as_mut().unwrap();
+                claims.name = None;
+                claims.details = Some(Box::new(lodestar_store::claims::Details {
+                    canonical_title: Some("Pond One".into()),
+                    ..Default::default()
+                }));
+                w.enrichers = crate::adult_enrich::EnrichSources {
+                    kind: 2,
+                    ..Default::default()
+                };
+                if panics {
+                    crash_on(&path, "adult_now", 1);
+                }
+                w.ingest_claims(vec![found]).await;
+                assert_eq!(left(&path, "adult_now"), 0);
+                let store = w.store.as_ref().unwrap();
+                let id = store.find(&key).unwrap().unwrap();
+                let kept = store.torrent_claims(id).unwrap().len();
+                assert_eq!(kept, usize::from(!panics));
+            }
+        }
+
+        /// An enrichment match whose classifying panics is left to the
+        /// backfill, and the rest of its batch counts.
+        #[tokio::test]
+        async fn a_match_that_panics_is_left_to_the_backfill() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("t.db");
+            let (mut w, c, retry) = on(Store::open(&path, StoreConfig::default()).unwrap());
+            let r = leased(&c, results_named("Pond One"));
+            let key = r.key;
+            w.commit(vec![r], vec![], vec![], vec![], &retry).await;
+            let feed = SourceId::new(1).unwrap();
+            let reenrich = AtomicBool::new(false);
+            let mut found = claimed(key.0, "x");
+            let claims = found.0.found.claims.as_mut().unwrap();
+            claims.name = None;
+            claims.adult = Some(lodestar_store::claims::AdultEnrichment::new("1"));
+            crash_on(&path, "apply_matches", 1);
+            let (engine, filter) = (w.filter.current(), w.filter.clone());
+            let ctx = unverified::Ctx {
+                quarantine_secs: 86_400,
+                enrichers: crate::adult_enrich::EnrichSources::listed(1 << feed.get()),
+                filter: Some(&filter),
+                reenrich: Some(&reenrich),
+                ..Default::default()
+            };
+            let done = unverified::ingest(
+                w.store.as_mut().unwrap(),
+                &engine,
+                ctx,
+                &[found.0, claimed([2; 20], "Garden Tour").0],
+                &w.stats.unverified,
+                unix_now(),
+                &|_, _| {},
+            );
+            assert_eq!(done.unwrap().matched.len(), 1);
+            assert_eq!(left(&path, "apply_matches"), 0);
+            assert!(item(&w, 2));
+            assert!(reenrich.load(Ordering::Acquire));
+            let store = w.store.as_ref().unwrap();
+            let marked = store.unenriched(0, lodestar_classify::ENRICHMENT_VERSION, 10);
+            assert_eq!(marked.unwrap().len(), 1);
+        }
+
+        /// Every other step that panics hands the store back, and waits as
+        /// after a store error.
+        #[tokio::test]
+        async fn a_step_that_panics_is_tried_again() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("t.db");
+            let (mut w, ..) = on(Store::open(&path, StoreConfig::default()).unwrap());
+            let steps = [
+                "claims",
+                "refile",
+                "candidates",
+                "backfill",
+                "judge_claims",
+                "claim_fill",
+                "judge_pending",
+                "core_rejudge",
+                "change_scan",
+                "age_out",
+                "purge",
+                "have_rebuild",
+                "core_marker",
+                "queue_save",
+                "hold_retry",
+                "cache_hold",
+                "mark",
+                "verify",
+            ];
+            for name in steps {
+                crash_on(&path, name, 1);
+            }
+            w.ingest_claims(vec![claimed([1; 20], "Garden Tour")]).await;
+            w.refile_unverified().await;
+            w.refile_candidates().await;
+            w.backfill().await;
+            w.judge_gate_claims().await;
+            w.fill_claim_sigs().await;
+            w.judge_pending().await;
+            assert!(!w.note_judged().await);
+            w.rejudge_core().await;
+            w.scan_turn().await;
+            w.age_out().await;
+            w.purge().await;
+            w.rebuild_have().await;
+            assert!(!w.save_queue(Vec::new()).await);
+            let hold = |n: u8| unverified::Hold {
+                hashes: vec![[n; 20]],
+                rule: "CS-4a".into(),
+                action: Action::Quarantine.code(),
+                held: Held::Quarantine,
+                sealed: None,
+                evidence: Vec::new(),
+                adult_hold: false,
+                core: true,
+                sig: None,
+                listed: false,
+            };
+            // Neither loses its hold: both are written at a later try.
+            w.hold_retry.queue([hold(8)]);
+            w.retry_holds().await;
+            w.hold_cache(vec![hold(9)]).await;
+            assert_eq!([hold_of(&w, 8), hold_of(&w, 9)], [false, false]);
+            w.retry_holds().await;
+            assert_eq!([hold_of(&w, 8), hold_of(&w, 9)], [true, true]);
+            w.enrichers = crate::adult_enrich::EnrichSources::listed(2);
+            w.mark_rewritten(vec![1]).await;
+            w.verify.on = true;
+            let (retry, _rx) = mpsc::channel(4);
+            w.verify(&retry).await;
+            for name in &steps {
+                assert_eq!(left(&path, name), 0, "{name} ran");
+            }
+            for backoff in [
+                &w.sweep.backoff,
+                &w.candidates.backoff,
+                &w.backfill_backoff,
+                &w.gate_claims.backoff,
+                &w.claim_fill.backoff,
+                &w.list_pending.backoff,
+                &w.core_rejudge.backoff,
+                &w.upkeep.verify,
+                &w.upkeep.judged,
+                &w.upkeep.age_out,
+            ] {
+                assert_eq!(backoff.failures, 1);
+                assert!(!backoff.ready());
+            }
+            assert!(!item(&w, 1), "its source sends it again");
+            w.ingest_claims(vec![claimed([1; 20], "Garden Tour")]).await;
+            assert!(item(&w, 1));
+            assert!(w.save_queue(Vec::new()).await);
         }
     }
 
@@ -9837,7 +10896,7 @@ mod tests {
             );
         }
 
-        fn claimed(key: [u8; 20], name: &str) -> unverified::Claimed {
+        pub(super) fn claimed(key: [u8; 20], name: &str) -> unverified::Claimed {
             let budget = Arc::new(tokio::sync::Semaphore::new(1));
             let permit = budget.try_acquire_owned().unwrap();
             let found = lodestar_sources::Found::key(InfoHash(key), 0).with_claims(
@@ -10760,6 +11819,34 @@ mod tests {
         assert!(unenriched(&w).is_empty());
     }
 
+    /// A cache's file is stored as private when whether a private source has
+    /// stored its key since can't be told.
+    #[tokio::test]
+    async fn a_cache_file_is_private_when_the_mark_cannot_be_read() {
+        use crate::caught::tests::{crash_after, left};
+        for panics in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("t.db");
+            let coordinator = Arc::new(Coordinator::new(1, 600, Arc::default()));
+            let mut store = Store::open(&path, StoreConfig::default()).unwrap();
+            let cache = store.register_source("torrent_cache", "1", 1).unwrap();
+            let mut w = writer(store, coordinator, Arc::new(GateStats::new(0)));
+            let (retry, _rx) = mpsc::channel(4);
+            let c = cached(&w, "Sintel 2011", cache);
+            if panics {
+                // Read when it's judged, then again at the write.
+                crash_after(&path, "stored_private", 1);
+            }
+            w.commit_cache(vec![c], &retry).await;
+            assert_eq!(left(&path, "stored_private"), 0);
+            let store = w.store.as_ref().unwrap();
+            let key = results_named("Sintel 2011").key;
+            let id = store.find(&key).unwrap().unwrap();
+            let row = store.torrent_any(id).unwrap().unwrap();
+            assert_eq!(row.flags & flags::PRIVATE_SOURCE != 0, panics);
+        }
+    }
+
     /// A key a private source stored after the cache's lookup stays
     /// private: the commit reads the store's mark, never the lookup's.
     #[tokio::test]
@@ -10949,6 +12036,72 @@ mod tests {
         assert!(store.confirm_cs(&far, 0, 200).unwrap().sigs.is_empty());
     }
 
+    /// A hold at commit says whether a source's listing was read: only for
+    /// an import that a remote worker completed, as once it's stored. The
+    /// retry of a failed commit says the same.
+    #[test]
+    fn a_hold_at_commit_marks_only_an_import_a_worker_completed() {
+        for action in [Action::Drop, Action::Quarantine] {
+            for (n, (refetch, remote)) in
+                [(false, false), (false, true), (true, false), (true, true)]
+                    .into_iter()
+                    .enumerate()
+            {
+                let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+                let dht = store.register_source("dht", "1", 0).unwrap();
+                let mut r = results_named(&format!("Synthetic Mark {n}"));
+                r.worker = if remote { WorkerId(9) } else { WorkerId::LOCAL };
+                if remote {
+                    r.torrent.flags |= flags::REMOTE_UNVERIFIED;
+                }
+                let mut c = committing(r, dht);
+                if refetch {
+                    c.lease.cohort = crate::REFETCH_COHORT;
+                }
+                c.verdict = Some(Decision {
+                    rule: RuleRef::Core(CoreRule::Cs3a),
+                    action,
+                    evidence: Vec::new(),
+                });
+                let (key, want) = (c.results.key.0, refetch && remote);
+                let batch = [c];
+                assert_eq!(commit_holds(&batch, &[])[0].listed, want, "{n}: the retry");
+                let (e, stats) = (engine(), UnverifiedStats::default());
+                let promo = Promo {
+                    engine: &e,
+                    lists_epoch: 0,
+                    core_epoch: 0,
+                    ctx: unverified::Ctx::default(),
+                    stats: &stats,
+                    mark: &|_: &Store, _: &[[u8; 20]]| {},
+                };
+                transaction(
+                    &mut store,
+                    &batch,
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    &Rows::default(),
+                    &[],
+                    0,
+                    100,
+                    100 + 86_400,
+                    None,
+                    None,
+                    &[false],
+                    &promo,
+                )
+                .unwrap();
+                let listed = match action {
+                    Action::Drop => store.tombstone_row(&key).unwrap().unwrap().listed,
+                    _ => store.quarantine_row(&key).unwrap().unwrap().listed,
+                };
+                assert_eq!(listed, Some(want), "{n}");
+            }
+        }
+    }
+
     /// The holds of a commit that failed are written again with the
     /// signature the commit would have kept.
     #[test]
@@ -10970,6 +12123,7 @@ mod tests {
         let holds = commit_holds(&[c], &[]);
         assert_eq!(holds.len(), 1);
         assert_eq!(holds[0].sig.map(|p| p.sig), Some(want.sig));
+        assert!(!holds[0].listed, "the torrent's own metadata");
         // As the retry writes each hold.
         let h = &holds[0];
         store
@@ -11076,6 +12230,7 @@ mod tests {
             adult_hold: false,
             core: true,
             sig: None,
+            listed: false,
         };
         store
             .write(&WriteBatch {
@@ -12568,6 +13723,7 @@ mod tests {
                 adult_hold: false,
                 core,
                 sig: None,
+                listed: false,
             };
             w.hold_retry.queue([hold(&[1, 2], first)]);
             for _ in 0..3 {
@@ -12629,6 +13785,7 @@ mod tests {
                 adult_hold: false,
                 core: true,
                 sig: None,
+                listed: false,
             };
             let mut q = HoldRetry::default();
             q.queue([hold(Held::Tombstone, "CS-8a")]);
@@ -12662,6 +13819,7 @@ mod tests {
                 adult_hold: false,
                 core: false,
                 sig: None,
+                listed: false,
             };
             let mut q = HoldRetry::default();
             for _ in 0..3 {
@@ -12702,6 +13860,7 @@ mod tests {
                 adult_hold: false,
                 core: false,
                 sig: None,
+                listed: false,
             };
             w.hold_retry.holds = vec![hold(stuck.key), hold(freed.key)];
             // The first hold's write always fails (a trigger takes no
@@ -12884,6 +14043,7 @@ mod tests {
                 adult_hold: false,
                 core: false,
                 sig: None,
+                listed: false,
             }]);
             w.flush_counts(&retry).await;
             assert_eq!(idle(&w), 0, "a hold waits");
@@ -13525,7 +14685,7 @@ mod tests {
             )
         }
 
-        fn raw_of(name: &str, length: i64) -> Vec<u8> {
+        pub(super) fn raw_of(name: &str, length: i64) -> Vec<u8> {
             to_vec(&OwnedValue::Dict(
                 [
                     (b"length".to_vec(), OwnedValue::Int(length)),
@@ -14450,8 +15610,8 @@ mod tests {
             assert_eq!(j.1, Some((RuleRef::User(1), Action::Drop)));
         }
 
-        /// When only judging it again with your correction panics, a torrent
-        /// nothing holds is judged as any other.
+        /// When only judging it again with your correction panics, one that
+        /// can only loosen, a torrent nothing holds is judged as any other.
         #[test]
         fn a_panic_with_your_correction_falls_back() {
             use crate::torrent_cache::PANICS_ONCE;
@@ -14475,18 +15635,65 @@ mod tests {
             assert_eq!(c.judged_with, Correction::default());
         }
 
-        /// When judging it again under moved rules panics, a torrent the core
-        /// held before without your correction stays held, and no other is
-        /// taken as judged, one held only with your correction included.
+        /// Judging as adult what you marked as adult decides whether it's
+        /// held: when that panics it's held, at the first judgment and at a
+        /// later one.
         #[test]
-        fn a_panic_judging_again_keeps_a_hold_only() {
+        fn a_panic_judging_as_adult_holds() {
+            use crate::torrent_cache::PANICS_ONCE;
+            let e = sp3_engine();
+            let own = crate::enrich::correction(IS_ADULT);
+            for (at, later) in [(0xb6, false), (0xb7, true)] {
+                let mut c = to_commit("Garden Tour 1080p", TINY, false, false);
+                c.results.key = InfoHash([at; 20]);
+                if later {
+                    assert!(!judge_all(&e, &mut c, &[(own, &e)]).0);
+                }
+                // Without your correction, then with it.
+                PANICS_ONCE.lock().unwrap().push((c.results.key, 1));
+                if later {
+                    judge_again(&e, None, std::slice::from_mut(&mut c));
+                } else {
+                    judge_all(&e, &mut c, &[(own, &e)]);
+                }
+                let rule = c.verdict.as_ref().map(|d| d.rule);
+                assert_eq!(rule, Some(RuleRef::Core(CoreRule::Cs0a)), "{later}");
+            }
+        }
+
+        /// A firmer hold of the core's, found before something else panicked,
+        /// is the one that stands.
+        #[test]
+        fn what_cannot_be_judged_keeps_a_floor_hold() {
+            let e = sp3_engine();
+            let mut c = to_commit("Garden Tour 1080p", TINY, false, false);
+            let floor = Verdict {
+                decision: Some(Decision {
+                    rule: RuleRef::Core(CoreRule::Cs8a),
+                    action: Action::Drop,
+                    ..e.unjudgeable()
+                }),
+                shadow: Vec::new(),
+            };
+            c.core.found(&floor, None, false);
+            hold_unjudged(&e, None, &mut c, Verdict::default());
+            let held = c.verdict.as_ref().map(|d| (d.rule, d.action));
+            assert_eq!(held, Some((RuleRef::Core(CoreRule::Cs8a), Action::Drop)));
+        }
+
+        /// When judging it again under moved rules panics, a torrent is held:
+        /// by the core's rule that held it before without your correction, or
+        /// else as one that can't be judged, one held only with your
+        /// correction included.
+        #[test]
+        fn a_panic_judging_again_holds() {
             use crate::torrent_cache::PANICS_ON;
             let e = sp3_engine();
             let flagged = format!("{NAME} 1080p");
-            for (at, name, own, held, kept) in [
-                (0xb1, "Rolea Lexa", NOT_ADULT, true, true),
-                (0xb2, "Garden Tour", NOT_ADULT, false, false),
-                (0xb5, &flagged, IS_ADULT, true, false),
+            for (at, name, own, held, by) in [
+                (0xb1, "Rolea Lexa", NOT_ADULT, true, CoreRule::Cs4a),
+                (0xb2, "Garden Tour", NOT_ADULT, false, CoreRule::Cs0a),
+                (0xb5, &flagged, IS_ADULT, true, CoreRule::Cs0a),
             ] {
                 let own = crate::enrich::correction(own);
                 // A key no other test judges.
@@ -14495,12 +15702,54 @@ mod tests {
                 c.results.key = key;
                 assert_eq!(judge_all(&e, &mut c, &[(own, &e)]).0, held);
                 PANICS_ON.lock().unwrap().push(key);
-                let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    judge_again(&e, None, std::slice::from_mut(&mut c));
-                }));
+                judge_again(&e, None, std::slice::from_mut(&mut c));
                 PANICS_ON.lock().unwrap().retain(|k| *k != key);
-                assert_eq!(again.is_ok(), kept, "{name}");
-                assert!(!kept || c.verdict.is_some());
+                let rule = c.verdict.as_ref().map(|d| d.rule);
+                assert_eq!(rule, Some(RuleRef::Core(by)), "{name}");
+                // Your correction doesn't lift it at a later try.
+                judge_corrected(&e, None, &mut c, Some(own), true);
+                judge_corrected(&e, None, &mut c, Some(Correction::default()), true);
+                assert!(c.verdict.as_ref().is_some_and(
+                    |d| matches!(d.rule, RuleRef::Core(_)) && d.action >= Action::Quarantine
+                ));
+            }
+        }
+
+        /// One without a correction is held too when judging it again
+        /// panics, whether or not the core held it before.
+        #[test]
+        fn a_panic_judging_again_without_a_correction_holds() {
+            use crate::torrent_cache::PANICS_ON;
+            let e = sp3_engine();
+            for (at, name) in [(0xba, "Garden Tour"), (0xbb, "Rolea Lexa")] {
+                let key = InfoHash([at; 20]);
+                let mut c = to_commit(name, TINY, false, false);
+                c.results.key = key;
+                judge_all(&e, &mut c, &[]);
+                PANICS_ON.lock().unwrap().push(key);
+                judge_again(&e, None, std::slice::from_mut(&mut c));
+                PANICS_ON.lock().unwrap().retain(|k| *k != key);
+                let rule = c.verdict.as_ref().map(|d| d.rule);
+                assert_eq!(rule, Some(RuleRef::Core(CoreRule::Cs0a)), "{name}");
+            }
+        }
+
+        /// So is one when following a correction set since it was judged
+        /// panics.
+        #[tokio::test]
+        async fn a_panic_following_a_correction_holds() {
+            for name in ["Garden Tour", "Rolea Lexa"] {
+                let mut r = rig(name, TINY, Some(NOT_JUNK));
+                let mut c = to_commit(name, TINY, false, false);
+                let key = c.results.key;
+                let e = r.w.filter.current();
+                judge_all(&e, &mut c, &[]);
+                CORRECTING_PANICS.lock().unwrap().push(key);
+                let all = std::slice::from_mut(&mut c);
+                refresh_corrections(r.store(), &e, None, all, true, false).unwrap();
+                CORRECTING_PANICS.lock().unwrap().retain(|k| *k != key);
+                let rule = c.verdict.as_ref().map(|d| d.rule.id());
+                assert_eq!(rule.as_deref(), Some("CS-0a"), "{name}");
             }
         }
 

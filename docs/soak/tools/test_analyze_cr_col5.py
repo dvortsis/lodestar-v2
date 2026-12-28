@@ -263,14 +263,14 @@ class LookupCostPairTests(Base):
 
     def test_query_rate_over_the_preset_voids(self):
         sim = LedgerSim()
-        sim.qps = 200 * 1.05 * 62 / 60 + 1
+        sim.qps = 250 * 1.05 * 62 / 60 + 1
         report = self.run_sim(sim)
         self.assertEqual(report["verdict_reasons"], ["query_rate_within_preset"])
         pair = report["mechanism"]["lookup_cost_pair"]
         self.assertGreater(pair["intervals_over_rate"], 0)
-        self.assertEqual(pair["preset_queries_per_second"], 200)
+        self.assertEqual(pair["preset_queries_per_second"], 250)
         sim = LedgerSim()
-        sim.qps = 205.0  # within the 5 % share pings to queriers spend
+        sim.qps = 256.0  # within the 5 % share pings to queriers spend
         self.assertValid(self.run_sim(sim))
 
     def test_an_unreadable_rate_interval_counts_as_over(self):

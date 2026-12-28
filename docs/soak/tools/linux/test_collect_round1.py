@@ -570,7 +570,7 @@ class StartAndBoundsTests(Round1Base):
         self.assertEqual(self.result()["reason"], "three_consecutive_capacity_violations")
 
     def test_preset_slots_raise_the_peer_request_bound(self):
-        """With dht.preset_slots on, Balanced's 80 slots: 60 running is in bounds."""
+        """With dht.preset_slots on, Balanced's 128 slots: 60 running is in bounds."""
         sim = gr.Round1Sim()
         base = sim.snapshot
         sim.snapshot = lambda e, row: [x if not x.startswith("lodestar_dht_peer_active ") else "lodestar_dht_peer_active 60"

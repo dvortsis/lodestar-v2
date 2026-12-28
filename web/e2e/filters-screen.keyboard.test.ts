@@ -57,6 +57,7 @@ function serve(mock: OpenApiMock) {
 				expires_at: 2,
 				sealed: true,
 				adult_hold: false,
+				listed: true,
 				pack_review: false
 			},
 			{
@@ -66,6 +67,7 @@ function serve(mock: OpenApiMock) {
 				expires_at: 2,
 				sealed: true,
 				adult_hold: true,
+				listed: false,
 				pack_review: false
 			}
 		]
@@ -252,4 +254,45 @@ test('after a mark is taken back, focus goes to the next one, then to the headin
 		await expect(page.getByRole('dialog')).toHaveCount(0);
 		await expect(focused).toBeFocused();
 	}
+});
+
+test("what was judged on a source's listing: said in the review and before a name, and listed", async ({
+	page,
+	go,
+	mock,
+	kbd
+}) => {
+	serve(mock);
+	mock.on('getFilterTombstones', {
+		tombstones: [
+			{
+				hash: HA,
+				rule: 'CS-3a',
+				at: 1_766_700_000,
+				adult_hold: false,
+				listed: true,
+				pack_review: false
+			}
+		],
+		next_cursor: null,
+		total: 1,
+		total_adult: 0
+	});
+	await go('/settings/filters');
+	await expect(page.getByTestId(`queue-listed-${H}`)).toBeVisible();
+	const reveal = page.getByTestId(`queue-reveal-${H}`);
+	await kbd.tabTo(reveal, 60);
+	await kbd.press('Enter');
+	await expect(page.getByLabel('Password')).toBeFocused();
+	await expect(page.getByTestId('reveal-listed')).toBeVisible();
+	await expectNoA11yViolations(page);
+	await kbd.press('Escape');
+	await expect(page.getByRole('dialog')).toHaveCount(0);
+	await kbd.tabTo(page.getByTestId('listed-show'), 20);
+	await kbd.press('Enter');
+	await expect(page.getByTestId(`listed-${HA}`)).toBeVisible();
+	await expect(page.locator('#filters-listed-h')).toBeFocused();
+	await expect(page.getByTestId('listed-count')).toHaveText('1 blocked');
+	await expectNoA11yViolations(page);
+	expect(mock.calls('applyFilterChange')).toHaveLength(0);
 });

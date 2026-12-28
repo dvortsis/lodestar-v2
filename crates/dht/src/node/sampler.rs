@@ -1207,9 +1207,10 @@ pub(crate) mod spill {
     /// snapshot keeps the filter in this shape (`restart::Spilled`).
     const BLOCK: usize = SPILL_BLOCK;
     const BLOCKS: usize = SPILL_BLOCKS;
-    /// 2^23 slots of 4 bytes: 32 MiB. Balanced (100 samples a second)
-    /// keeps about 2.2 million cooldowns live at WK-10e scale 1 and about
-    /// 5.2 million at scale 8 (a fifth answered, cooling 48 h); the usable
+    /// 2^23 slots of 4 bytes: 32 MiB. Balanced at its full share (125
+    /// samples a second) keeps about 2.8 million cooldowns live at WK-10e
+    /// scale 1 and about 6.5 million at scale 8 (a fifth answered, cooling
+    /// 48 h), and far fewer while the lookups are busy; the usable
     /// 15/16 of this holds either.
     pub const SLOTS: usize = BLOCKS * BLOCK;
     /// Slots cleared of ended cooldowns per [`Spill::sweep`] (8,192): a

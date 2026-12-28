@@ -1611,3 +1611,101 @@ fn a_look_that_fails_is_tried_again() {
     assert_eq!(store.pack_scan_covered().unwrap(), covered);
     assert!(held.iter().all(|id| waiting(&store, *id)));
 }
+
+/// A turn that panics as it writes loses nothing of the scan: it starts
+/// over from the store's place and reaches its end. One that panics each
+/// time stops the scan, and the re-judge of every stored torrent stands for
+/// it.
+#[test]
+fn a_turn_that_panics_starts_the_scan_over() {
+    for (times, finishes) in [(1, true), (1_000, false)] {
+        let (dir, mut store) = on_disk();
+        let (path, _) = store.reopen_args().unwrap();
+        store.set_pack_switch("malware", false).unwrap();
+        let (held, _) = malware_library(&mut store);
+        judged_and_covered(&mut store);
+        store.set_pack_switch("malware", true).unwrap();
+        let filter = loaded(&store);
+        let setup = Setup {
+            readers: 1,
+            ..setup(&dir, &filter)
+        };
+        crate::caught::tests::crash_on(&path, "scan_progress", times);
+        let mut scan = ChangeScan::new();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let turn = loop {
+            assert!(Instant::now() < deadline, "the scan never ended");
+            let turn = crate::caught::step(&mut store, "change_scan", |store| {
+                scan.turn(store, &filter.current(), false, Some(&setup))
+            });
+            match turn {
+                Ok(t) if t.finished || t.stopped => break t,
+                Ok(_) => std::thread::yield_now(),
+                Err(Error::Panicked) => scan.start_over(),
+                Err(e) => panic!("{e}"),
+            }
+        };
+        scan.stop();
+        assert_eq!((turn.finished, turn.stopped), (finishes, !finishes));
+        if finishes {
+            assert!(held.iter().all(|id| waiting(&store, *id)));
+        } else {
+            let due = store.core_rejudge_due(lodestar_filter::CORE_VERSION);
+            assert!(due.unwrap().is_some());
+        }
+    }
+}
+
+/// A look that panics each time doesn't go on for ever: after a few the
+/// re-judge of every stored torrent stands for the scan, and once it has,
+/// nothing more is looked for until the rules change.
+#[test]
+fn a_look_that_panics_each_time_stops() {
+    let (_dir, mut store) = on_disk();
+    let (path, _) = store.reopen_args().unwrap();
+    malware_library(&mut store);
+    judged_and_covered(&mut store);
+    let filter = loaded(&store);
+    crate::caught::tests::crash_on(&path, "scan_look", 1_000);
+    let mut scan = ChangeScan::new();
+    let turn = |store: &mut Store, scan: &mut ChangeScan, core_due| {
+        let r = crate::caught::step(store, "change_scan", |store| {
+            scan.turn(store, &filter.current(), core_due, None)
+        });
+        if matches!(r, Err(Error::Panicked)) {
+            scan.start_over();
+        }
+        r
+    };
+    for _ in 0..FAILURES_OFF {
+        assert!(turn(&mut store, &mut scan, false).is_err());
+    }
+    // The stop's own write fails: the re-judge isn't due yet, and the scan
+    // doesn't give up without it, however often the look panics.
+    let read_only = |s: &Store, on: bool| s.connection().pragma_update(None, "query_only", on);
+    read_only(&store, true).unwrap();
+    let failed = turn(&mut store, &mut scan, false);
+    assert!(matches!(failed, Err(Error::Sqlite(_))), "{failed:?}");
+    read_only(&store, false).unwrap();
+    for _ in 0..FAILURES_OFF {
+        scan.start_over();
+    }
+    assert!(turn(&mut store, &mut scan, false).unwrap().stopped);
+    let due = |s: &mut Store| s.core_rejudge_due(lodestar_filter::CORE_VERSION).unwrap();
+    assert!(due(&mut store).is_some());
+    // The re-judge runs, then is done.
+    assert_eq!(turn(&mut store, &mut scan, true).unwrap(), Turn::default());
+    judged_and_covered(&mut store);
+    for _ in 0..FAILURES_OFF {
+        assert!(turn(&mut store, &mut scan, false).is_err());
+    }
+    for _ in 0..3 {
+        assert_eq!(turn(&mut store, &mut scan, false).unwrap(), Turn::default());
+    }
+    assert!(due(&mut store).is_none());
+    scan.engine_changed();
+    assert!(
+        turn(&mut store, &mut scan, false).is_err(),
+        "looked at again"
+    );
+}

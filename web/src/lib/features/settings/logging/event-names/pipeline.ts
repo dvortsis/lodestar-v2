@@ -68,6 +68,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_pipeline_torrents_counted_n,
 		m.settings_logging_ev_pipeline_torrents_counted_h
 	],
+	'pipeline.pair_records_checked': [
+		m.settings_logging_ev_pipeline_pair_records_checked_n,
+		m.settings_logging_ev_pipeline_pair_records_checked_h
+	],
 	'pipeline.source_egress_down': [
 		m.settings_logging_ev_pipeline_source_egress_down_n,
 		m.settings_logging_ev_pipeline_source_egress_down_h
@@ -123,6 +127,22 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 	'pipeline.prepare_crashed': [
 		m.settings_logging_ev_pipeline_prepare_crashed_n,
 		m.settings_logging_ev_pipeline_prepare_crashed_h
+	],
+	'pipeline.judge_crashed': [
+		m.settings_logging_ev_pipeline_judge_crashed_n,
+		m.settings_logging_ev_pipeline_judge_crashed_h
+	],
+	'pipeline.pass_stalled': [
+		m.settings_logging_ev_pipeline_pass_stalled_n,
+		m.settings_logging_ev_pipeline_pass_stalled_h
+	],
+	'pipeline.writer_step_crashed': [
+		m.settings_logging_ev_pipeline_writer_step_crashed_n,
+		m.settings_logging_ev_pipeline_writer_step_crashed_h
+	],
+	'pipeline.stage_stopped': [
+		m.settings_logging_ev_pipeline_stage_stopped_n,
+		m.settings_logging_ev_pipeline_stage_stopped_h
 	],
 	'pipeline.checkpoint_failed': [
 		m.settings_logging_ev_pipeline_checkpoint_failed_n,

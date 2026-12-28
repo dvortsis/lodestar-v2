@@ -862,6 +862,7 @@ placement:
   - X-recovery-sheet-2
   - X-cr-qual-sheet
   - X-cr-qual-watch-start
+  - X-cr-balanced-rate
   - G-cr-qual
   - CR-COMB
   - G-v06-crawler
@@ -1254,6 +1255,7 @@ placement:
   - X-filter12-fix-c
   - X-filter16-fix
   - X-filter17-fix
+  - X-claim-origin-shown
   - X-filter19-fix
   - X-filter19-fix-b
   - X-filter19-fix-c

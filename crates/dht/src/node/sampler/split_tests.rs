@@ -860,8 +860,8 @@ async fn a_table_of_timeouts_idles_the_sampler_off_but_not_on() {
     assert_eq!(on_full, Duration::ZERO, "on is never full");
 }
 
-/// The same at production scale (the 200,000-place table, Balanced's 100
-/// samples a second, 8 h), for the decisions file. Release only:
+/// The same at production scale (the 200,000-place table, 100 samples a
+/// second, 8 h), for the decisions file. Release only:
 /// `cargo test -p lodestar-dht --release --lib split_tests::full_scale -- --ignored --nocapture`
 #[tokio::test(start_paused = true)]
 #[ignore = "about 2.9 million samples; run in release"]

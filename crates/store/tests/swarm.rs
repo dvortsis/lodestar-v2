@@ -424,6 +424,8 @@ fn migrates_a_v4_database_with_data() {
                  ALTER TABLE fetch_queue DROP COLUMN holder;
                  DROP TABLE notify_deliveries;
                  ALTER TABLE torrents DROP COLUMN legacy_enc;
+                 DROP INDEX tombstones_listed; ALTER TABLE tombstones DROP COLUMN listed;
+                 ALTER TABLE quarantine DROP COLUMN listed;
                  DROP TABLE cs_drop_reports; DROP TABLE cs_sig_drops; DROP INDEX cs_hashes_own;
                  ALTER TABLE cs_hashes DROP COLUMN imported;
                  ALTER TABLE cs_sigs DROP COLUMN files; ALTER TABLE cs_sigs DROP COLUMN bytes;

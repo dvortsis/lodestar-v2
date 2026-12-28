@@ -422,10 +422,9 @@ pub(crate) type Judge = fn(
 ///
 /// **A judgment that panics fails that one upload** (rv-753 N3): it's
 /// answered [`Outcome::Failed`], nothing from it reaches the writer, and
-/// the next upload is judged as usual. The preparer is kept: a prepare
-/// call compresses in a fresh zstd frame each time, and nothing else in
-/// it changes while preparing, so a panic part-way leaves nothing a later
-/// call reads. The filter's engine is shared read-only.
+/// the next upload is judged as usual. The preparer is made anew, and what
+/// the judging kept on its thread is dropped, so nothing a panic left
+/// half done is read later. The filter's engine is shared read-only.
 pub(crate) async fn task(
     uploads: mpsc::Receiver<Upload>,
     out: mpsc::Sender<ToCommit>,
@@ -459,7 +458,7 @@ async fn task_with(
         let parses = parses.clone();
         let now = crate::unix_now();
         let Ok((p, outcome, commit)) = tokio::task::spawn_blocking(move || {
-            let judged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let judged = crate::caught::unwound(|| {
                 judge(
                     &engine,
                     &mut preparer,
@@ -469,8 +468,11 @@ async fn task_with(
                     body,
                     now,
                 )
-            }));
-            let (outcome, commit) = judged.unwrap_or((Outcome::Failed, None));
+            });
+            let (outcome, commit) = judged.unwrap_or_else(|_| {
+                preparer = preparer.renewed();
+                (Outcome::Failed, None)
+            });
             (preparer, outcome, commit)
         })
         .await

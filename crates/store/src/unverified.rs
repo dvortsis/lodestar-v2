@@ -887,7 +887,8 @@ impl Store {
                 let Some(oldest) = oldest else {
                     return Ok(Put::Bare);
                 };
-                delete_item(&tx, oldest, false)?;
+                let gone = delete_item(&tx, oldest, false)?;
+                crate::pair_use::forget(&tx, gone.as_slice())?;
                 new.push(id);
             }
             Put::New(id) => new.push(id),
@@ -921,9 +922,11 @@ impl Store {
             .prepare_cached(AGED_PAGE)?
             .query_map(params![before, limit as i64], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
+        let mut gone = Vec::new();
         for &id in &ids {
-            delete_item(&tx, id, false)?;
+            gone.extend(delete_item(&tx, id, false)?);
         }
+        crate::pair_use::forget(&tx, &gone)?;
         tx.commit()?;
         Ok(ids.len())
     }
@@ -1450,6 +1453,7 @@ impl Store {
             return Ok(None);
         }
         let mut done = UnverifiedRefiled::default();
+        let mut gone = Vec::new();
         for r in refiled {
             let key: Option<(i64, Vec<u8>)> = tx
                 .prepare_cached("SELECT network, key FROM unverified_items WHERE id = ?1")?
@@ -1477,9 +1481,10 @@ impl Store {
                 done.kept.push(r.id);
                 continue;
             }
-            delete_item(&tx, r.id, true)?;
+            gone.extend(delete_item(&tx, r.id, true)?);
             done.ids.push(r.id);
         }
+        crate::pair_use::forget(&tx, &gone)?;
         tx.commit()?;
         if !done.ids.is_empty() || !done.kept.is_empty() {
             self.scrub_wal();
@@ -1805,6 +1810,8 @@ impl Store {
             Some(_) => return Err(Error::Invalid("purge of a source that isn't disabled")),
         }
         let mut step = PurgeStep::default();
+        // The hashes of what it deletes, whose pairs go with them.
+        let mut gone = Vec::new();
         let mut scanned = 0;
         let mut last = from.after;
         match from.stage {
@@ -1822,7 +1829,7 @@ impl Store {
                     match fate(sources, bit) {
                         Fate::Untouched => continue,
                         Fate::Delete => {
-                            delete_item(&tx, id, true)?;
+                            gone.extend(delete_item(&tx, id, true)?);
                             step.unverified_deleted += 1;
                             continue;
                         }
@@ -1927,13 +1934,19 @@ impl Store {
                 // torrent with no other source is gone, and the rollups'
                 // move there saw the imported flag.
                 let private = crate::import::Privacy::Private.code();
-                step.candidates_deleted = tx
-                    .prepare_cached(concat!(
+                {
+                    let mut stmt = tx.prepare_cached(concat!(
                         "DELETE FROM import_candidates WHERE id IN (SELECT c.id FROM ",
                         candidates_of!(),
-                        " AND c.privacy != ?3 LIMIT ?2)"
-                    ))?
-                    .execute(params![source.get(), limit as i64, private])?;
+                        " AND c.privacy != ?3 LIMIT ?2)
+                         RETURNING hash, substr(hash_v2, 1, 20)"
+                    ))?;
+                    let mut rows = stmt.query(params![source.get(), limit as i64, private])?;
+                    while let Some(r) = rows.next()? {
+                        gone.extend(crate::import::candidate_hashes(r)?);
+                        step.candidates_deleted += 1;
+                    }
+                }
                 let room = limit.saturating_sub(step.candidates_deleted);
                 step.candidates_stripped = tx
                     .prepare_cached(concat!(
@@ -2124,6 +2137,7 @@ impl Store {
                         }
                         Fate::Untouched => {}
                         Fate::Delete => {
+                            gone.extend(crate::pair_use::hashes_of(&tx, id)?);
                             delete.execute([id])?;
                             log.execute([id])?;
                             step.torrents_deleted.push(id);
@@ -2163,6 +2177,7 @@ impl Store {
                 (step.cohorts_deleted, step.rollups_deleted) = drop_counts(&tx, source)?;
             }
         }
+        crate::pair_use::forget(&tx, &gone)?;
         step.next = if from.stage == Stage::State {
             None
         } else if scanned < limit && !cut {
@@ -2979,9 +2994,11 @@ fn cap_bt_tier(tx: &Transaction<'_>, tier: Tier, cap: u64, put: u64, added: Adde
             tier.oldest(tx, excess)?
         };
     }
+    let mut gone = Vec::new();
     for &id in &ids {
-        delete_item(tx, id, false)?;
+        gone.extend(delete_item(tx, id, false)?);
     }
+    crate::pair_use::forget(tx, &gone)?;
     Ok(ids.len() as u64)
 }
 
@@ -3149,10 +3166,15 @@ fn write_claims(
 
 /// Whether a deleted claims blob could have shaped its torrent's record or
 /// index entry ([`Claims::shapes_the_record`](crate::claims::Claims::shapes_the_record)).
-/// One that doesn't decode counts: re-deriving and reindexing is the safe
-/// side.
+/// One that doesn't decode, or that makes this panic (a bug), counts:
+/// re-deriving and reindexing is the safe side.
 fn shaped_or_unreadable(data: &[u8]) -> bool {
-    !matches!(crate::claims::decode(data), Ok(c) if !c.shapes_the_record())
+    std::panic::catch_unwind(|| {
+        #[cfg(test)]
+        crate::tests::panic_where("shape");
+        !matches!(crate::claims::decode(data), Ok(c) if !c.shapes_the_record())
+    })
+    .unwrap_or(true)
 }
 
 /// Deletes one claims row and marks its torrent for the backfill, and
@@ -3201,7 +3223,7 @@ fn read_claims(r: &rusqlite::Row<'_>) -> rusqlite::Result<Result<StoredClaims>> 
 
 /// Deletes an unverified item, journalling its key when `journal` (a
 /// deletion, not a promotion).
-fn delete_item(conn: &Connection, id: i64, journal: bool) -> Result<()> {
+fn delete_item(conn: &Connection, id: i64, journal: bool) -> Result<Option<[u8; 20]>> {
     if journal {
         conn.prepare_cached(
             "INSERT INTO snapshot_deletions (hash, at)
@@ -3210,9 +3232,14 @@ fn delete_item(conn: &Connection, id: i64, journal: bool) -> Result<()> {
         )?
         .execute([id])?;
     }
-    conn.prepare_cached("DELETE FROM unverified_items WHERE id = ?1")?
-        .execute([id])?;
-    Ok(())
+    let key: Option<Option<Vec<u8>>> = conn
+        .prepare_cached(
+            "DELETE FROM unverified_items WHERE id = ?1
+             RETURNING CASE WHEN network = 0 THEN key END",
+        )?
+        .query_row([id], |r| r.get(0))
+        .optional()?;
+    Ok(key.flatten().and_then(|k| k.try_into().ok()))
 }
 
 fn torrent_hashes(conn: &Connection, id: i64) -> Result<Option<Vec<[u8; 20]>>> {
@@ -3493,6 +3520,15 @@ mod tests {
             bt_source: 2,
         };
         let key = |b: u8| [b; 20];
+        // Each evicted item's pair goes with it.
+        for b in 1..=4 {
+            crate::pairs::record(&store.conn, &[key(b), key(b + 0x40)]).unwrap();
+        }
+        let paired = |store: &Store| -> Vec<u8> {
+            (1..=4)
+                .filter(|b| !store.swarm_partners(&[key(*b)]).unwrap().is_empty())
+                .collect()
+        };
         let keep = |store: &mut Store, b: u8, s: SourceId| {
             store
                 .keep_sighting_with(&key(b), s, false, T, caps)
@@ -3504,6 +3540,7 @@ mod tests {
             assert!(matches!(keep(&mut store, b, marked), Put::New(_)));
         }
         assert!(!has(&store, 1) && has(&store, 2) && has(&store, 3));
+        assert_eq!(paired(&store), [2, 3, 4]);
         // Another source's item brings the network to its cap.
         let c = claims();
         store
@@ -3520,6 +3557,7 @@ mod tests {
         // At the cap: a new key replaces the source's own oldest.
         assert!(matches!(keep(&mut store, 4, marked), Put::New(_)));
         assert!(!has(&store, 2) && has(&store, 3) && has(&store, 4) && has(&store, 9));
+        assert_eq!(paired(&store), [3, 4]);
         assert_eq!(stored_count(&store.conn, Network::Bt).unwrap(), 3);
         // A key seen again at the cap gains the source.
         assert!(matches!(keep(&mut store, 9, second), Put::Existing(_)));

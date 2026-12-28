@@ -87,6 +87,9 @@ const VALUE_RESPONDERS: usize = 2;
 /// Share of the query budget spent on BEP 51 sampling; the rest stays
 /// free for routing maintenance and lookups.
 const SAMPLE_SHARE: f64 = 0.5;
+/// Its share while the peer lookups are busy ([`Actor::lookups_busy`]):
+/// it finds several times what they can ask for even so.
+const SAMPLE_SHARE_BUSY: f64 = 0.15;
 /// Share of the query budget BEP 33 scrapes may use. It's spent when a
 /// scrape lookup starts, at [`QUERIES_PER_SCRAPE`] each, never by failing
 /// queries mid-lookup.
@@ -2497,6 +2500,15 @@ impl Actor {
         }
     }
 
+    /// Whether the peer lookups need the query rate more than sampling
+    /// does: at least nine in ten of their slots run, so keys wait already
+    /// and more finds wouldn't be asked for sooner. Only with
+    /// `dht.preset_slots`, whose slots are sized to the rate; the 32 are
+    /// full at any intensity.
+    fn lookups_busy(&self) -> bool {
+        self.cfg.preset_slots && self.active_get_peers * 10 >= self.running_slots() * 9
+    }
+
     /// CR-LOOKUP-END: after a command, an admitted request starts at once
     /// instead of on the next tick. Its queries still go through the query
     /// rate and the outstanding cap. Nothing with the switch off.
@@ -3892,7 +3904,12 @@ impl Actor {
             }
         }
         let qps = f64::from(self.cfg.intensity.queries_per_sec());
-        let budget = ((qps * self.cfg.tick.as_secs_f64() * SAMPLE_SHARE).ceil() as usize).max(1);
+        let share = if self.lookups_busy() {
+            SAMPLE_SHARE_BUSY
+        } else {
+            SAMPLE_SHARE
+        };
+        let budget = ((qps * self.cfg.tick.as_secs_f64() * share).ceil() as usize).max(1);
         let cap = self.cfg.intensity.max_outstanding();
         for _ in 0..budget {
             // Leave a fifth of the outstanding cap for maintenance.
@@ -5680,7 +5697,7 @@ mod tests {
         let (mut a, sockets) = fixture();
         let now = Instant::now();
         let preset = sample_bucket(Intensity::Balanced, now);
-        assert_eq!((preset.rate, preset.burst), (50.0, 3000.0));
+        assert_eq!((preset.rate, preset.burst), (62.5, 3750.0));
         a.sample_rate = TokenBucket::with_burst(0.0, 150.0, now);
         // Each reply from its own block, 100 hashes each: new, the same
         // again, new, new.
