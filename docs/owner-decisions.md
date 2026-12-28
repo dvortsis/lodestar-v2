@@ -893,7 +893,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
     - **The bar:** a failure to set the option fails closed (a refused pin). The slice, X-vpn-bind-win, needs a fresh Opus review and a `/security-review` before merge, and records the `unsafe` block in its decisions file.
     - **Unchanged:** any other `unsafe` still needs the owner (§2.35).
 
-91. **Six build slots** (owner, 2026-11-28T18:01Z, in the runner session): "Yes, increase to 6 slots". Replaced by §2.127: eight.
+91. **Six build slots** (owner, 2026-11-28T18:01Z, in the runner session): "Yes, increase to 6 slots". Replaced by §2.127: eight; six again since §2.143.
     - The runner had proposed going from four to six, with low-risk work in the two extra slots and stepping back if CI queues grow. `runner/slices.yaml` records it as `limits.phase_total: 6`. It replaces §2.85 D6's four build sessions; D6's two test sessions are unchanged (`limits.extra_shared` 2).
     - **The runner's speed-up commitments, made with the proposal.** They don't change the bar (runner/standards.md, the fresh Opus review, green CI):
       - the fresh review starts when the PR opens, in parallel with CI, not after it;
@@ -929,6 +929,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
     - **The split:** "Claude Duet ([the owner's] main chat) takes over four slices as yours wrap up, until you're running 2 and Duet runs 4. Please don't refill a slot when its slice finishes; hand that slot to Duet instead, until you're at 2."
     - **Bookkeeping:** for each slot handed over, the runner records it in `runner-state` as Duet-owned and writes the next slice's brief there as usual. Duet's bookkeeping thread reads `runner-state` and the hand-over note (`DUET-SLOTS.md`) to start each slice.
     - **The night rule holds for Duet:** no CPU load tests at night (06:00Z–15:00Z, or 05:00Z–14:00Z in §2.89's summer-time window); soaks are fine.
+      - *The night hours are cancelled (§2.109), for Duet too (§2.144).*
     - **The second card:** "Queue order and runner-only merging are fine as you set them." It also said that Duet's build threads can't message the runner, so it asked for a way for them to signal "ready <PR> <full sha>" through `runner-state`, "unless you have a better route", and that the owner had lifted the pause on Duet's slice work at 21:44Z, so `runner-state` should say so.
     - **Unchanged:** six slots in all (§2.91); only the runner merges (§2.22); every slice keeps the same bar (`runner/standards.md`), fresh review and `/security-review` included.
     - **Runner's reading and design:**
@@ -969,11 +970,13 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - **Held detail:** Duet's coordinator session holds it and passes each fix session only its own part, by private message. Nothing about it goes on a branch, a PR or an issue.
      - **The runner session keeps,** until the owner says otherwise: round 1 on lodestar-host (the owner told it "you do it") and the X-test-vm inbox. It sends round-1 results and each day's go or no-go to Duet.
      - **Unchanged:** every standing owner rule, including §2.22 (nothing directly to `main`), §2.89 (no CPU load tests in its night hours, 06:00Z–15:00Z, or 05:00Z–14:00Z in the summer-time window it gives), §2.91 (six slots) and the held-findings rule.
+       - *The night hours named here are cancelled (§2.109, §2.144).*
 
 102. **The runner session runs the build again** (owner, 2026-12-04, about 00:40Z, in the runner session: "Continue developing with up to 6 sessions. Ensure you are regularly reassessing the strategy and next steps to build as quickly and efficiently as possible, without sacrificing quality."; as the runner reads it, flagged to the owner under §2.19).
      - **This session is "the runner" again** wherever §2.101 named Claude Duet: slots, step-0 rulings, reviews, merges, records, `runner-state`, the runner-owned parts of `runner/dashboard.yaml`, the 6-hourly throughput review (§2.92) and the release go/no-go (§2.98).
      - **Held detail:** the runner session holds it and passes each fix session only its own part, by private message, as §2.101 had Duet's coordinator do.
      - **Unchanged:** §2.91's six slots, §2.89's night hours, §2.99 (no owner code review), §2.100 (no updates unless something is needed) and the held-findings rule.
+       - *The night hours named here are cancelled (§2.109, §2.144).*
 
 103. **The runner's recommendation stands for every question it had one for** (owner, 2026-12-04, about 20:10Z, in the runner session: "Go with your recommendation for all questions waiting for me.").
      - **Settled, as the runner recommended:**
@@ -999,6 +1002,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - **The Duet builder is "the runner" for building** wherever §2.102 named the runner session: slot assignments, launches, step-0 rulings, reviews, merges of slice PRs, and runner-state's `pause` and `slots`. It lifts the 2026-12-06 pause for slots 1 to 4 only; slots 5 and 6 stay paused.
      - **The runner session keeps:** round 1 on lodestar-host and the crawler run path; the X-test-vm inbox; the owner desk; the blocker sweep and the unsafe-code guard on `main`, with findings for the builder; its records PRs; and custody of held detail. It sends each held fix session only its own part, by private message, to the session the builder names, and reviews each push of a held branch for hygiene.
      - **Unchanged:** §2.89's night hours, §2.99, §2.100 and the held-findings rule. §2.91's six slots stay the limit; four run.
+       - *The night hours named here are cancelled (§2.109, §2.144).*
 
 107. **The runner's recommendations on the audit's questions** (owner, 2026-12-12, about 07:00Z, in the runner session, answering owner queue items 66 to 71: "Go with your recommendations for all").
      - *Item 66 is replaced by §2.123 (2026-12-22): the crawler's defaults are qualified before the cut, and the second round on the better arm is dropped. G-v1-crawler on the release candidate stands.*
@@ -1089,7 +1093,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - The loop pauses while testerbox does other heavy work, such as an import pilot. Steps and scripts: `docs/operations/bench-runner.md`, "Optional: automatic restarts". Runner records r61; owner queue item 52 becomes the rotation.
 
 120. **Six slots again** (owner, 2026-12-19, in the runner session: "Raise to six slots").
-     - **What changes:** all six build slots run, in place of §2.110's four. That is §2.91's limit, so `limits.phase_total` in `runner/slices.yaml` stays at 6 (eight since §2.127).
+     - **What changes:** all six build slots run, in place of §2.110's four. That is §2.91's limit, so `limits.phase_total` in `runner/slices.yaml` stays at 6 (eight from §2.127 to §2.143, six again since).
      - **Unchanged:** the rest of §2.110.
 
 121. **Duet merges its own build PRs and takes the six slots, then hands them back** (owner, 2026-12-20 to 2026-12-22, three decisions).
@@ -1097,6 +1101,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - **Slots** (2026-12-20, through the Duet session): "As build slices finish, go ahead and take control of them here. Duet can run up to 6 sessions." Each slot went to Duet as the runner's slice in it finished.
      - **Back to the runner** (2026-12-22, in the runner session): "Start transferring control of the 6 sessions back to agent runner from duet, as the existing slices wrap up". It was done at 2026-12-22T01:49Z, when Duet handed back the queue, all six slots and three open PRs (#1628, #1632 and #1633).
      - **Duet's merge permission ended with the hand-back.** Only the runner merges again, as §2.22 says.
+       - *Replaced on 2026-12-28: Duet's session is the runner, so it merges (§2.143).*
 
 122. **New slices use the newest model versions** (owner, 2026-12-22, in the runner session: "Automatically upgrade new slices to the most recent versions.").
      - **What changes:** new slices, and the reviewers the runner starts, launch by family name (Opus, Sonnet or Haiku), never by a pinned version. Each gets the newest release in its family. The version numbers in §1.4 are history.
@@ -1137,6 +1142,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
 
 127. **Eight build sessions at once** (owner, 2026-12-22T23:03Z, in the runner session). The owner asked "Are there no slices that you could build in parallel if you had more sessions to control?". The runner recommended going from six to eight, with the extra two on work that hardly needs GitHub's machines. The owner: "Raise to eight".
     - `limits.phase_total` in `runner/slices.yaml` goes from 6 to 8, replacing §2.91's number. Since 2026-12-26 it's a ceiling (§2.137). The rest of §2.91 stands: filling every slot isn't required, and the runner steps back when CI queues.
+      - *Replaced by §2.143 (2026-12-28): six.*
 
 128. **An early security check of the 1.0 code** (owner, 2026-12-22, in the runner session, asked "Start the early security check of the 1.0 code now?": "Start security check").
     - Eight read-only reviewers, one for each surface in `docs/security/v1/`, read what changed since that surface's last review, at `main` 4834f2b7. A second reviewer tried to disprove each serious finding.
@@ -1185,6 +1191,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
 
 137. **The runner scales down by itself** (owner, 2026-12-26T05:48Z, in the runner session: "Automatically scale down when appropriate. Don't use unnecessary resources or utilize resources inefficiently.").
     - `limits.phase_total` stays 8 (§2.127) but is a ceiling. A freed slot is filled again only for work that 1.0 needs.
+      - *The ceiling is six since 2026-12-28 (§2.143).*
     - Checks that a newer push has replaced are cancelled.
 
 138. **Prowlarr, when Lodestar runs it, always asks for a login** (owner, 2026-12-26T16:23Z, in the runner session, asked about the setting that let people choose: "Leave it out of 1.0").
@@ -1211,6 +1218,28 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
     - **How it starts** (asked: "Kit with Riverstone"): the kit's layout, shapes and five skins, but Lodestar opens in Riverstone, with the Atkinson fonts and its own logo. The kit's 30 palettes come beside the 24 color families, orange included.
     - **What it replaces from 1.1 on:** the flat look for every screen (§1.5.3, now the skin Minimalistic only), the navigation at the top, and Search as the first page.
     - The plan, the kit and what the first look taught are on the branch `runner/ui-new-design` until `release/v1.0` is cut (UI-0).
+
+143. **Claude Duet is the runner, with at most six build sessions** (owner, 2026-12-28; five messages in two chats).
+    - About 05:00Z, in the runner session: "Start moving dev sessions to claude duet. Up to 6 concurrent sessions." and "Duet will take over as runner".
+    - 05:15Z, in the owner's main chat, Claude Duet: "Start taking over up to 6 build sessions from runner as existing sessions finish." and "Take over as runner".
+    - 05:18Z, in the same chat: "Can you take over interfacing with testerbox and planning tests on the box?"
+    - **What changes:**
+      - The role passed at 2026-12-28T05:19Z. Duet's runner session is "the runner" wherever `CLAUDE.md`, `runner/README.md`, `runner/standards.md` and this file say so: it merges, and keeps the records, `runner-state` and testerbox. The earlier runner session starts and merges nothing. This replaces §2.121's last point.
+      - At most six build sessions run at once, in place of eight (§2.127). It's still a ceiling (§2.137). `limits.phase_total` in `runner/slices.yaml` is 6.
+    - **Unchanged:** only the runner merges (§2.22). Every gate, review and rule for held findings stays, and so does everything reserved for the owner.
+
+144. **Tests may run at any hour** (owner, 2026-12-28T05:19Z, in the owner's main chat, Claude Duet: "The no load test rule is outdated. All tests can be run at any hour.").
+    - **What changes:** nothing new for the runner, because §2.109 had already cancelled the night hours. This confirms it, also for Duet. The entries that still name those hours (§2.94, §2.101, §2.102 and §2.106) now point here.
+    - **Unchanged:** §2.89's point about the shared internet connection.
+
+145. **Fail early** (owner, 2026-12-28T05:20Z, in the owner's main chat, Claude Duet: "Take a fail early mentality. Organize tests to catch any issues you can early and not waste time that can be avoided on faulty tests.").
+    - **What changes, as the runner reads it:**
+      - Cheap checks come first, and a rehearsal of the same setup comes before a long run.
+      - The build, the data, the disk space, the settings and whether the output can be read are checked before the clock starts.
+      - A long run has checkpoints. It stops when it can no longer pass, or when it's no longer valid.
+      - After a failure, the first question is whether the product or the test was at fault.
+    - **First use:** X-qual-fail-early, for the crawler's qualification run (G-cr-qual).
+    - **Unchanged:** no gate or limit gets looser, and stopping early never counts as a pass.
 
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.

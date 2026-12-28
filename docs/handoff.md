@@ -2,7 +2,7 @@
 
 This page is for whoever continues the build when the current sessions stop: a restarted Claude runner, a single Claude session, or an agent from another vendor. It tells you what to read, where the truth lives, how to find the next piece of work and the rules you can't break. It doesn't repeat the plan; it points to it.
 
-Written 2026-11-02; last brought up to date 2026-12-22 (runner records r64). The plan it points to is [`docs/build-plan.md` §0](build-plan.md#0-status-and-plan); its §0.0, §0.1 and §0.9 are the newest parts.
+Written 2026-11-02; last brought up to date 2026-12-22 (runner records r64), and its lines on the runner and the slots 2026-12-28 (r67). The runner is Claude Duet's runner session since 2026-12-28T05:19Z ([owner §2.143](owner-decisions.md)). The plan it points to is [`docs/build-plan.md` §0](build-plan.md#0-status-and-plan); its §0.0, §0.1 and §0.9 are the newest parts.
 
 ## 1. Start here
 Read these in order before changing anything:
@@ -40,7 +40,7 @@ Then list open pull requests: the GitHub UI, the GitHub MCP `list_pull_requests`
 1. Read the ladder and track tables in [build-plan §0.2](build-plan.md#02-order-of-work-and-tracks) and the list in [§0.9 Next actions](build-plan.md#09-next-actions).
 2. Check the slice in `runner/slices.yaml`. It's **ready** when every id in `deps` is merged and every `ext:<name>` condition in the `external` section holds. Most `ext:` conditions are owner actions (§0.3 of the plan).
 3. Check that nobody else has it: no open PR on its branch, no running session for it in `state.json`, and no running slice whose `owns` overlaps its paths.
-4. **Check the slot count.** At most eight build slices run at once (owner §2.127, `limits.phase_total`). That's a ceiling: a freed slot is refilled only for work the next release needs (§2.137). The live list is `slots` in `state.json`. Count the running sessions and open slice PRs first. When several slices are ready, [§0.9](build-plan.md#09-next-actions) decides, not graph readiness: a slice that nothing waits for goes behind the ones the next release waits for. Cloud-testing PRs and fixes still go first when there are any (owner §2.62).
+4. **Check the slot count.** At most six build slices run at once (owner §2.143, `limits.phase_total`). That's a ceiling: a freed slot is refilled only for work the next release needs (§2.137). The live list is `slots` in `state.json`. Count the running sessions and open slice PRs first. When several slices are ready, [§0.9](build-plan.md#09-next-actions) decides, not graph readiness: a slice that nothing waits for goes behind the ones the next release waits for. Cloud-testing PRs and fixes still go first when there are any (owner §2.62).
 5. If it's an `epic`, it needs expanding into slices first (`runner/README.md` step 8): read the architecture sections and the code as it stands, write the slices into `slices.yaml` in a docs PR, then start them.
 
 ## 4. Path A: a Claude runner
