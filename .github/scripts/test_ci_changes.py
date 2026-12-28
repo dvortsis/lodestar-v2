@@ -611,6 +611,46 @@ class OutsideReaders(unittest.TestCase):
         self.assertEqual(missed, {}, "add these to RUST_ALSO in ci_changes.py")
 
 
+class RunSheets(unittest.TestCase):
+    """The sheets testerbox follows by hand run the tests that read them, and nothing else (X-run-sheet-guard)."""
+
+    ROOT = ci_changes.ROOT
+    SHEETS = ["docs/operations/crawler-qual/README.md", "docs/operations/imports/pilots/recovery/README.md",
+              *(f"docs/operations/v1-testerbox/{n}.md" for n in ("README", "bench", "bitmagnet", "crawl"))]
+
+    def test_a_change_to_one_sheet_selects_the_soak_tools_tests_alone(self):
+        nothing = ci_changes.select(["docs/x.md"])
+        self.assertEqual(nothing["soak_tools"], "false")
+        for sheet in self.SHEETS:
+            with self.subTest(sheet):
+                self.assertTrue((self.ROOT / sheet).is_file())
+                self.assertEqual(ci_changes.select([sheet]), {**nothing, "soak_tools": "true"})
+                self.assertEqual(EndToEnd.run_pr(self, {sheet: "x"})["soak_tools"], "true")
+                self.assertEqual(EndToEnd.run_pr(self, {sheet: "x"}, event="heavy")["heavy"], "false")
+
+    def test_the_tools_themselves_still_select_both_jobs(self):
+        for f in ("docs/soak/tools/x.py", ".github/workflows/ci.yml"):
+            kv = ci_changes.select([f])
+            self.assertEqual((kv["soak_tools"], kv["soak_collector"]), ("true", "true"), f)
+
+    def test_near_misses_dont(self):
+        for f in ("docs/operations/crawler-qual/README.md.bak", "docs/operations/crawler-qual/other.md",
+                  "docs/operations/v1-testerbox/x/crawl.md", "docs/operations/v1-testerbox/crawl.txt", "docs/operations/v1-testerboxes/crawl.md",
+                  "docs/operations/imports/pilots/10m/README.md", "docs/operations/release.md", "x/docs/operations/crawler-qual/README.md"):
+            self.assertEqual(ci_changes.select([f])["soak_tools"], "false", f)
+
+    def test_every_sheet_the_soak_tools_tests_read_selects_them(self):
+        read = set()
+        for path in (self.ROOT / "docs/soak/tools").rglob("test_*.py"):
+            # Both ways to write a path: "docs/operations/a/b.md", and "operations" / "a" / "b.md".
+            text = re.sub(r'"\s*/\s*"', "/", path.read_text(encoding="utf-8"))
+            read |= {f"docs/{name}" for name in re.findall(r'"(?:docs/)?(operations/[\w./-]+\.md)"', text)}
+        self.assertLessEqual({f"docs/operations/{n}.md" for n in (
+            "crawler-qual/README", "imports/pilots/recovery/README", "v1-testerbox/crawl", "v1-testerbox/bitmagnet")}, read)
+        missed = [f for f in sorted(read) if ci_changes.select([f])["soak_tools"] != "true"]
+        self.assertEqual(missed, [], "add these to RUN_SHEETS in ci_changes.py")
+
+
 class HeavyOnMain(unittest.TestCase):
     """`ci_changes.py heavy`: main skips the heavy jobs only if no file changed since its
     newest tested commit selects one (X-ci-trim)."""
@@ -666,7 +706,7 @@ class HeavyOnMain(unittest.TestCase):
 
     def test_the_drift_jobs_still_run(self):
         kv = EndToEnd.run_pr(self, {"docs/x.md": "x"}, event="push")
-        for key in ("rust", "bench", "infra", "advisories", "companion_pins", "update_manifest", "unraid", "soak_tools"):
+        for key in ("rust", "bench", "infra", "advisories", "companion_pins", "update_manifest", "unraid", "soak_tools", "soak_collector"):
             self.assertEqual(kv[key], "true", key)
 
 

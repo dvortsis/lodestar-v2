@@ -2268,7 +2268,8 @@ class SheetTests(unittest.TestCase):
         commands = re.findall(r"(?ms)^ *```sh\n(.*?)^ *```", self.SHEET) + re.findall(r"`([^`\n]+)`", self.SHEET)
         self.assertGreater(len(commands), 20)
         never = (r"compose\b.*\b(down|rm|stop|kill)\b", r"docker (container )?(stop|kill|rm|restart)\b.*\bgluetun(?!-check)",
-                 r"docker (system|container|volume) prune")
+                 r"docker (system|container|volume) prune",
+                 r"compose\b.*\b(up|create|restart)\b", r"docker (container )?(run|create)\b.*--name[ =]gluetun(?!-check)")
         removed = r"wg0|lodestar-recovery(?!-)|/secrets(?!/(password|salt)\b)|\$\{?S(:\?)?\}?\"?(/\*?)?( |;|$)"
         return [line for command in commands for line in command.splitlines()
                 if any(re.search(r, line) for r in never)
@@ -2279,12 +2280,41 @@ class SheetTests(unittest.TestCase):
 
     def test_the_guard_would_catch_the_old_clean_ups(self):
         for line in ('docker compose -f "$S/compose.yaml" --project-directory "$S" --profile block down', 'docker stop -t 10 gluetun',
-                     'rm -rf -- "${S:?}/data" "${S:?}/secrets" "${LT:?}"', "rm -rf /opt/lodestar-recovery", 'rm -rf "$S"'):
+                     'rm -rf -- "${S:?}/data" "${S:?}/secrets" "${LT:?}"', "rm -rf /opt/lodestar-recovery", 'rm -rf "$S"',
+                     'docker compose -f "$S/compose.yaml" up -d --force-recreate gluetun', "docker run -d --name gluetun x"):
             sheet, self.SHEET = self.SHEET, f"```sh\n{line}\n```\n" + "`x`\n" * 30
             try:
                 self.assertTrue(self.lines_that_take_it_away(), line)
             finally:
                 self.SHEET = sheet
+
+    def start_again(self, healthy_at):
+        """The sheet's line that starts a VPN container that is down, run as written. It reads healthy
+        from look `healthy_at` on (0: never). What it prints, and the calls it made."""
+        line, = re.findall(r"(?m)^ *(docker start gluetun;.*)$", self.SHEET)
+        with tempfile.TemporaryDirectory() as temp:
+            calls = Path(temp) / "calls"
+            calls.touch()
+            # Like Docker's, the start prints the name.
+            stubs = {"docker": f"""[ "$1" = inspect ] || exec echo gluetun
+n=$(grep -c "^docker inspect" "{calls}"); [ {healthy_at} -gt 0 ] && [ "$n" -ge {healthy_at} ] && echo healthy || echo starting""", "sleep": ""}
+            for name, body in stubs.items():
+                path = Path(temp) / name
+                path.write_text(f'#!/bin/sh\necho "{name} $*" >> "{calls}"\n{body}\n')
+                path.chmod(0o755)
+            done = subprocess.run(["bash", "-c", line], env={"PATH": f"{temp}:/usr/bin:/bin"}, capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.stderr, "")
+            return done.stdout.splitlines(), calls.read_text().splitlines()
+
+    def test_a_vpn_container_that_is_down_is_started_and_gets_5_minutes(self):
+        look = "docker inspect -f {{.State.Health.Status}} gluetun"
+        for healthy_at, looks in ((1, 1), (30, 30), (0, 30)):
+            with self.subTest(healthy_at=healthy_at):
+                out, calls = self.start_again(healthy_at)
+                self.assertEqual(out, ["gluetun", "up again"] if healthy_at else ["gluetun"])
+                self.assertEqual(calls[0], "docker start gluetun")
+                self.assertEqual([c for c in calls[1:] if c != "sleep 10"], [look] * looks)  # and nothing else
+                self.assertEqual(calls.count("sleep 10"), looks - 1 if healthy_at else 30)  # 5 minutes at most
 
     def test_the_owner_is_asked_only_when_the_connection_is_lost(self):
         lost = self.SHEET.index(self.LOST)
@@ -2302,6 +2332,13 @@ class RecoverySheetTests(SheetTests):
 class CandidateSheetTests(SheetTests):
     SHEET = (HERE.parents[2] / "docs/operations/v1-testerbox/crawl.md").read_text()
     test_the_owner_is_asked_only_when_the_connection_is_lost = None  # its sheet has no login
+
+    def test_a_vpn_container_that_is_down_is_started_before_the_sheet_stops(self):
+        step = self.SHEET.split("\n## Step 1:")[1].split("\n## ")[0]
+        places = [step.index(text) for text in ("docker inspect -f '{{.State.Health.Status}}' gluetun", "**Stop if** a line differs",
+                                                "**One exception: if only the `gluetun` line differs, start it first.**",
+                                                "\ndocker start gluetun;", "**With no `up again`, stop**", "pause.sh")]
+        self.assertEqual(places, sorted(places))
 
     def test_it_sends_nobody_to_the_other_sheets_commands(self):
         links = re.findall(r"\]\(\.\./crawler-qual/[^)]*\)", self.SHEET)

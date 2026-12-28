@@ -60,6 +60,7 @@ jobs:
       fuzz: ${{ steps.c.outputs.fuzz }}
       fuzz_shards: ${{ steps.c.outputs.fuzz_shards }}
       soak_tools: ${{ steps.c.outputs.soak_tools }}
+      soak_collector: ${{ steps.c.outputs.soak_collector }}
       unraid: ${{ steps.c.outputs.unraid }}
       companion_pins: ${{ steps.c.outputs.companion_pins }}
       infra: ${{ steps.c.outputs.infra }}
@@ -1282,7 +1283,7 @@ jobs:
       group: ${{ github.workflow }}-heavy-soak-collector-windows-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.untested.outputs.heavy != 'false' && 'main' || github.run_id }}
       cancel-in-progress: false
     needs: [changes, untested]
-    if: ${{ !cancelled() && (github.event_name == 'push' && needs.untested.outputs.heavy != 'false' || github.event_name != 'push' && needs.changes.result == 'success' && needs.changes.outputs.soak_tools == 'true') }}
+    if: ${{ !cancelled() && (github.event_name == 'push' && needs.untested.outputs.heavy != 'false' || github.event_name != 'push' && needs.changes.result == 'success' && needs.changes.outputs.soak_collector == 'true') }}
     runs-on: windows-latest
     # A hang fails here, not after six hours (slowest green run: 1 min).
     timeout-minutes: 10
@@ -1604,7 +1605,7 @@ jobs:
               "windows-gc-stress": "mmap_retention",
               "windows-service-smoke": "windows_smoke",
               "soak-tools": "soak_tools",
-              "soak-collector-windows": "soak_tools",
+              "soak-collector-windows": "soak_collector",
               "unraid-templates": "unraid",
               "companion-pins": "companion_pins",
               "update-manifest": "update_manifest",
