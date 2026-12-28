@@ -2,7 +2,9 @@
 //! and its `--child` worker run with PR_SET_THP_DISABLE set (read from
 //! outside as `/proc/<pid>/status`'s `THP_enabled`, which reports the same
 //! flag PR_GET_THP_DISABLE does) and the worker gets `MIMALLOC_ALLOW_THP=0`;
-//! `LODESTAR_THP=allow` leaves both alone. Linux only, as the switch is.
+//! `LODESTAR_THP=allow` leaves both alone. Also what the supervisor tells
+//! the worker's allocator about giving freed memory back
+//! (X-serve-memory-return). Linux only, as both are.
 #![cfg(target_os = "linux")]
 
 use std::io::Read;
@@ -48,6 +50,10 @@ impl Drop for Serve {
 }
 
 fn serve(thp: Option<&str>) -> Serve {
+    serve_with(thp, &[])
+}
+
+fn serve_with(thp: Option<&str>, set: &[(&str, &str)]) -> Serve {
     let dir = tempfile::tempdir().unwrap();
     let mut c = Command::new(env!("CARGO_BIN_EXE_lodestar"));
     c.env("LODESTAR_DATA_DIR", dir.path())
@@ -59,6 +65,9 @@ fn serve(thp: Option<&str>) -> Serve {
         .env("PGID", "0")
         .env("LODESTAR_ALLOW_ROOT", "1")
         .env_remove("MIMALLOC_ALLOW_THP")
+        .env_remove("MIMALLOC_PURGE_DELAY")
+        .env_remove("MIMALLOC_RESET_DELAY")
+        .envs(set.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -223,4 +232,33 @@ fn allow_leaves_thp_as_it_was() {
         !env.iter().any(|v| v.starts_with("MIMALLOC_ALLOW_THP=")),
         "the worker's environment: {env:?}"
     );
+}
+
+/// Only the worker, which holds the library, and never over a value of
+/// yours, under the variable's older name too. `LODESTAR_THP` is about huge
+/// pages and doesn't change it.
+#[test]
+fn the_worker_gives_freed_memory_back_sooner() {
+    let own = ("MIMALLOC_PURGE_DELAY", "500");
+    let older = ("MIMALLOC_RESET_DELAY", "500");
+    for (thp, yours, expected) in [
+        (None, None, "MIMALLOC_PURGE_DELAY=100"),
+        (Some("allow"), None, "MIMALLOC_PURGE_DELAY=100"),
+        (None, Some(own), "MIMALLOC_PURGE_DELAY=500"),
+        (None, Some(older), "MIMALLOC_RESET_DELAY=500"),
+    ] {
+        let s = serve_with(thp, yours.as_slice());
+        let sup = s.child.id();
+        let kid = worker(sup).unwrap_or_else(|e| panic!("{e}"));
+        let delays = |pid: u32| -> Vec<String> {
+            let mut env = environ(&pid.to_string()).unwrap();
+            env.retain(|v| {
+                v.starts_with("MIMALLOC_PURGE_DELAY=") || v.starts_with("MIMALLOC_RESET_DELAY=")
+            });
+            env
+        };
+        assert_eq!(delays(kid), [expected], "{thp:?}, {yours:?}");
+        let inherited: Vec<String> = yours.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        assert_eq!(delays(sup), inherited, "the supervisor: {thp:?}, {yours:?}");
+    }
 }

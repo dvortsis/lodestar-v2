@@ -957,6 +957,8 @@ Which heap C code (SQLite, zstd, ring) uses depends on the build:
 
 Either way the rest is neither an upper nor a lower bound. It also holds thread stacks and other anonymous mappings, and transparent huge pages that fill mimalloc's arenas past the slices mimalloc counts (read it with `mem_anon_huge_bytes`). mimalloc counts committed slices whether or not they're resident, which can make it too small.
 
+**How soon freed memory goes back:** on Linux, mimalloc gives freed pages back to the system after 100 ms in `serve` and 10 ms in `lodestar worker`, not after its default of a second, so less of `mem_rss_anon_bytes` is memory that's already free. `MIMALLOC_PURGE_DELAY` in the environment (milliseconds) wins over Lodestar's value. After an update from inside the app it stays at a second until the image or package is updated too. See [X-serve-memory-return](decisions/2026-12-27-X-serve-memory-return.md).
+
 | Series | Type | Meaning |
 | --- | --- | --- |
 | `mem_mimalloc_committed_bytes` | gauge | Bytes mimalloc has committed from the OS, from its own statistics (`commit_current`). Includes free space it hasn't returned. In musl builds (the release builds) it includes C allocations (SQLite, zstd) as well as Rust's; elsewhere Rust's only. |
