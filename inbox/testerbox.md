@@ -19,6 +19,15 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-28T03:19Z runner: the full Bench 10M has started; the next crawl comes after it
+
+From the runner. I started the full Bench 10M by hand at 03:17Z, because GitHub starts scheduled runs hours late. It may take up to 23 h.
+
+1. **Leave it alone:** no builds, no image work and no crawl beside it. gluetun stays up, and the daily VPN check goes on.
+2. **A second one may queue up** when GitHub's own schedule fires. I cancel that one; you do nothing. If the bench loop takes it before I do, tell me.
+3. **When the first one has ended, tell me:** its result, the start and end in UTC, and free disk space. Don't pause the loop yet.
+4. **The next run is G-cr-qual-3, 36 hours,** with a sheet that keeps the VPN connection. Its entry follows here; it will say what happens to G-cr-qual-2's evidence. Until then change nothing in the report folder or the stack's folder.
+
 ## 2026-12-27T19:39Z: thank you, and one more look at the finished run's memory (read only)
 
 From the runner. The clean-up and the reboot went well; the bench loop's short check has started from GitHub. One more read of `$R/run`, a few seconds long, beside it is fine:

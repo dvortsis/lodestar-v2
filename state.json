@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-28T00:27:22Z",
+  "updated_at": "2026-12-28T03:19:40Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-28T00:27:22Z",
+  "last_heartbeat": "2026-12-28T03:19:40Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -9534,11 +9534,11 @@
         "status": "watch; act if it repeats in CI"
       }
     ],
-    "last_heartbeat_note": "2026-12-28T00:27Z: #1843 to #1845 merged. The records are #1847; the crawler test's tools (#1846) and PURGE-H9 follow. The full 10M benchmark starts at 03:17Z.",
+    "last_heartbeat_note": "#1846, #1847, #1848 merged; Bench 10M started by hand at 03:17Z; #1850 approved, checks running; X-sec-PURGE-H9 in review.",
     "last_green": {
-      "commit": "6f293f362ced284fe09bbf51b367fd1a54a30f0d",
-      "at": "2026-12-28T00:27Z",
-      "note": "#1843; every workflow green. 58645523 (#1844) and d6e8b509 (#1845) are running."
+      "commit": "4444d0d8d04c0b359a5745790b5bd8aceb4b2283",
+      "at": "2026-12-28T03:19Z",
+      "note": "#1848 with every test"
     }
   },
   "ops": [
@@ -11940,14 +11940,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-28T00:27:22Z",
+    "updated": "2026-12-28T03:19:40Z",
     "items": [
       {
         "slot": 1,
         "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "Free: the review now says when a text came from a source's listing (merged); its session is archived next",
+        "doing": "Free: the last filter work is merged; its session is archived",
         "since": "2026-12-28T00:27:22Z",
         "owner": "runner",
         "session": "session_01MMjhnAFX6CPmqfDsodJPEh",
@@ -11969,7 +11969,7 @@
         "slice": "X-cr-balanced-rate-36h",
         "role": "build",
         "agent": "claude",
-        "doing": "The crawler test's tools for 36 hours: the review's points are being fixed",
+        "doing": "Kept: the 36-hour test's tools are merged; it helps when the run starts, then compares",
         "since": "2026-12-28T00:27:22Z",
         "owner": "runner",
         "session": "session_01MMjhnAAC7unWF5zsptM2Xj"
@@ -11979,7 +11979,7 @@
         "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "Released after the messages for parts of a page that can't load; its session is archived",
+        "doing": "Free; its session is archived",
         "status": "idle",
         "owner": "runner",
         "session": "none (archived 2026-12-26)",
@@ -12000,7 +12000,7 @@
         "slice": "X-sec-PURGE-H9",
         "role": "build",
         "agent": "claude",
-        "doing": "PURGE-H9: written; taking today's main in, then its review",
+        "doing": "PURGE-H9: pushed; an independent review is reading it",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
         "since": "2026-12-28T00:27:22Z"
@@ -12010,7 +12010,7 @@
         "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "Released after the Prowlarr and Jackett sources' own refusal message; its session is archived",
+        "doing": "Free; its session is archived",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
         "since": "2026-12-27T15:40:39Z",
@@ -12018,13 +12018,13 @@
       },
       {
         "slot": 8,
-        "slice": "X-serve-memory-return",
+        "slice": "X-fetch-peers-gauge",
         "role": "build",
         "agent": "claude",
-        "doing": "Lodestar gives freed memory back sooner: a milder setting is being measured",
+        "doing": "A metric for the peers the waiting keys hold: approved, its checks run",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
-        "since": "2026-12-27T21:39:53Z"
+        "since": "2026-12-28T03:19:40Z"
       }
     ]
   },
@@ -12166,7 +12166,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-28T00:27:22Z",
+  "heartbeat": "2026-12-28T03:19:40Z",
   "updated": "2026-12-24T05:39:52Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
@@ -13304,5 +13304,5 @@
     "state": "handed back to the runner at 2026-12-13T04:48:40Z; Duet builds paused on the owner's word (2026-12-13T02:54Z)",
     "at": "2026-12-13T04:32Z"
   },
-  "last_heartbeat_note": "2026-12-28T00:27Z: #1843 to #1845 merged. The records are #1847; the crawler test's tools (#1846) and PURGE-H9 follow. The full 10M benchmark starts at 03:17Z."
+  "last_heartbeat_note": "#1846, #1847, #1848 merged; Bench 10M started by hand at 03:17Z; #1850 approved, checks running; X-sec-PURGE-H9 in review."
 }

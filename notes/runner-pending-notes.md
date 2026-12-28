@@ -1375,3 +1375,19 @@ Answering the runner's four questions from the audit, each with its recommendati
 - 2026-12-28T00:15Z: X-sec-PURGE-H4 merged
 - 2026-12-28T00:20Z: #1845 X-sec-PURGE-H4 merged (d6e8b509). r66 is #1847 (7d62e975, reviewed; merges when green). X-serve-memory-return: 10 ms costs ingest 9 % (limit 5 %), search nothing; 100 ms being measured; worker stays at 10 ms. Slot 8 also lists what grows in serve's memory: a faster crawl could reach the 2.0 MiB/h line if the growth is per torrent.
 - After 1.0, small: search-bench --dir on a used folder always ends with an error (its last step stores the same 10 torrents).
+- 2026-12-28T00:33Z: #1846 at f7280e0f with every point fixed; the sheet keeps the VPN connection now; same reviewer reads the difference. G-cr-qual-3's entry must say where G-cr-qual-2's evidence (/opt/lodestar-qual-report) goes.
+- 2026-12-28T00:42Z: #1846 f7280e0f reviewed: merge; one last push (the stall rule never softens a memory miss; docker start before a login; the recovery sheet keeps the VPN connection too). The runner reads it.
+- 2026-12-28T00:42Z: X-serve-memory-return: 100 ms chosen (118 MiB while storing against 187; ingest -2.8 %); PR next. The crawl's rise isn't explained: gradual, no steps, fetch queue full all along. New small PR before the next run: X-fetch-peers-gauge (addresses held by waiting keys).
+- 2026-12-28T00:45Z: runner records r66 merged
+- 2026-12-28T00:45Z: records r66 merged (#1847, ae8e9d63). New notes from here go into r67.
+- 2026-12-28T00:53Z: #1846 at 821df042 read by the runner, approved; merges when green. Slot 3's next PR also carries: ci.yml runs the sheets' guard test when only a sheet changes, and the candidate's sheet tries "docker start gluetun" first.
+- For the next recovery entry: name what an earlier run left and what goes: $S/src, $S/image-src, the report folder, the leak test's folder; never the stack's folder.
+- 2026-12-28T01:13Z: 36 h qualification tools merged; both sheets keep the VPN connection
+- 2026-12-28T01:20Z: last fully green main: read bkewpda5a (d6e8b509); update last_green at the next state push.
+- 2026-12-28T01:50Z: #1848 X-serve-memory-return at 58e2918f read by the runner, approved; merges when green. X-fetch-peers-gauge started (slot 8).
+- 2026-12-28T02:25Z: X-sec-PURGE-H9 pushed (b679e658, no PR); fresh reviewer started. main 59724b47 fully green (docs and tools; d6e8b509 before it with all tests).
+- 2026-12-28T02:33Z: serve gives freed memory back after 100 ms on Linux
+- 2026-12-28T03:17Z: #1848 merged, main 4444d0d8 green. #1850 X-fetch-peers-gauge at 2a760ed9 read by the runner, approved; merges when green. Slot 8 rests after it. A possible cause of the crawl's slow memory rise: keys with untried addresses keep their places in a full queue and collect addresses; read fetch_pending_peers in the next run.
+- 2026-12-28T03:19Z: the full Bench 10M was started by hand at 03:17Z on main b3232931 (GitHub's own schedule came 7 and 16 h late the last two times). Cancel the scheduled one when it queues up behind it.
+- 2026-12-28T03:19Z: #1849, the owner's skills sync, merged by the owner at 03:03Z: `.claude/skills/app-design-kit` (and `.agents/skills`), the same files as the kit in docs/design-kit on runner/ui-new-design. The 1.1 UI slices use that skill; UI-0 drops its own copy of the kit where the skill has it.
+- For r67: owner decision none; X-fetch-peers-gauge, X-serve-memory-return, #1846's rulings.
