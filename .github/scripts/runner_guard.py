@@ -90,7 +90,7 @@ MATRIX_REF = re.compile(r"^\$\{\{\s*matrix\.([\w-]+)\s*\}\}$")
 
 BENCH_TRIGGERS = {"push", "schedule", "workflow_dispatch"}
 BENCH_PUSH_BRANCHES = ["release/v[0-9]+.[0-9]+", "release/v[0-9]+.[0-9]+.[0-9]+"]
-BENCH_INPUTS = {"smoke_only"}
+BENCH_INPUTS = {"smoke_only", "search_only"}
 # A release line: release/v1.0 or release/v0.5.1, never release/v052-rc1.
 _REL = ("(startsWith(github.ref, 'refs/heads/release/v') && contains(github.ref_name, '.') "
         "&& !contains(github.ref_name, '-'))")

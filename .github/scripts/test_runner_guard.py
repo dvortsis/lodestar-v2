@@ -35,6 +35,9 @@ on:
       smoke_only:
         type: boolean
         default: false
+      search_only:
+        type: boolean
+        default: false
 permissions: {{}}
 jobs:
   gate:
@@ -275,9 +278,18 @@ class BenchWorkflow(unittest.TestCase):
             self.assertIn(part, g.REF_IF)
 
     def test_dispatch_inputs(self):
-        text = BENCH_OK.replace("      smoke_only:", "      ref:\n        type: string\n      smoke_only:")
-        self.assertTrue(self.problems(text))
-        self.assertTrue(self.problems(BENCH_OK.replace("type: boolean", "type: string")))
+        self.assertEqual(g.BENCH_INPUTS, {"smoke_only", "search_only"})
+        self.assertEqual(self.problems(BENCH_OK), [])
+        for kind in ("string", "boolean", "choice", "environment"):
+            with self.subTest(kind=kind):
+                text = BENCH_OK.replace("      smoke_only:", f"      ref:\n        type: {kind}\n      smoke_only:")
+                self.assertTrue(self.problems(text))
+        # Each of the two on its own, and with no type at all.
+        for name in sorted(g.BENCH_INPUTS):
+            for spec in ["        type: string\n", ""]:
+                with self.subTest(name=name, spec=spec):
+                    text = swap(BENCH_OK, f"      {name}:\n        type: boolean\n", f"      {name}:\n{spec}")
+                    self.assertTrue(self.problems(text))
 
     def test_permissions(self):
         self.assertTrue(self.problems(BENCH_OK.replace("permissions: {}", "permissions: write-all")))
@@ -465,6 +477,165 @@ def real(name):
 def swap(text, old, new, count=1):
     assert text.count(old) == count, (old, text.count(old))
     return text.replace(old, new)
+
+
+class BenchRuns(unittest.TestCase):
+    """The real bench-10m.yml's scripts, run by bash as the job runs them, on
+    tools that only record how they were called."""
+
+    LINE = "format=1 generator=1 seed=1 torrents=10000000 store_schema=30 sha256=aa"
+    SEARCH = "search-bench on the kept library (10M)"
+
+    def setUp(self):
+        self.workflow = g.yaml.safe_load(real("bench-10m.yml"))
+        self.steps = {s["name"]: s for s in self.workflow["jobs"]["bench"]["steps"] if "name" in s}
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "reports").mkdir()
+        (self.root / "target/release").mkdir(parents=True)
+        self.dataset = self.root / "disk/dataset-10m"
+        (self.dataset / "index/v10-t3").mkdir(parents=True)
+        self.digest = self.root / "10m.digest"
+        self.digest.write_text(self.LINE + "\n", encoding="utf-8")
+        self.tool("search-bench", "")
+        self.tool("size-report", "")
+        self.tool("dataset-digest", "exit 0")
+
+    def tool(self, name, body):
+        path = self.root / "target/release" / name
+        path.write_text(f'#!/bin/bash\necho "{name} $*" >> calls\n{body}\n', encoding="utf-8")
+        path.chmod(0o755)
+
+    def run_step(self, name, **env):
+        env = {"PATH": os.environ["PATH"], "DATASET": str(self.dataset), "DIGEST": "10m.digest",
+               "TORRENTS": "10000000", "SMOKE_ONLY": "false", "SEARCH_ONLY": "false", "GITHUB_SHA": "a" * 40,
+               "GITHUB_REF_NAME": "main", "GITHUB_STEP_SUMMARY": str(self.root / "summary.md"), **env}
+        return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", self.steps[name]["run"]],
+                              cwd=self.root, env=env, capture_output=True, text=True)
+
+    def calls(self):
+        path = self.root / "calls"
+        return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+    def summary(self, **env):
+        run = self.run_step("summary", **env)
+        return run.returncode, (self.root / "summary.md").read_text(encoding="utf-8")
+
+    def report(self, name, verdict="pass", rows=()):
+        (self.root / "reports" / name).write_text(json.dumps(
+            {"tool": "t", "mode": "default", "verdict": verdict, "rows": list(rows)}), encoding="utf-8")
+
+    def test_the_inputs_are_the_guards(self):
+        on = g.triggers(self.workflow)
+        self.assertEqual(set(on["workflow_dispatch"]["inputs"]), g.BENCH_INPUTS)
+        env = self.workflow["jobs"]["bench"]["env"]
+        self.assertEqual(env["SEARCH_ONLY"], "${{ inputs.search_only }}")
+
+    def test_a_search_only_run_skips_every_other_measurement(self):
+        self.assertEqual(self.steps[self.SEARCH]["if"], "env.SEARCH_ONLY == 'true'")
+        runs = {name for name, s in self.steps.items() if "env.SEARCH_ONLY != 'true'" not in str(s.get("if", ""))}
+        # The digest step waits for the size step, which it skips.
+        self.assertIn("steps.size.outcome == 'success'", self.steps["dataset digest"]["if"])
+        self.assertEqual(self.steps["size-report (10M)"]["id"], "size")
+        self.assertEqual(runs, {"machine", "build", self.SEARCH, "dataset digest", "summary", "upload reports"})
+
+    def test_both_boxes_are_refused_before_anything_runs(self):
+        run = self.run_step("machine", SMOKE_ONLY="true", SEARCH_ONLY="true")
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("not both", run.stdout)
+
+    def test_search_only_measures_the_committed_library(self):
+        run = self.run_step(self.SEARCH, SEARCH_ONLY="true")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(self.calls(), [
+            f"dataset-digest --dataset {self.dataset} --torrents 10000000 --expect 10m.digest",
+            f"search-bench --dataset {self.dataset} --torrents 10000000 --built-only --json reports/search.json"])
+
+    def test_search_only_stops_at_any_other_library_and_touches_nothing(self):
+        """1: another line, or a library to rebuild. 2: a folder the tool never deletes."""
+        for status in (1, 2):
+            with self.subTest(status=status):
+                (self.root / "calls").unlink(missing_ok=True)
+                self.tool("dataset-digest", f"exit {status}")
+                run = self.run_step(self.SEARCH, SEARCH_ONLY="true")
+                self.assertEqual(run.returncode, 1)
+                self.assertIn("::error::The kept library doesn't match 10m.digest", run.stdout)
+                self.assertEqual([c.split()[0] for c in self.calls()], ["dataset-digest"])
+                self.assertTrue((self.dataset / "index/v10-t3").is_dir())
+        (self.root / "calls").unlink()
+        self.digest.unlink()
+        run = self.run_step(self.SEARCH, SEARCH_ONLY="true")
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("There's no 10m.digest", run.stdout)
+        self.assertEqual(self.calls(), [])
+
+    def test_an_index_format_change_keeps_the_library_and_asks_for_the_new_line(self):
+        # size-report finds no index in its format and makes one, as `build_until` does.
+        self.tool("size-report", 'if [ -d "$2/index/v10-t3" ]; then mv "$2/index/v10-t3" "$2/index/v11-t3"; fi')
+        (self.dataset / "bench.db").write_text("kept", encoding="utf-8")
+        run = self.run_step("size-report (10M)")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertTrue((self.dataset / "bench.db").exists(), "the library was built again")
+        self.assertFalse((self.root / "reports/dataset-rebuilt.txt").exists())
+        new = self.LINE.replace("aa", "bb")
+        (self.root / "reports/dataset-digest.txt").write_text(new + "\n", encoding="utf-8")
+        _, text = self.summary()
+        self.assertIn("### Commit this line as `10m.digest`", text)
+        self.assertIn(f"```text\n{new}\n```", text)
+        self.assertIn("the index format changed (v10-t3 -> v11-t3)", text)
+        # Once it's committed, the next run keeps everything and asks for nothing.
+        self.digest.write_text(new + "\n", encoding="utf-8")
+        (self.root / "reports/dataset-reindexed.txt").unlink()
+        (self.root / "summary.md").unlink()
+        self.assertEqual(self.run_step("size-report (10M)").returncode, 0)
+        self.assertFalse((self.root / "reports/dataset-reindexed.txt").exists())
+        _, text = self.summary()
+        self.assertIn("There's nothing to commit", text)
+        self.assertNotIn("Commit this line", text)
+
+    def test_a_library_that_does_not_match_is_built_again(self):
+        self.tool("dataset-digest", "exit 1")
+        self.tool("size-report", 'mkdir -p "$2/index/v10-t3"')
+        (self.dataset / "bench.db").write_text("old", encoding="utf-8")
+        run = self.run_step("size-report (10M)")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertFalse((self.dataset / "bench.db").exists())
+        (self.root / "reports/dataset-digest.txt").write_text(self.LINE.replace("aa", "cc"), encoding="utf-8")
+        _, text = self.summary()
+        self.assertIn("This run built the library again", text)
+        self.assertIn("Commit this line", text)
+
+    def test_the_summary_of_a_search_only_run(self):
+        rows = [{"id": "search.api.regex.p95", "status": "pass", "note": "3 of 300 queries were cut short"},
+                {"id": "rss.steady.max", "status": "fail", "value": 1646.7},
+                {"id": "rss.steady.median", "status": "reported", "value": 1640.5},
+                {"id": "rss.steady.max.files.store", "status": "reported", "value": 210.0}]
+        self.report("search.json", "incomplete", rows)
+        code, text = self.summary(SEARCH_ONLY="true")
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("missing", text)
+        self.assertIn("- search.json: search.api.regex.p95: 3 of 300 queries were cut short", text)
+        self.assertIn("| All of it (VmRSS) | 1640 | 1647 |", text)
+        self.assertIn("| - the store | ? | 210 |", text)
+        # A failing one fails the run, and so does one that wrote nothing.
+        self.report("search.json", "fail", rows)
+        self.assertEqual(self.summary(SEARCH_ONLY="true")[0], 1)
+        (self.root / "reports/search.json").unlink()
+        code, text = self.summary(SEARCH_ONLY="true")
+        self.assertEqual(code, 1)
+        self.assertIn("| search.json | | **missing** |", text)
+
+    def test_a_full_run_still_needs_every_report(self):
+        names = ["smoke-size", "smoke-search", "smoke-ingest", "size", "size-low", "search", "search-low", "ingest"]
+        for name in names:
+            self.report(name + ".json")
+        self.assertEqual(self.summary()[0], 0)
+        for name in names:
+            with self.subTest(name=name):
+                (self.root / f"reports/{name}.json").unlink()
+                self.assertEqual(self.summary()[0], 1)
+                self.report(name + ".json")
 
 
 class Pinning(unittest.TestCase):

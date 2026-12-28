@@ -26,6 +26,10 @@ on:
         description: "Run only the smoke step (minutes, not hours)"
         type: boolean
         default: false
+      search_only:
+        description: "Run only the search speeds, on the kept library (under an hour). Stops if the library isn't the committed one"
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -93,6 +97,7 @@ jobs:
       # Empty on schedule and push, "true" or "false" on a dispatch. Read
       # from the environment, never inlined into a script.
       SMOKE_ONLY: ${{ inputs.smoke_only }}
+      SEARCH_ONLY: ${{ inputs.search_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -105,6 +110,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p reports
+          if [ "$SMOKE_ONLY" = true ] && [ "$SEARCH_ONLY" = true ]; then
+            echo "::error::Tick smoke_only or search_only, not both"; exit 1
+          fi
           # Only what ubuntu:24.04 has (coreutils): the reports record memory.
           nproc; uname -a
           test -d "$(dirname "$DATASET")" || { echo "::error::$(dirname "$DATASET") isn't mounted (docs/operations/bench-runner.md step 1)"; exit 1; }
@@ -118,6 +126,7 @@ jobs:
       # the build and the tools work before the long runs. ext:bench-runner
       # is a manual run on main that passes this step.
       - name: smoke
+        if: env.SEARCH_ONLY != 'true'
         run: |
           set -euo pipefail
           smoke="$RUNNER_TEMP/smoke-dataset"
@@ -133,8 +142,14 @@ jobs:
       # (hours). A folder this tool didn't build (not a dataset, unreadable
       # manifest) stops the job: never delete what this tool didn't build
       # (X-sec-S5-08-09).
+      #
+      # A new search index format alone keeps the library: size-report
+      # indexes its stored torrents again (about an hour) and removes the
+      # old index. That changes the digest line, so the summary asks for a
+      # commit, and the run after that reuses the library as it is.
       - name: size-report (10M)
-        if: env.SMOKE_ONLY != 'true'
+        id: size
+        if: env.SMOKE_ONLY != 'true' && env.SEARCH_ONLY != 'true'
         run: |
           set -euo pipefail
           # A rebuild moves the old dataset aside first, so an interrupted
@@ -165,24 +180,47 @@ jobs:
             mv -- "$DATASET" "$DATASET.old"
             rm -rf -- "$DATASET.old"
           fi
+          # The index folder's name is its format: v10-t3.
+          indexes() { ls "$DATASET/index" | tr '\n' ' '; }
+          before=""
+          if [ "$reuse" = 1 ]; then before="$(indexes)"; fi
           target/release/size-report --dataset "$DATASET" --torrents "$TORRENTS" --json reports/size.json
+          after="$(indexes)"
+          if [ "$reuse" = 1 ] && [ "$before" != "$after" ]; then
+            echo "$before-> $after" > reports/dataset-reindexed.txt
+          fi
           target/release/size-report --dataset "$DATASET" --torrents "$TORRENTS" --json reports/size-low.json --low-resource
 
       # A fresh process, so cold start and steady-state RSS are measured (the
       # process that built the dataset reports them unmeasured). No root: cold
       # start is reported as page-cache-as-found (bench/README.md).
       - name: search-bench (10M)
-        if: env.SMOKE_ONLY != 'true'
+        if: env.SMOKE_ONLY != 'true' && env.SEARCH_ONLY != 'true'
         run: |
           set -euo pipefail
           target/release/search-bench --dataset "$DATASET" --torrents "$TORRENTS" --json reports/search.json
           target/release/search-bench --dataset "$DATASET" --torrents "$TORRENTS" --json reports/search-low.json --low-resource
 
+      # A search_only run: search-bench as shipped, on the library a full run
+      # left. It never builds, indexes, moves or deletes anything: a library
+      # that isn't the committed one, or whose index has another format,
+      # stops the job here.
+      - name: search-bench on the kept library (10M)
+        if: env.SEARCH_ONLY == 'true'
+        run: |
+          set -euo pipefail
+          stop() { echo "::error::$1. Nothing was measured or changed: start a full run instead (both boxes unticked)"; exit 1; }
+          [ -f "$DIGEST" ] || stop "There's no $DIGEST to check the kept library against"
+          target/release/dataset-digest --dataset "$DATASET" --torrents "$TORRENTS" --expect "$DIGEST" || stop "The kept library doesn't match $DIGEST"
+          target/release/search-bench --dataset "$DATASET" --torrents "$TORRENTS" --built-only --json reports/search.json
+
       # The digest line of the dataset as this run left it, after its last
       # step that reads or writes it: kept with the reports and shown in the
-      # summary, never committed here (X-sec-S5-08-09).
+      # summary, never committed here (X-sec-S5-08-09). Also when search-bench
+      # failed: without the line, the next full run would build the library
+      # again.
       - name: dataset digest
-        if: env.SMOKE_ONLY != 'true'
+        if: ${{ !cancelled() && steps.size.outcome == 'success' }}
         run: |
           set -euo pipefail
           target/release/dataset-digest --dataset "$DATASET" --torrents "$TORRENTS" > reports/dataset-digest.txt
@@ -192,7 +230,7 @@ jobs:
       # a full pool, and its DHT node with full tables, each kind in a
       # process of its own. No dataset.
       - name: worker memory
-        if: env.SMOKE_ONLY != 'true'
+        if: env.SMOKE_ONLY != 'true' && env.SEARCH_ONLY != 'true'
         run: |
           set -euo pipefail
           # Each measures something of its own, so all run, and one that
@@ -210,7 +248,7 @@ jobs:
       # It makes its own small stores, in the job's folder, not on the
       # dataset disk. It runs whatever the steps before it found.
       - name: ingest-bench (four workers)
-        if: ${{ !cancelled() && env.SMOKE_ONLY != 'true' }}
+        if: ${{ !cancelled() && env.SMOKE_ONLY != 'true' && env.SEARCH_ONLY != 'true' }}
         run: TMPDIR="$RUNNER_TEMP" target/release/ingest-bench --gate --json reports/ingest.json
 
       - name: summary
@@ -219,13 +257,17 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           import json, os, pathlib
-          rows, failed = [], False
+          rows, cut, memory, failed = [], [], {}, False
           for path in sorted(pathlib.Path("reports").glob("*.json")):
               try:
                   r = json.loads(path.read_text())
               except ValueError as e:
                   rows.append(f"| {path.name} | ? | ? | unreadable: {e} |"); failed = True; continue
               bad = [x["id"] for x in r.get("rows", []) if x.get("status") == "fail"]
+              cut += [f"{path.name}: {x['id']}: {x['note']}" for x in r.get("rows", []) if x.get("note")]
+              if path.name in ("search.json", "search-low.json"):
+                  memory[path.name] = {x["id"]: x["value"] for x in r.get("rows", [])
+                                       if x["id"].startswith("rss.steady.") and x.get("value") is not None}
               open_ = [x["id"] for x in r.get("rows", []) if x.get("status") in ("unavailable", "unmeasured")]
               verdict = r.get("verdict", "?")
               if verdict not in ("pass", "incomplete", "fail"):
@@ -241,23 +283,53 @@ jobs:
               note = ", ".join(bad) if bad else (f"{len(open_)} rows not yet measurable" if open_ else "")
               rows.append(f"| {path.name} | {r.get('tool')} {r.get('mode')} | **{verdict}** | {note} |")
           want = ["smoke-size.json", "smoke-search.json", "smoke-ingest.json"]
-          if os.environ.get("SMOKE_ONLY") != "true":
+          if os.environ.get("SEARCH_ONLY") == "true":
+              want = ["search.json"]
+          elif os.environ.get("SMOKE_ONLY") != "true":
               want += ["size.json", "size-low.json", "search.json", "search-low.json", "ingest.json"]
           for name in want:
               if not pathlib.Path("reports", name).exists():
                   rows.append(f"| {name} | | **missing** | not written |")
                   failed = True
           out = ["## Bench 10M", "", f"Commit `{os.environ['GITHUB_SHA'][:12]}`, ref `{os.environ['GITHUB_REF_NAME']}`.", ""]
-          if pathlib.Path("reports/dataset-rebuilt.txt").exists():
-              out += ["The dataset was rebuilt in this run (no committed digest, or it didn't match).", ""]
+          if os.environ.get("SEARCH_ONLY") == "true":
+              out += ["Only the search speeds, on the kept library.", ""]
           digest = pathlib.Path("reports/dataset-digest.txt")
           if digest.exists():
-              out += [f"Dataset digest line: `{digest.read_text().strip()}`", ""]
+              line, where = digest.read_text().strip(), os.environ["DIGEST"]
+              committed = pathlib.Path(where)
+              kept = committed.exists() and committed.read_text().splitlines()[:1] == [line]
+              reindexed = pathlib.Path("reports/dataset-reindexed.txt")
+              if pathlib.Path("reports/dataset-rebuilt.txt").exists():
+                  why = "This run built the library again: none was committed, or the kept one didn't match."
+              elif reindexed.exists():
+                  why = ("This run kept the library and built its search index again, because the index "
+                         f"format changed ({reindexed.read_text().strip()}).")
+              else:
+                  why = "This run built the library, or changed it."
+              if kept:
+                  out += [f"The library matches `{where}`, so the next full run uses it again. There's nothing to commit.", ""]
+              else:
+                  out += [f"### Commit this line as `{where}`", "",
+                          f"{why} Until this line is the file's only line, every full run builds the library again:",
+                          "", "```text", line, "```", ""]
           out += ["| Report | Tool, mode | Verdict | Failing rows |", "|---|---|---|---|", *rows]
-          memory = pathlib.Path("reports/worker-memory.txt")
-          if memory.exists():
+          if cut:
+              out += ["", "### Queries cut short", "", *(f"- {x}" for x in cut)]
+          for name, values in memory.items():
+              if "rss.steady.max" not in values:
+                  continue
+              parts = [("", "All of it (VmRSS)"), (".own", "Its own memory"), (".shared", "Shared memory"),
+                       (".files", "Mapped files"), (".files.store", "- the store"),
+                       (".files.torrent-index", "- the torrent index"), (".files.file-index", "- the file index"),
+                       (".files.rest", "- the rest")]
+              show = lambda key: f"{values[key]:.0f}" if key in values else "?"
+              out += ["", f"### Memory while searching ({name}), MB", "", "| | Median | Highest |", "|---|---:|---:|"]
+              out += [f"| {label} | {show('rss.steady.median' + p)} | {show('rss.steady.max' + p)} |" for p, label in parts]
+          worker = pathlib.Path("reports/worker-memory.txt")
+          if worker.exists():
               shown = ("worker RSS", "DHT, ", "a clean stop", "test result")
-              lines = [x for x in memory.read_text().splitlines() if x.startswith(shown) or " h: " in x]
+              lines = [x for x in worker.read_text().splitlines() if x.startswith(shown) or " h: " in x]
               out += ["", "### Worker memory", "", "```text", *lines, "```"]
           out += ["", "`incomplete` passes, except for ingest.json: some rows stay unavailable until their features land. Smoke verdicts are not gated. G-v1-10m reads the full reports."]
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
