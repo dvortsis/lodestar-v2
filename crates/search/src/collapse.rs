@@ -51,7 +51,7 @@ use crate::cancel::{self, CancelToken};
 use crate::count::{self, Matcher, Total};
 use crate::cursor::Position;
 use crate::index::{Error, Hit, Result};
-use crate::lease::{EXACT_BUDGET, Lease, Start, WindowBound};
+use crate::lease::{EXACT_BUDGET, FirstRead, Lease, Start, WindowBound};
 use crate::population::Availability;
 
 /// Groups decided per page at most (served, or skipped as served
@@ -190,6 +190,20 @@ impl Default for Bounds {
     }
 }
 
+/// Hits walked at once for a page that still needs `need` groups.
+fn chunk(need: usize) -> usize {
+    need.saturating_mul(2).clamp(CHUNK_MIN, CHUNK_MAX)
+}
+
+/// What a lease taken for a collapsed page of `limit` groups from
+/// `offset` is read for first: the page's first chunk of hits.
+pub fn first_read(offset: usize, limit: usize) -> FirstRead {
+    FirstRead::Page {
+        offset: 0,
+        limit: chunk(offset.saturating_add(limit.max(1))),
+    }
+}
+
 pub(crate) fn page_with(
     lease: &Lease,
     start: Start,
@@ -223,8 +237,7 @@ pub(crate) fn page_with(
     };
     loop {
         cancel.check()?;
-        let need = skip + limit - rows.len();
-        let chunk = (need * 2).clamp(CHUNK_MIN, CHUNK_MAX);
+        let chunk = chunk(skip + limit - rows.len());
         let (pg, addrs, positions) = lease.page_ranked(from, chunk, cancel)?;
         walked += pg.hits.len();
         let found: Vec<Option<u64>> = addrs.iter().map(|a| keys.get(*a)).collect::<Result<_>>()?;
@@ -347,7 +360,9 @@ pub(crate) fn counts_within(
 
 /// The groups count once the torrents count is `torrents`: exact while
 /// that is (under `budget` for a count on demand, which may run out),
-/// else the estimate, which runs under `cancel` alone.
+/// else the estimate, which runs under `cancel` alone. A torrents count
+/// known only because the first page met every match ([`Lease::many`])
+/// doesn't make the groups worth another walk over all of them.
 pub(crate) fn groups_with(
     lease: &Lease,
     torrents: Total,
@@ -361,7 +376,7 @@ pub(crate) fn groups_with(
             approx: torrents.approx,
         });
     }
-    if !torrents.approx {
+    if !torrents.approx && (budget.is_some() || !lease.many()) {
         let counted = match budget {
             Some(b) => match exact_groups(lease, b) {
                 Err(Error::OutOfTime) => None,

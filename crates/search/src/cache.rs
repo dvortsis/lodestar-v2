@@ -59,7 +59,7 @@ use crate::compile;
 use crate::count::Total;
 use crate::facets::{self, FacetParams, Facets};
 use crate::index::{self, Hit, Result, SearchIndex, Sort};
-use crate::lease::{Lease, Page, Start};
+use crate::lease::{FirstRead, Lease, Page, Start};
 use crate::query::Node;
 
 /// Bounds on the [`ResultCache`], per kind (searches, facets).
@@ -88,7 +88,8 @@ impl Default for CacheConfig {
 }
 
 /// What a cached search holds besides its page: the lease, at about 1–2
-/// KB (architecture §16, B5a), estimated at the top of that range.
+/// KB (architecture §16, B5a), estimated at the top of that range. Its
+/// first page was read, so it keeps no candidates ([`FirstRead`]).
 const LEASE_BYTES: usize = 2048;
 /// Bookkeeping per entry (the slot, the key's generation, the map).
 const ENTRY_BYTES: usize = 256;
@@ -319,6 +320,10 @@ impl ResultCache {
                 spec.now,
                 spec.utc_offset,
                 spec.sort,
+                FirstRead::Page {
+                    offset: 0,
+                    limit: spec.limit,
+                },
                 cancel,
             )?);
             let page = lease.page(Start::Offset(0), spec.limit, cancel)?;
@@ -355,6 +360,7 @@ impl ResultCache {
                 spec.now,
                 spec.utc_offset,
                 spec.sort,
+                FirstRead::Count,
                 cancel,
             )?;
             let got = facets::facets(&lease, spec.node, spec.filters, spec.params, cancel)?;

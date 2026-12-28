@@ -339,7 +339,16 @@ fn time_of_day_is_keyed_by_the_zone() {
     assert_eq!(cache.search(&index, &at(0), &c).unwrap().1, Outcome::Hit);
     let (east, o) = cache.search(&index, &at(5 * 3600), &c).unwrap();
     assert_eq!(o, Outcome::Miss, "another zone is another result");
-    let fresh = Lease::new_at(index.clone(), &node, NOW, 5 * 3600, Sort::Relevance, &c).unwrap();
+    let fresh = Lease::new_at(
+        index.clone(),
+        &node,
+        NOW,
+        5 * 3600,
+        Sort::Relevance,
+        FirstRead::Count,
+        &c,
+    )
+    .unwrap();
     assert_eq!(east.lease.total(), fresh.total());
     assert_eq!(east.page, fresh.page(Start::Offset(0), 10, &c).unwrap());
     // Without `time:`, the zone isn't in the key.

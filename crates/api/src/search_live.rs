@@ -41,8 +41,8 @@ use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use lodestar_search::{
-    CancelToken, Due, Lease, Node, PercolateLimits, Result as SearchResult, SearchIndex, Sort,
-    percolate,
+    CancelToken, Due, FirstRead, Lease, Node, PercolateLimits, Result as SearchResult, SearchIndex,
+    Sort, percolate,
 };
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -710,6 +710,7 @@ pub(crate) async fn register(
             unix_now(),
             tz * 60,
             Sort::Relevance,
+            FirstRead::Count,
             &cancel,
         )?;
         Ok::<_, lodestar_search::Error>((lease.stemmed(), searchable(lease.index())?))

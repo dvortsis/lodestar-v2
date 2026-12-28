@@ -28,6 +28,16 @@
 //!   compiled query sees one answer. A stop leaves the clause **partial**
 //!   ([`stopped`]): what was verified, never a silent truncation, for the
 //!   UI's "Stopped after 2 s" with a ≈ count.
+//! - **Two threads** (X-regex-verify-speed). A verify that has checked
+//!   [`HELP_AFTER`] candidates and has more to do starts a second thread,
+//!   if a permit is free that no other verify waits for
+//!   ([`crate::regex_permit`]). They share what's left in pieces of
+//!   [`PIECE_DOCS`] documents, under the same deadline and token, and the
+//!   matches are the same as one thread's. Once another verify waits for
+//!   a permit, the second thread gives its own up at its next look at the
+//!   clock and leaves the rest of its piece to the caller's thread. So
+//!   patterns never hold more threads than there are permits, and a busy
+//!   server verifies on one thread a search, as before.
 //! - **A lease** seals its snapshot and then [`release`]s the verifiers
 //!   and prefilters: it keeps only the verified matches, whose size
 //!   [`retained_bytes`] reports for the lease limits (S8-10).
@@ -46,7 +56,8 @@
 //!   [`seal_where`] narrows a percolation run's clauses by its range too.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::ops::Range;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -56,14 +67,14 @@ use tantivy::query::{
     AllQuery, BooleanQuery, ConstScorer, EmptyScorer, EnableScoring, Explanation, Occur, Query,
     Scorer, TermQuery, Weight,
 };
-use tantivy::schema::{Field, IndexRecordOption, Value};
-use tantivy::{
-    BitSet, DocId, DocSet, Score, Searcher, SegmentReader, TERMINATED, TantivyDocument, Term,
-};
+use tantivy::schema::document::{DeserializeError, DocumentDeserialize, DocumentDeserializer};
+use tantivy::schema::{Field, IndexRecordOption, OwnedValue};
+use tantivy::store::StoreReader;
+use tantivy::{BitSet, DocId, DocSet, Score, Searcher, SegmentReader, TERMINATED, Term};
 
 use crate::CancelToken;
 use crate::regex::{Pattern, Plan};
-use crate::regex_permit::Permits;
+use crate::regex_permit::{Permit, Permits};
 
 /// How long one search's regex clauses may plan, compile and verify,
 /// together (§3: p95 < 500 ms; the UI says "Stopped after 2 s"). Past it
@@ -155,6 +166,16 @@ pub const SIZE_LIMIT: usize = 10 << 20;
 pub const DFA_SIZE_LIMIT: usize = 2 << 20;
 /// Candidates verified between two looks at the clock and the token.
 const CHECK_EVERY: u32 = 64;
+/// Documents in one [`Pieces`] piece: the unit two verify threads share a
+/// clause's segments by. About 150 docstore blocks of names, so a block
+/// read twice at a piece's edge costs nothing that shows, and one thread
+/// waits at most one piece for the other at the end.
+const PIECE_DOCS: DocId = 1 << 15;
+/// Candidates a verify checks alone before it asks for a second thread
+/// ([`RegexQuery::walk`]): about 0.15 ms of work where most names are
+/// candidates, 1 to 2 ms where each is in a docstore block of its own. So
+/// a selective pattern never starts a thread it wouldn't use.
+const HELP_AFTER: u32 = 256;
 /// Docstore blocks each segment's verifier keeps decompressed: names are
 /// read in document order, so one is enough to read a block once; a few
 /// more cost little.
@@ -405,7 +426,7 @@ struct State {
     partial: AtomicBool,
     /// Each segment's verified matches.
     done: Mutex<HashMap<SegmentId, Arc<Matches>>>,
-    /// The verify permits each segment's verify takes one of first
+    /// The verify permits a verify holds one or two of while it runs
     /// (X-regex-permit).
     permits: Arc<Permits>,
     /// What each segment's matches are complete within: emptied once
@@ -431,6 +452,225 @@ struct Candidates {
     fresh: Option<Box<dyn Weight>>,
 }
 
+/// A segment to verify, and its candidates' weight; `None`: every
+/// document.
+struct Part<'a> {
+    reader: &'a SegmentReader,
+    weight: Option<&'a dyn Weight>,
+}
+
+/// How a verify is shared out: [`PIECE_DOCS`], [`HELP_AFTER`] and
+/// [`CHECK_EVERY`], smaller in the tests that share small indexes.
+#[derive(Clone, Copy)]
+struct Split {
+    piece_docs: DocId,
+    help_after: u32,
+    check_every: u32,
+}
+
+fn split() -> Split {
+    #[cfg(test)]
+    if let Some(split) = tests::SPLIT.with(std::cell::Cell::get) {
+        return split;
+    }
+    Split {
+        piece_docs: PIECE_DOCS,
+        help_after: HELP_AFTER,
+        check_every: CHECK_EVERY,
+    }
+}
+
+/// A verify's segments cut into pieces of [`PIECE_DOCS`] documents, which
+/// its threads take one after another, in order: a thread's scorers only
+/// ever move forward.
+struct Pieces<'a> {
+    parts: &'a [Part<'a>],
+    split: Split,
+    all: Vec<(usize, Range<DocId>)>,
+    next: AtomicUsize,
+    /// Each part's pieces not verified whole yet.
+    left: Vec<AtomicUsize>,
+    /// What the second thread left of its piece when it gave its permit up.
+    back: Mutex<Option<(usize, Range<DocId>)>>,
+    /// A piece left unverified makes the whole verify worthless
+    /// ([`RegexQuery::widen`]): it ends there.
+    all_or_nothing: bool,
+    #[cfg(test)]
+    probe: Option<tests::Probe>,
+}
+
+/// Ends the pieces when a thread's share of them fails or panics, so the
+/// other doesn't go on for nothing.
+struct EndUnlessDone<'a>(&'a Pieces<'a>);
+
+impl Drop for EndUnlessDone<'_> {
+    fn drop(&mut self) {
+        self.0.end();
+        #[cfg(test)]
+        self.0.tell(tests::Step::Ended);
+    }
+}
+
+impl<'a> Pieces<'a> {
+    fn of(parts: &'a [Part<'a>], split: Split, all_or_nothing: bool) -> Pieces<'a> {
+        let size = split.piece_docs;
+        let (mut all, mut left) = (Vec::new(), Vec::new());
+        for (i, part) in parts.iter().enumerate() {
+            let max = part.reader.max_doc();
+            let had = all.len();
+            all.extend(
+                (0..max)
+                    .step_by(size as usize)
+                    .map(|from| (i, from..max.min(from + size))),
+            );
+            left.push(AtomicUsize::new(all.len() - had));
+        }
+        Pieces {
+            parts,
+            split,
+            all,
+            next: AtomicUsize::new(0),
+            left,
+            back: Mutex::new(None),
+            all_or_nothing,
+            #[cfg(test)]
+            probe: tests::PROBE.with(|p| p.borrow().clone()),
+        }
+    }
+
+    #[cfg(test)]
+    fn tell(&self, step: tests::Step) {
+        if let Some(probe) = &self.probe {
+            probe(step);
+        }
+    }
+
+    /// The next piece: its part and its documents.
+    fn take(&self) -> Option<(usize, Range<DocId>)> {
+        self.all
+            .get(self.next.fetch_add(1, Ordering::Relaxed))
+            .cloned()
+    }
+
+    fn any_left(&self) -> bool {
+        self.next.load(Ordering::Relaxed) < self.all.len()
+    }
+
+    /// Leaves the pieces not taken yet.
+    fn end(&self) {
+        self.next.store(self.all.len(), Ordering::Relaxed);
+    }
+
+    /// Makes what the second thread left of its piece the one piece to
+    /// take, if it left any. Only once both threads are done: it lies
+    /// behind what the caller's thread has verified since.
+    fn take_back(&mut self) -> bool {
+        let back = self
+            .back
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let any = back.is_some();
+        if let Some(piece) = back {
+            self.all = vec![piece];
+            self.next = AtomicUsize::new(0);
+        }
+        any
+    }
+
+    /// One piece of `part` had every candidate verified.
+    fn verified(&self, part: usize) {
+        self.left[part].fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// Whether every candidate of `part` was verified. Read once the
+    /// threads are joined, which is what orders their counts before it.
+    fn whole(&self, part: usize) -> bool {
+        self.left[part].load(Ordering::Relaxed) == 0
+    }
+}
+
+/// A part a thread is verifying.
+struct OpenPart<'a> {
+    reader: &'a SegmentReader,
+    /// `None`: every document is a candidate.
+    candidates: Option<Box<dyn Scorer>>,
+    /// Opened for the first candidate: a segment with none reads nothing.
+    store: Option<StoreReader>,
+}
+
+impl<'a> OpenPart<'a> {
+    fn of(part: &Part<'a>) -> tantivy::Result<OpenPart<'a>> {
+        Ok(OpenPart {
+            reader: part.reader,
+            candidates: part
+                .weight
+                .map(|w| w.scorer(part.reader, 1.0))
+                .transpose()?,
+            store: None,
+        })
+    }
+
+    /// The first candidate at `target` or after it, [`TERMINATED`] for
+    /// none.
+    fn seek(&mut self, target: DocId) -> DocId {
+        match &mut self.candidates {
+            Some(c) if c.doc() < target => c.seek(target),
+            Some(c) => c.doc(),
+            None => target,
+        }
+    }
+
+    /// The candidate after `doc`, the current one.
+    fn next(&mut self, doc: DocId) -> DocId {
+        match &mut self.candidates {
+            Some(c) => c.advance(),
+            None => doc + 1,
+        }
+    }
+
+    /// Whether the segment has no candidate left.
+    fn spent(&self) -> bool {
+        self.candidates
+            .as_ref()
+            .is_some_and(|c| c.doc() == TERMINATED)
+    }
+
+    /// Whether `doc` is alive and `re` matches its stored `name`.
+    fn name_matches(&mut self, name: Field, re: &Regex, doc: DocId) -> tantivy::Result<bool> {
+        if self.reader.alive_bitset().is_some_and(|a| !a.is_alive(doc)) {
+            return Ok(false);
+        }
+        let store = match &mut self.store {
+            Some(store) => store,
+            none => none.insert(self.reader.get_store_reader(STORE_BLOCKS)?),
+        };
+        let stored: Stored = store.get(doc)?;
+        Ok(stored
+            .0
+            .iter()
+            .find(|(f, _)| *f == name)
+            .is_some_and(|(_, v)| matches!(v, OwnedValue::Str(s) if re.is_match(s))))
+    }
+}
+
+/// A stored document's fields as they're read: the verifier reads every
+/// candidate's, and a `TantivyDocument` would copy each into its own
+/// buffers first.
+struct Stored(Vec<(Field, OwnedValue)>);
+
+impl DocumentDeserialize for Stored {
+    fn deserialize<'de, D: DocumentDeserializer<'de>>(
+        mut fields: D,
+    ) -> Result<Stored, DeserializeError> {
+        let mut out = Vec::with_capacity(fields.size_hint());
+        while let Some(field) = fields.next_field()? {
+            out.push(field);
+        }
+        Ok(Stored(out))
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -450,8 +690,8 @@ impl RegexQuery {
     /// until `deadline`, within `scope`. `trigram` is `name_trigram` when
     /// it's complete in the snapshot searched (a prefilter on a field
     /// still being filled would drop names it hasn't reached), else
-    /// `None`: every name is then verified. Each segment's verify takes
-    /// one of `permits` first. `base` is a kept clause for the same
+    /// `None`: every name is then verified. A verify holds one of
+    /// `permits`, or two, while it runs. `base` is a kept clause for the same
     /// pattern whose scope doesn't cover `scope` ([`Shared::get`]).
     pub(crate) fn new(
         pattern: &str,
@@ -616,137 +856,285 @@ impl RegexQuery {
         if let Some(set) = self.done(id) {
             return Ok(set);
         }
-        let set = Arc::new(match (prepared, candidates) {
-            (Some(p), Some(c)) => self.verify(p, c, reader, cancel)?,
+        self.verify(prepared, candidates, &[reader], cancel)?;
+        Ok(self
+            .done(id)
+            .unwrap_or_else(|| Arc::new(Matches::Sparse(Vec::new()))))
+    }
+
+    /// Verifies `readers`, none of them done yet, and keeps their matches.
+    /// Two passes may race on one segment, such as an unsealed sorted
+    /// search's parallel pieces of it: both verify (accepted: it only
+    /// happens outside a lease, within one budget), and the first kept
+    /// wins, so every pass sees one answer.
+    fn verify(
+        &self,
+        prepared: Option<&Prepared>,
+        candidates: Option<&Candidates>,
+        readers: &[&SegmentReader],
+        cancel: Option<&CancelToken>,
+    ) -> tantivy::Result<()> {
+        let keep = |reader: &SegmentReader, set: Matches| {
+            lock(&self.state.done)
+                .entry(reader.segment_id())
+                .or_insert_with(|| Arc::new(set));
+        };
+        let (Some(prepared), Some(candidates)) = (prepared, candidates) else {
             // Released, yet a segment wasn't sealed: never, since a lease
             // seals its whole snapshot. Reported as a stop, not answered
             // as "nothing".
-            _ => {
-                debug_assert!(false, "a released regex clause met a new segment");
-                self.stop();
-                Matches::Sparse(Vec::new())
-            }
-        });
-        // Two passes may race on one segment, such as an unsealed sorted
-        // search's parallel pieces of it: both verify (accepted: it only
-        // happens outside a lease, within one budget), and the first kept
-        // wins, so every pass sees one answer.
-        Ok(lock(&self.state.done).entry(id).or_insert(set).clone())
-    }
-
-    fn verify(
-        &self,
-        prepared: &Prepared,
-        candidates: &Candidates,
-        reader: &SegmentReader,
-        cancel: Option<&CancelToken>,
-    ) -> tantivy::Result<Matches> {
-        let max = reader.max_doc();
-        // What the base clause verified of this segment, if it did: only
-        // the candidates its scope left out are verified here.
-        let base = lock(&self.state.base)
-            .as_ref()
-            .and_then(|b| b.done(reader.segment_id()));
-        let Some(re) = &prepared.verifier else {
-            return Ok(union(base.as_deref(), Matches::Sparse(Vec::new()), max));
-        };
-        #[cfg(test)]
-        tests::VERIFIED_ON
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((self.source.clone(), std::thread::current().id()));
-        let weight = match (&base, &candidates.fresh) {
-            (Some(_), Some(fresh)) => Some(fresh),
-            _ => candidates.all.as_ref(),
-        };
-        let (found, whole) = self.walk(re, weight.map(AsRef::as_ref), reader, cancel)?;
-        if !whole {
+            debug_assert!(false, "a released regex clause met a new segment");
             self.stop();
+            for reader in readers {
+                keep(reader, Matches::Sparse(Vec::new()));
+            }
+            return Ok(());
+        };
+        // What the base clause verified of each segment, if it did: only
+        // the candidates its scope left out are verified here.
+        let bases: Vec<Option<Arc<Matches>>> = {
+            let base = lock(&self.state.base);
+            readers
+                .iter()
+                .map(|r| base.as_ref().and_then(|b| b.done(r.segment_id())))
+                .collect()
+        };
+        let found = match &prepared.verifier {
+            // A refused pattern matches nothing.
+            None => readers
+                .iter()
+                .map(|_| (Matches::Sparse(Vec::new()), true))
+                .collect(),
+            Some(re) => {
+                let parts: Vec<Part<'_>> = readers
+                    .iter()
+                    .zip(&bases)
+                    .map(|(reader, base)| Part {
+                        reader,
+                        weight: match (base, &candidates.fresh) {
+                            (Some(_), Some(fresh)) => Some(fresh.as_ref()),
+                            _ => candidates.all.as_deref(),
+                        },
+                    })
+                    .collect();
+                self.walk(re, &parts, cancel, false)?
+            }
+        };
+        for ((reader, base), (found, whole)) in readers.iter().zip(&bases).zip(found) {
+            if !whole {
+                self.stop();
+            }
+            keep(reader, union(base.as_deref(), found, reader.max_doc()));
         }
-        Ok(union(base.as_deref(), found, max))
+        Ok(())
     }
 
-    /// Verifies `weight`'s candidates in `reader` (every document for
-    /// `None`) until the deadline or `cancel`: the matches found, and
-    /// whether every candidate was verified. The clock and a permit come
-    /// before the candidates' scorer is built, so no work is done past the
-    /// deadline or beside the permits (security review, low 1); a
-    /// segment with no candidate gives its permit back at once.
+    /// Verifies each part's candidates until the deadline or `cancel`: for
+    /// each, the matches found, and whether every candidate was verified.
+    /// With `all_or_nothing`, it ends at the first piece left unverified.
+    ///
+    /// The caller's thread takes the pieces in order; once it has checked
+    /// [`HELP_AFTER`] candidates it starts a second thread for the pieces
+    /// left, if a permit is to spare ([`Permits::spare`]).
     fn walk(
         &self,
         re: &Regex,
-        weight: Option<&dyn Weight>,
-        reader: &SegmentReader,
+        parts: &[Part<'_>],
         cancel: Option<&CancelToken>,
-    ) -> tantivy::Result<(Matches, bool)> {
-        let max = reader.max_doc();
-        if self.out_of_time(cancel) {
-            return Ok((Matches::Sparse(Vec::new()), false));
-        }
-        // At most a few segments verify at once, process-wide
-        // (X-regex-permit). Waiting spends this clause's budget; a verify
-        // that gets no permit in time stops as one out of time does. The
-        // permit goes back when this returns, or unwinds.
-        let Some(_permit) = self.state.permits.acquire(self.state.deadline, cancel) else {
-            return Ok((Matches::Sparse(Vec::new()), false));
-        };
-        let mut walk = weight.map(|w| w.scorer(reader, 1.0)).transpose()?;
-        // The first candidate: with none, every one is verified.
-        let first = walk.as_ref().map_or(0, |w| w.doc());
-        if first >= max {
-            return Ok((Matches::Sparse(Vec::new()), true));
-        }
-        let store = reader.get_store_reader(STORE_BLOCKS)?;
-        let alive = reader.alive_bitset();
+        all_or_nothing: bool,
+    ) -> tantivy::Result<Vec<(Matches, bool)>> {
+        let mut pieces = Pieces::of(parts, split(), all_or_nothing);
         let stop_after = STOP_AFTER.with(std::cell::Cell::get);
+        // The caller's thread's permit goes back when this returns, or
+        // unwinds.
+        let mut permit = None;
+        let (mine, theirs) = std::thread::scope(|s| {
+            let mut second = None;
+            let mut help = || {
+                // The tests' work limit counts one thread's candidates.
+                if second.is_some() || stop_after.is_some() || !pieces.any_left() {
+                    return;
+                }
+                let Some(spare) = self.state.permits.spare() else {
+                    return;
+                };
+                let pieces = &pieces;
+                // A thread the system refuses is one less: the caller's
+                // carries on, and the permit goes back.
+                second = std::thread::Builder::new()
+                    .name("regex-verify".into())
+                    .spawn_scoped(s, move || {
+                        // A clone has a lazy DFA of its own: two threads on
+                        // one would take turns.
+                        let re = re.clone();
+                        self.work(&re, pieces, cancel, &mut Some(spare), None, None)
+                    })
+                    .ok();
+                #[cfg(test)]
+                if second.is_some() {
+                    pieces.tell(tests::Step::Started);
+                }
+            };
+            let mine = self.work(
+                re,
+                &pieces,
+                cancel,
+                &mut permit,
+                stop_after,
+                Some(&mut help),
+            );
+            let theirs = second.map(|t| {
+                t.join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            });
+            (mine, theirs)
+        });
+        let mut found = vec![mine?];
+        found.extend(theirs.transpose()?);
+        if pieces.take_back() {
+            found.push(self.work(
+                re,
+                &pieces,
+                cancel,
+                &mut permit,
+                stop_after,
+                Some(&mut || ()),
+            )?);
+        }
+        drop(permit);
+        let mut found: Vec<_> = found.into_iter().map(Vec::into_iter).collect();
+        Ok(parts
+            .iter()
+            .enumerate()
+            .map(|(i, part)| {
+                let mut all = found
+                    .iter_mut()
+                    .filter_map(Iterator::next)
+                    .reduce(|a, b| union(Some(&b), a, part.reader.max_doc()))
+                    .unwrap_or(Matches::Sparse(Vec::new()));
+                if let Matches::Sparse(ids) = &mut all {
+                    ids.shrink_to_fit();
+                }
+                (all, pieces.whole(i))
+            })
+            .collect())
+    }
+
+    /// One thread's share of a [`walk`](Self::walk): takes pieces until
+    /// none is left, or the clock or `cancel` stops it. Its matches in each
+    /// part.
+    ///
+    /// `help`, the caller's thread's, is called while there's work a second
+    /// thread could take. The second thread has none, and comes with its
+    /// permit: once another verify waits for one it ends, giving back what
+    /// it hasn't verified of its piece ([`Pieces::back`]).
+    ///
+    /// The clock and a permit come before a part's scorer is built, so no
+    /// work is done past the deadline or beside the permits (security
+    /// review, low 1).
+    fn work(
+        &self,
+        re: &Regex,
+        pieces: &Pieces<'_>,
+        cancel: Option<&CancelToken>,
+        permit: &mut Option<Permit>,
+        stop_after: Option<u32>,
+        mut help: Option<&mut dyn FnMut()>,
+    ) -> tantivy::Result<Vec<Matches>> {
+        let second = help.is_none();
+        let permits = &self.state.permits;
+        let end_unless_done = EndUnlessDone(pieces);
         // Ids until they'd outgrow a bitset, then the bitset: never more
         // than the smaller of the two while verifying, either.
-        let mut found = Matches::Sparse(Vec::new());
-        let mut n = 0u32;
-        let mut check = |doc: DocId| -> tantivy::Result<bool> {
-            n += 1;
-            if (n.is_multiple_of(CHECK_EVERY) && self.out_of_time(cancel))
-                || stop_after.is_some_and(|limit| n > limit)
+        let mut found: Vec<Matches> = pieces
+            .parts
+            .iter()
+            .map(|_| Matches::Sparse(Vec::new()))
+            .collect();
+        let mut open: Option<(usize, OpenPart<'_>)> = None;
+        // Candidates checked: in the part, and in all.
+        let (mut n, mut all) = (0u32, 0u32);
+        'pieces: while let Some((i, docs)) = pieces.take() {
+            #[cfg(test)]
+            pieces.tell(tests::Step::Took { second });
+            let same = open.as_ref().filter(|(at, _)| *at == i);
+            // Past the segment's last candidate there's nothing to verify,
+            // so nothing to be too late for.
+            if same.is_some_and(|(_, part)| part.spent()) {
+                pieces.verified(i);
+                continue;
+            }
+            let moved = same.is_none();
+            if self.out_of_time(cancel) {
+                break;
+            }
+            let part = &pieces.parts[i];
+            // At most a few threads verify at once, process-wide
+            // (X-regex-permit). Waiting spends this clause's budget; a
+            // verify that gets no permit in time stops, as one out of time
+            // does. Between two segments one that waits goes first.
+            let deadline = self.state.deadline;
+            *permit = match permit.take() {
+                Some(held) if moved && !second => permits.take_turns(held, deadline, cancel),
+                Some(held) => Some(held),
+                None => permits.acquire(deadline, cancel),
+            };
+            if permit.is_none() {
+                break;
+            }
+            if moved {
+                #[cfg(test)]
+                tests::VERIFIED_ON
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push((self.source.clone(), std::thread::current().id()));
+                n = 0;
+                open = Some((i, OpenPart::of(part)?));
+            }
+            let Some((_, at)) = &mut open else { continue };
+            if let Some(help) = &mut help
+                && all >= pieces.split.help_after
             {
-                return Ok(false);
+                help();
             }
-            if alive.is_some_and(|a| !a.is_alive(doc)) {
-                return Ok(true);
-            }
-            let d: TantivyDocument = store.get(doc)?;
-            if d.get_first(self.name)
-                .and_then(|v| v.as_str())
-                .is_some_and(|name| re.is_match(name))
-            {
-                found.insert(doc, max);
-            }
-            Ok(true)
-        };
-        let mut whole = true;
-        match &mut walk {
-            Some(candidates) => {
-                let mut doc = first;
-                while doc != TERMINATED {
-                    if !check(doc)? {
-                        whole = false;
-                        break;
-                    }
-                    doc = candidates.advance();
+            let max = part.reader.max_doc();
+            let mut done = true;
+            let mut doc = at.seek(docs.start);
+            while doc < docs.end {
+                (n, all) = (n + 1, all.saturating_add(1));
+                let look = n.is_multiple_of(pieces.split.check_every);
+                if (look && self.out_of_time(cancel)) || stop_after.is_some_and(|limit| n > limit) {
+                    done = false;
+                    break;
                 }
-            }
-            None => {
-                for doc in 0..max {
-                    if !check(doc)? {
-                        whole = false;
-                        break;
-                    }
+                // The second thread only borrows a permit no one waits for.
+                if look && second && permits.wanted() {
+                    *lock(&pieces.back) = Some((i, doc..docs.end));
+                    break 'pieces;
                 }
+                #[cfg(test)]
+                pieces.tell(tests::Step::Checks { second });
+                if at.name_matches(self.name, re, doc)? {
+                    found[i].insert(doc, max);
+                }
+                if let Some(help) = &mut help
+                    && all == pieces.split.help_after
+                {
+                    help();
+                }
+                doc = at.next(doc);
+            }
+            if done {
+                pieces.verified(i);
+            } else if pieces.all_or_nothing {
+                pieces.end();
+            }
+            if second && permits.wanted() {
+                break;
             }
         }
-        if let Matches::Sparse(ids) = &mut found {
-            ids.shrink_to_fit();
-        }
-        Ok((found, whole))
+        std::mem::forget(end_unless_done);
+        Ok(found)
     }
 
     /// Verifies every segment of `searcher` not done yet, under `cancel`,
@@ -763,14 +1151,15 @@ impl RegexQuery {
         }
         // Nothing to verify (a lease's clause reused as it is): nothing is
         // planned, so a pass after the deadline doesn't stop at planning.
-        let todo = {
+        let todo: Vec<&SegmentReader> = {
             let done = lock(&self.state.done);
             searcher
                 .segment_readers()
                 .iter()
-                .any(|r| only(r) && !done.contains_key(&r.segment_id()))
+                .filter(|r| only(r) && !done.contains_key(&r.segment_id()))
+                .collect()
         };
-        if !todo {
+        if todo.is_empty() {
             return Ok(());
         }
         let prepared = self.prepared();
@@ -779,15 +1168,12 @@ impl RegexQuery {
             EnableScoring::disabled_from_searcher(searcher),
             within,
         )?;
-        for reader in searcher.segment_readers().iter().filter(|r| only(r)) {
-            self.matches(
-                prepared.as_deref(),
-                candidates.as_ref(),
-                reader,
-                Some(cancel),
-            )?;
-        }
-        Ok(())
+        self.verify(
+            prepared.as_deref(),
+            candidates.as_ref(),
+            &todo,
+            Some(cancel),
+        )
     }
 
     /// Verifies the candidates the scope left out, in every segment of
@@ -827,19 +1213,32 @@ impl RegexQuery {
         let weight = conjunction(clauses)
             .map(|q| q.weight(EnableScoring::disabled_from_searcher(searcher)))
             .transpose()?;
-        let mut wider = Vec::new();
-        for reader in searcher.segment_readers() {
-            let id = reader.segment_id();
-            // Every segment was sealed first; one that wasn't isn't widened.
-            let Some(had) = self.done(id) else {
-                return Ok(false);
-            };
-            let (found, whole) = self.walk(re, weight.as_deref(), reader, Some(cancel))?;
-            if !whole {
-                return Ok(false);
-            }
-            wider.push((id, union(Some(&had), found, reader.max_doc())));
+        let readers = searcher.segment_readers();
+        // Every segment was sealed first; one that wasn't isn't widened.
+        let Some(had) = readers
+            .iter()
+            .map(|r| self.done(r.segment_id()))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(false);
+        };
+        let parts: Vec<Part<'_>> = readers
+            .iter()
+            .map(|reader| Part {
+                reader,
+                weight: weight.as_deref(),
+            })
+            .collect();
+        let found = self.walk(re, &parts, Some(cancel), true)?;
+        if found.iter().any(|(_, whole)| !whole) {
+            return Ok(false);
         }
+        let wider: Vec<(SegmentId, Matches)> = readers
+            .iter()
+            .zip(&had)
+            .zip(found)
+            .map(|((r, had), (found, _))| (r.segment_id(), union(Some(had), found, r.max_doc())))
+            .collect();
         let mut done = lock(&self.state.done);
         for (id, m) in wider {
             done.insert(id, Arc::new(m));
@@ -1372,14 +1771,87 @@ pub(crate) fn scope_keys(query: &dyn Query) -> Vec<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+    use std::collections::BTreeSet;
+    use std::sync::atomic::AtomicU32;
     use tantivy::collector::DocSetCollector;
-    use tantivy::{Index, IndexWriter, Searcher};
+    use tantivy::schema::Value;
+    use tantivy::{DocAddress, Index, IndexWriter, Searcher, TantivyDocument};
 
     use crate::schema::{self, Fields};
 
+    /// What a verify's threads do, told to a test's [`PROBE`] on the
+    /// thread that does it. `second`: the thread a verify started.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Step {
+        /// The caller's thread has started the second one.
+        Started,
+        /// A thread took a piece.
+        Took { second: bool },
+        /// A thread is about to check a candidate.
+        Checks { second: bool },
+        /// A thread's share failed or panicked, and ended the pieces.
+        Ended,
+    }
+
+    pub(super) type Probe = Arc<dyn Fn(Step) + Send + Sync>;
+
+    thread_local! {
+        /// The split of the verifies called on this thread; `None`: the
+        /// product's.
+        pub(super) static SPLIT: std::cell::Cell<Option<Split>> =
+            const { std::cell::Cell::new(None) };
+        /// Told each step of the verifies called on this thread.
+        pub(super) static PROBE: std::cell::RefCell<Option<Probe>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Verifies called on this thread share pieces of `piece_docs`
+    /// documents from their `help_after`th candidate, look at the clock
+    /// every `check_every`, and tell `probe`, until this is dropped.
+    struct TwoThreads;
+    impl TwoThreads {
+        fn new(piece_docs: DocId, help_after: u32, check_every: u32, probe: Probe) -> TwoThreads {
+            SPLIT.with(|c| {
+                c.set(Some(Split {
+                    piece_docs,
+                    help_after,
+                    check_every,
+                }))
+            });
+            PROBE.with(|p| *p.borrow_mut() = Some(probe));
+            TwoThreads
+        }
+    }
+    impl Drop for TwoThreads {
+        fn drop(&mut self) {
+            SPLIT.with(|c| c.set(None));
+            PROBE.with(|p| *p.borrow_mut() = None);
+        }
+    }
+
+    /// Waits for `done`, at most 10 s.
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out: {what}");
+            std::thread::yield_now();
+        }
+    }
+
     fn index(names: &[&str]) -> (Searcher, Fields) {
+        index_of(&[names], &[])
+    }
+
+    /// An index with a segment for each of `segments`, less the names in
+    /// `deleted`.
+    fn index_of(segments: &[&[&str]], deleted: &[&str]) -> (Searcher, Fields) {
         let (schema, fields) = schema::build();
-        let index = Index::create_in_ram(schema);
+        let index = Index::builder()
+            .schema(schema)
+            .settings(schema::settings())
+            .create_in_ram()
+            .unwrap();
         index
             .tokenizers()
             .register(schema::TRIGRAM_TOKENIZER, schema::trigram_analyzer());
@@ -1387,14 +1859,23 @@ mod tests {
             crate::tokenizer::NAME_TOKENIZER,
             crate::tokenizer::NameTokenizer::default(),
         );
-        let mut w: IndexWriter = index.writer(15 << 20).unwrap();
-        for n in names {
-            let mut d = TantivyDocument::new();
-            d.add_text(fields.name, n);
-            if let Some(grams) = crate::doc::trigram_tokens(n) {
-                d.add_pre_tokenized_text(fields.name_trigram, grams);
+        let mut w: IndexWriter = index.writer_with_num_threads(1, 15 << 20).unwrap();
+        w.set_merge_policy(Box::new(tantivy::indexer::NoMergePolicy));
+        for names in segments {
+            for n in *names {
+                let mut d = TantivyDocument::new();
+                d.add_text(fields.name, n);
+                // Every name twice over: `ext` holds it whole, to delete by.
+                d.add_text(fields.ext, n);
+                if let Some(grams) = crate::doc::trigram_tokens(n) {
+                    d.add_pre_tokenized_text(fields.name_trigram, grams);
+                }
+                w.add_document(d).unwrap();
             }
-            w.add_document(d).unwrap();
+            w.commit().unwrap();
+        }
+        for n in deleted {
+            w.delete_term(Term::from_field_text(fields.ext, n));
         }
         w.commit().unwrap();
         (index.reader().unwrap().searcher(), fields)
@@ -1916,5 +2397,371 @@ mod tests {
         assert_eq!(all(&u), want);
         assert_eq!(all(&union(None, sparse(&[4]), max)), [4]);
         assert_eq!(all(&union(Some(&sparse(&[4])), sparse(&[]), max)), [4]);
+    }
+
+    /// The names a segment of the shared-verify tests may hold.
+    fn a_name() -> impl Strategy<Value = String> {
+        let word = prop::sample::select(vec![
+            "show", "rare", "needle", "Needle", "S01E02", "s1e2", "1999", "2024", "x264", "剧集",
+            "é", "a", "",
+        ]);
+        (prop::collection::vec(word, 1..5), any::<bool>()).prop_map(|(words, long)| {
+            let mut name = words.join(if long { " " } else { "." });
+            if long {
+                name.push_str(&"-x".repeat(crate::doc::TRIGRAM_PREFIX_BYTES / 2));
+            }
+            name
+        })
+    }
+
+    fn a_pattern() -> impl Strategy<Value = &'static str> {
+        prop::sample::select(vec![
+            "needle",
+            "(?-i)Needle",
+            r"s\d+e\d+",
+            r"(19|20)\d\d",
+            r"show.{0,20}(19|20)\d\d",
+            r"\brare\b",
+            r"\p{Han}+",
+            "^a",
+            "x$",
+            ".",
+            "nothing here",
+        ])
+    }
+
+    fn found(s: &Searcher, q: &RegexQuery) -> BTreeSet<DocAddress> {
+        s.search(q, &DocSetCollector).unwrap().into_iter().collect()
+    }
+
+    /// X-regex-verify-speed: two threads find what one does, which is what
+    /// reading every name finds, whatever the pattern, the segments, the
+    /// deletions and the scope. Each case shares pieces of a few documents
+    /// from the first candidate, and the caller's thread waits until the
+    /// second has taken a piece, so both do work.
+    #[test]
+    fn two_threads_verify_what_one_does() {
+        let helped = Arc::new(AtomicU32::new(0));
+        let config = ProptestConfig::with_cases(96);
+        proptest!(config, |(
+            segments in prop::collection::vec(prop::collection::vec(a_name(), 1..60), 1..5),
+            drop_every in 2usize..9,
+            pattern in a_pattern(),
+            prefilter in any::<bool>(),
+            scope in 0usize..4,
+            piece in 1u32..12,
+            look in 1u32..5,
+            // Another verify waits as soon as the second thread starts.
+            busy in any::<bool>(),
+        )| {
+            let views: Vec<Vec<&str>> =
+                segments.iter().map(|s| s.iter().map(String::as_str).collect()).collect();
+            let views: Vec<&[&str]> = views.iter().map(Vec::as_slice).collect();
+            let deleted: Vec<&str> = views.concat().into_iter().step_by(drop_every).collect();
+            let (s, f) = index_of(&views, &deleted);
+            let items = [
+                vec![],
+                vec![word(&f, Occur::Must, "show")],
+                vec![word(&f, Occur::MustNot, "rare")],
+                vec![word(&f, Occur::Must, "show"), word(&f, Occur::MustNot, "rare")],
+            ];
+            let clause = |permits: usize, scope: &[ScopeItem]| {
+                RegexQuery::new(
+                    pattern,
+                    f.name,
+                    prefilter.then_some(f.name_trigram),
+                    Instant::now() + Duration::from_secs(60),
+                    Permits::new(permits),
+                    Scope::of(scope),
+                    None,
+                )
+            };
+            let token = CancelToken::new();
+            let one = clause(1, &items[scope]);
+            seal(&one, &s, &token).unwrap();
+            let two = clause(2, &items[scope]);
+            let took = Arc::new(AtomicU32::new(0));
+            let waiters = Arc::new(Mutex::new(Vec::new()));
+            let shared = TwoThreads::new(piece, 1, look, {
+                let (took, waiters) = (took.clone(), waiters.clone());
+                let pool = two.state.permits.clone();
+                Arc::new(move |step| match step {
+                    Step::Took { second: true } => {
+                        if busy && took.load(Ordering::Relaxed) == 0 {
+                            lock(&waiters).push(wait_for_a_turn(&pool));
+                        }
+                        took.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Step::Started => until("the second thread takes a piece", || {
+                        took.load(Ordering::Relaxed) > 0
+                    }),
+                    _ => {}
+                })
+            });
+            seal(&two, &s, &token).unwrap();
+            for waiter in lock(&waiters).drain(..) {
+                prop_assert!(waiter.join().unwrap(), "it got its turn");
+            }
+            prop_assert!(!one.stopped() && !two.stopped());
+            prop_assert_eq!(found(&s, &two), found(&s, &one));
+            prop_assert_eq!(two.state.permits.held(), 0);
+            // Every live name in the scope that matches, and no other.
+            let re = verifier(&crate::regex::parse(pattern).unwrap()).unwrap();
+            let within = match conjunction(
+                items[scope].iter().map(|i| (i.occur, i.query.box_clone())).collect(),
+            ) {
+                Some(q) => q,
+                None => Box::new(AllQuery),
+            };
+            let want: BTreeSet<DocAddress> = s
+                .search(&within, &DocSetCollector)
+                .unwrap()
+                .into_iter()
+                .filter(|a| {
+                    let d: TantivyDocument = s.doc(*a).unwrap();
+                    let name = d.get_first(f.name).and_then(|v| v.as_str().map(str::to_owned));
+                    re.is_match(&name.unwrap())
+                })
+                .collect();
+            prop_assert_eq!(found(&s, &two), want);
+            // Widened by two threads: as a clause without a scope.
+            widen(&two, &s, &token).unwrap();
+            prop_assert!(two.scope().is_empty());
+            drop(shared);
+            for waiter in lock(&waiters).drain(..) {
+                prop_assert!(waiter.join().unwrap(), "it got its turn");
+            }
+            prop_assert_eq!(found(&s, &two), found(&s, &clause(1, &[])));
+            if took.load(Ordering::Relaxed) > 0 {
+                helped.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        let helped = helped.load(Ordering::Relaxed);
+        assert!(helped > 10, "two threads verified in {helped} cases only");
+    }
+
+    /// Another search's verify, waiting for one of `pool`'s permits when
+    /// this returns: whether it got one, which it gives back at once.
+    fn wait_for_a_turn(pool: &Arc<Permits>) -> std::thread::JoinHandle<bool> {
+        let waiter = std::thread::spawn({
+            let pool = pool.clone();
+            move || {
+                let later = Instant::now() + Duration::from_secs(60);
+                pool.acquire(later, None).is_some()
+            }
+        });
+        until("it waits", || pool.wanted());
+        waiter
+    }
+
+    /// The names of the tests below: enough pieces for both threads.
+    fn many() -> Vec<String> {
+        (0..4000).map(|i| format!("needle {i}")).collect()
+    }
+
+    /// X-regex-verify-speed: a cancel in the middle stops both threads,
+    /// each at its next look at the token; the clause is partial, holds
+    /// only true matches, and both permits go back. So does the deadline,
+    /// which the two look at together ([`RegexQuery::out_of_time`]).
+    #[test]
+    fn a_cancel_in_the_middle_stops_both_threads() {
+        let names = many();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (s, f) = index_of(&[&names[..2000], &names[2000..]], &[]);
+        let token = CancelToken::new();
+        let checked = Arc::new([AtomicU32::new(0), AtomicU32::new(0)]);
+        let q = RegexQuery::new(
+            "needle",
+            f.name,
+            Some(f.name_trigram),
+            Instant::now() + Duration::from_secs(60),
+            Permits::new(2),
+            Scope::default(),
+            None,
+        );
+        let shared = TwoThreads::new(500, 1, CHECK_EVERY, {
+            let (checked, token) = (checked.clone(), token.clone());
+            Arc::new(move |step| {
+                let Step::Checks { second } = step else {
+                    return;
+                };
+                // At its 10th candidate each waits for the other to be at
+                // its own, then the token is cancelled.
+                if checked[usize::from(second)].fetch_add(1, Ordering::Relaxed) + 1 == 10 {
+                    until("both threads verify", || {
+                        checked.iter().all(|c| c.load(Ordering::Relaxed) >= 10)
+                    });
+                    token.cancel();
+                }
+            })
+        });
+        seal(&q, &s, &token).unwrap();
+        drop(shared);
+        assert!(q.stopped());
+        for c in checked.iter() {
+            let c = c.load(Ordering::Relaxed);
+            assert!((10..=10 + CHECK_EVERY).contains(&c), "checked {c}");
+        }
+        assert_eq!(q.state.permits.held(), 0);
+        // What was verified is kept: some matches, not all 4,000.
+        let kept = found(&s, &q).len();
+        assert!(
+            (1..=2 * (10 + CHECK_EVERY as usize)).contains(&kept),
+            "{kept}"
+        );
+    }
+
+    /// X-regex-verify-speed: the second thread only borrows its permit. A
+    /// verify that waits for one gets it at that thread's next look at the
+    /// clock, not after its piece, however slow the pattern; the first
+    /// verify does what's left of the piece itself, and finishes whole.
+    #[test]
+    fn a_waiting_verify_gets_the_second_threads_permit() {
+        let names = many();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (s, f) = index_of(&[&names], &[]);
+        let pool = Permits::new(2);
+        let q = RegexQuery::new(
+            "needle",
+            f.name,
+            Some(f.name_trigram),
+            Instant::now() + Duration::from_secs(60),
+            pool.clone(),
+            Scope::default(),
+            None,
+        );
+        let waiter = Arc::new(Mutex::new(None));
+        let (took, checked) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+        let shared = TwoThreads::new(1000, 1, CHECK_EVERY, {
+            let (waiter, took, checked) = (waiter.clone(), took.clone(), checked.clone());
+            let pool = pool.clone();
+            Arc::new(move |step| match step {
+                Step::Took { second: true } => {
+                    assert_eq!(pool.held(), 2, "a permit a thread");
+                    *lock(&waiter) = Some(wait_for_a_turn(&pool));
+                    took.fetch_add(1, Ordering::Relaxed);
+                }
+                Step::Checks { second: true } => {
+                    checked.fetch_add(1, Ordering::Relaxed);
+                }
+                // The caller's thread goes on only once the waiter has had
+                // the permit.
+                Step::Started => until("the waiter gets the permit", || {
+                    took.load(Ordering::Relaxed) == 1 && !pool.wanted()
+                }),
+                _ => {}
+            })
+        });
+        seal(&q, &s, &CancelToken::new()).unwrap();
+        drop(shared);
+        assert!(lock(&waiter).take().unwrap().join().unwrap());
+        assert_eq!(took.load(Ordering::Relaxed), 1);
+        assert_eq!(checked.load(Ordering::Relaxed), CHECK_EVERY - 1);
+        assert!(!q.stopped());
+        assert_eq!(found(&s, &q).len(), 4000);
+        assert_eq!(pool.held(), 0);
+    }
+
+    /// A panic on the caller's thread ends the second one's share too:
+    /// after the piece it's on, not after all of them.
+    #[test]
+    fn a_panic_on_one_thread_ends_the_others_share() {
+        let names = many();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (s, f) = index_of(&[&names], &[]);
+        let pool = Permits::new(2);
+        let q = RegexQuery::new(
+            "needle",
+            f.name,
+            Some(f.name_trigram),
+            Instant::now() + Duration::from_secs(60),
+            pool.clone(),
+            Scope::default(),
+            None,
+        );
+        let took = Arc::new(AtomicU32::new(0));
+        let shared = TwoThreads::new(10, 1, CHECK_EVERY, {
+            let (took, ended) = (took.clone(), AtomicBool::new(false));
+            Arc::new(move |step| match step {
+                Step::Took { second: true } => {
+                    took.fetch_add(1, Ordering::Relaxed);
+                    until("the caller's thread unwinds", || {
+                        ended.load(Ordering::Relaxed)
+                    });
+                }
+                Step::Started => {
+                    until("the second thread takes a piece", || {
+                        took.load(Ordering::Relaxed) == 1
+                    });
+                    panic!("a damaged block");
+                }
+                Step::Ended => ended.store(true, Ordering::Relaxed),
+                _ => {}
+            })
+        });
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            seal(&q, &s, &CancelToken::new())
+        }));
+        drop(shared);
+        assert!(panicked.is_err());
+        assert_eq!(took.load(Ordering::Relaxed), 1);
+        assert_eq!(pool.held(), 0);
+    }
+
+    /// Past its last candidate a segment has nothing left to be too late
+    /// for: a cancel that lands there leaves the clause whole.
+    #[test]
+    fn a_cancel_after_the_last_candidate_leaves_the_clause_whole() {
+        let mut names = many();
+        names.insert(3, "wanted".into());
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (s, f) = index_of(&[&names], &[]);
+        let q = query("wanted", &f, Duration::from_secs(60));
+        let token = CancelToken::new();
+        let shared = TwoThreads::new(100, 1000, CHECK_EVERY, {
+            let token = token.clone();
+            Arc::new(move |step| {
+                if matches!(step, Step::Checks { .. }) {
+                    token.cancel();
+                }
+            })
+        });
+        seal(&q, &s, &token).unwrap();
+        drop(shared);
+        assert!(!q.stopped());
+        assert_eq!(kept(&q), [3]);
+    }
+
+    /// With one permit in all, or every other one busy, a verify runs on
+    /// the caller's thread alone: never more threads than permits.
+    #[test]
+    fn without_a_permit_to_spare_a_verify_is_one_thread() {
+        let names = many();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (s, f) = index_of(&[&names], &[]);
+        let busy = Permits::new(2);
+        let _held = busy.spare().unwrap();
+        for pool in [Permits::new(1), busy] {
+            let q = RegexQuery::new(
+                "needle",
+                f.name,
+                Some(f.name_trigram),
+                Instant::now() + Duration::from_secs(60),
+                pool,
+                Scope::default(),
+                None,
+            );
+            let _shared = TwoThreads::new(
+                100,
+                1,
+                CHECK_EVERY,
+                Arc::new(|step| {
+                    assert!(!matches!(step, Step::Started | Step::Took { second: true }));
+                }),
+            );
+            seal(&q, &s, &CancelToken::new()).unwrap();
+            assert!(!q.stopped());
+            assert_eq!(found(&s, &q).len(), 4000);
+        }
     }
 }

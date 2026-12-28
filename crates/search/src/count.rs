@@ -33,6 +33,7 @@
 //! (`bench/src/bin/search-bench.rs`).
 
 use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tantivy::query::{EnableScoring, Weight};
 use tantivy::{COLLECT_BLOCK_BUFFER_LEN, DocId, DocSet, Searcher, SegmentReader, TERMINATED};
@@ -40,6 +41,7 @@ use tantivy::{COLLECT_BLOCK_BUFFER_LEN, DocId, DocSet, Searcher, SegmentReader, 
 use crate::cancel::{self, CHECK_EVERY, CancelToken};
 use crate::filter;
 use crate::index::{Compiled, Result};
+use crate::seek_guard::Within;
 
 /// Counts up to this many matches are always exact (§8).
 pub const EXACT_UP_TO: usize = 100_000;
@@ -47,6 +49,10 @@ pub const EXACT_UP_TO: usize = 100_000;
 pub(crate) const STRATA: u32 = 256;
 /// Each slice covers 1/`SHARE` of its stratum.
 pub(crate) const SHARE: u32 = 16;
+/// Documents a stratum holds at most where a count far under twice
+/// [`EXACT_UP_TO`] is estimated ([`total_up_to`]): a slice is then one
+/// posting block (128 documents), so it still reads a small share of them.
+const FINE_STRATUM: u32 = 2048;
 /// Segments up to this size are counted whole rather than sampled.
 pub(crate) const SAMPLE_ABOVE: u32 = 64 * 1024;
 
@@ -114,6 +120,51 @@ pub(crate) fn total_with(
     })
 }
 
+/// The count for a pass with little time (`recovery.rs`): exact up to
+/// `policy.exact_up_to` matches, else the estimate. An index with nothing
+/// to sample is counted whole, as [`total`] counts it.
+///
+/// It counts first, segments sharing one tally, and stops at the first
+/// match over the limit, whichever order they run in. So few matches cost
+/// one walk, where a sample first would walk them twice: looking for the
+/// next match of a rare phrase, a sample reads nearly everything.
+///
+/// The estimate is never under what the tally proved, and its strata are
+/// [`FINE_STRATUM`] documents at most: matches packed into a narrow doc-id
+/// range are off by up to one stratum an edge (module docs), which is
+/// small against 200,000 matches but not against 10,000.
+pub(crate) fn total_up_to(
+    searcher: &Searcher,
+    compiled: &Compiled,
+    cancel: &CancelToken,
+    policy: Policy,
+) -> Result<Total> {
+    let sampled = |r: &SegmentReader| r.max_doc() > policy.sample_above;
+    let limit = if searcher.segment_readers().iter().any(sampled) {
+        policy.exact_up_to
+    } else {
+        usize::MAX
+    };
+    let tally = AtomicUsize::new(0);
+    per_segment(searcher, compiled, cancel, |w, r| {
+        Matcher::counting(w, r, compiled, cancel)?.count_into(&tally, limit)
+    })?;
+    let value = tally.into_inner();
+    if value > limit {
+        let plan = |max: u32| {
+            let strata = STRATA.max(max.div_ceil(FINE_STRATUM));
+            slices_in(max, policy.sample_above, strata)
+        };
+        let mut estimate = estimate_by(searcher, compiled, cancel, plan)?;
+        estimate.value = estimate.value.max(value);
+        return Ok(estimate);
+    }
+    Ok(Total {
+        value,
+        approx: false,
+    })
+}
+
 /// Step 1 alone: the sampled sum, `approx` when any segment was sampled
 /// (whatever the threshold would decide).
 pub(crate) fn estimate_with(
@@ -122,8 +173,18 @@ pub(crate) fn estimate_with(
     cancel: &CancelToken,
     sample_above: u32,
 ) -> Result<Total> {
+    estimate_by(searcher, compiled, cancel, |max| slices(max, sample_above))
+}
+
+/// [`estimate_with`], each segment sampled where `plan` says for its size.
+fn estimate_by(
+    searcher: &Searcher,
+    compiled: &Compiled,
+    cancel: &CancelToken,
+    plan: impl Fn(u32) -> Option<Vec<Range<DocId>>> + Sync,
+) -> Result<Total> {
     let parts = per_segment(searcher, compiled, cancel, |w, r| {
-        segment_estimate(w, r, compiled, cancel, sample_above)
+        segment_estimate(w, r, compiled, cancel, plan(r.max_doc()))
     })?;
     Ok(Total {
         value: parts.iter().map(|p| p.0).sum::<f64>().round() as usize,
@@ -139,7 +200,7 @@ pub(crate) fn exact(
     cancel: &CancelToken,
 ) -> Result<usize> {
     let counts = per_segment(searcher, compiled, cancel, |w, r| {
-        let mut m = Matcher::new(w, r, compiled, cancel)?;
+        let mut m = Matcher::counting(w, r, compiled, cancel)?;
         m.count_until(TERMINATED)
     })?;
     Ok(counts.into_iter().sum())
@@ -176,11 +237,11 @@ fn segment_estimate(
     reader: &SegmentReader,
     compiled: &Compiled,
     cancel: &CancelToken,
-    sample_above: u32,
+    plan: Option<Vec<Range<DocId>>>,
 ) -> tantivy::Result<(f64, bool)> {
     let max = reader.max_doc();
-    let mut m = Matcher::new(weight, reader, compiled, cancel)?;
-    let Some(plan) = slices(max, sample_above) else {
+    let mut m = Matcher::counting(weight, reader, compiled, cancel)?;
+    let Some(plan) = plan else {
         return Ok((m.count_until(TERMINATED)? as f64, false));
     };
     let mut found = 0u64;
@@ -195,13 +256,18 @@ fn segment_estimate(
 /// stratum (step 1 of the module docs), or `None` when it's counted
 /// whole. The same segment always gets the same slices.
 pub(crate) fn slices(max: u32, sample_above: u32) -> Option<Vec<Range<DocId>>> {
+    slices_in(max, sample_above, STRATA)
+}
+
+/// [`slices`] in `strata` strata.
+fn slices_in(max: u32, sample_above: u32, strata: u32) -> Option<Vec<Range<DocId>>> {
     if max <= sample_above {
         return None;
     }
-    let stratum = max.div_ceil(STRATA);
+    let stratum = max.div_ceil(strata);
     let chunk = stratum.div_ceil(SHARE).max(1);
-    let mut out = Vec::with_capacity(STRATA as usize);
-    for s in 0..STRATA {
+    let mut out = Vec::with_capacity(strata as usize);
+    for s in 0..strata {
         let base = s * stratum;
         if base >= max {
             break;
@@ -260,6 +326,19 @@ impl<'a> Matcher<'a> {
         })
     }
 
+    /// [`Matcher::new`] for a count: a phrase that finds nothing for long
+    /// stops with the token too, and then ends early, so only for a walk
+    /// that asks [`Matcher::ended`] at its end.
+    fn counting(
+        weight: &dyn Weight,
+        reader: &'a SegmentReader,
+        compiled: &Compiled,
+        cancel: &'a CancelToken,
+    ) -> tantivy::Result<Matcher<'a>> {
+        let _within = Within::on_this_thread(0..reader.max_doc(), cancel);
+        Matcher::new(weight, reader, compiled, cancel)
+    }
+
     fn passes(&self, doc: DocId) -> bool {
         self.alive.is_none_or(|a| a.is_alive(doc)) && self.checks.iter().all(|c| c.passes(doc))
     }
@@ -281,6 +360,35 @@ impl<'a> Matcher<'a> {
         Ok(())
     }
 
+    /// The end of a walk, or an error when the token stopped before it: a
+    /// phrase ends early then ([`Within`]), whether or not the clauses
+    /// beside it (an exclusion's, an alternative's) went on, and what was
+    /// walked must not pass for all of it.
+    fn ended(&self) -> tantivy::Result<()> {
+        if self.cancel.is_stopped() {
+            return Err(cancel::interrupted());
+        }
+        Ok(())
+    }
+
+    /// Adds the matches from the current document on to `tally`, a block
+    /// at a time, until it's over `limit`.
+    fn count_into(&mut self, tally: &AtomicUsize, limit: usize) -> tantivy::Result<()> {
+        let mut buf = [0; COLLECT_BLOCK_BUFFER_LEN];
+        loop {
+            let got = self.docs.fill_buffer(&mut buf);
+            let n = buf[..got].iter().filter(|&&d| self.passes(d)).count();
+            let before = tally.fetch_add(n, Ordering::Relaxed);
+            self.tick(got as u32)?;
+            if got < buf.len() {
+                return self.ended();
+            }
+            if before + n > limit {
+                return Ok(());
+            }
+        }
+    }
+
     /// Matches from the current document up to (not including) `end`.
     fn count_until(&mut self, end: DocId) -> tantivy::Result<usize> {
         let mut n = 0;
@@ -292,6 +400,7 @@ impl<'a> Matcher<'a> {
                 n += buf[..got].iter().filter(|&&d| self.passes(d)).count();
                 self.tick(got as u32)?;
                 if got < buf.len() {
+                    self.ended()?;
                     return Ok(n);
                 }
             }
@@ -304,6 +413,7 @@ impl<'a> Matcher<'a> {
             self.tick(1)?;
             doc = self.docs.advance();
         }
+        self.ended()?;
         Ok(n)
     }
 }
@@ -445,6 +555,35 @@ mod tests {
                 approx: false
             }
         );
+    }
+
+    #[test]
+    fn a_count_with_a_limit_is_exact_up_to_it_and_estimated_past_it() {
+        let (index, names) = index_with(9_000, 3);
+        let s = index.searcher();
+        let cancel = CancelToken::new();
+        let rare = truth(&names, |n| n.contains("Rare"));
+        let c = compiled(&index, "rare");
+        for (limit, exact_here) in [(rare - 1, false), (rare, true), (rare + 1, true)] {
+            let policy = Policy {
+                exact_up_to: limit,
+                sample_above: 1_024,
+            };
+            let t = total_up_to(&s, &c, &cancel, policy).unwrap();
+            assert_eq!(t.approx, !exact_here, "limit {limit} for {rare}");
+            if exact_here {
+                assert_eq!(t.value, rare);
+            } else {
+                assert!(t.value > limit, "{} is under the tally", t.value);
+            }
+        }
+        // Nothing large enough to sample: whole, however many match.
+        let policy = Policy {
+            exact_up_to: 1,
+            sample_above: 9_000,
+        };
+        let t = total_up_to(&s, &compiled(&index, ""), &cancel, policy).unwrap();
+        assert_eq!((t.value, t.approx), (9_000, false));
     }
 
     #[test]

@@ -36,7 +36,7 @@ Status as of `main` at `6d182769` (2026-12-22T03:27Z). This is a snapshot and go
 | **Held security fixes** | Every blocking one is merged | The important ones without a merged fix: `R-v1-cut` in `runner/slices.yaml` and `docs/gates/v1/security/early-check.md` have the list |
 | **1.0 release candidate and gates** | Not cut; none of its gates has run | §0.9 |
 
-**Code facts:** the store is at **V30** and search at `SCHEMA_VERSION` **10** (`crates/search/src/schema.rs`), so a user's index is rebuilt once. `release.yml` checks the tag against the workspace version in `Cargo.toml`.
+**Code facts:** the store is at **V30** and search at `SCHEMA_VERSION` **11** (`crates/search/src/schema.rs`), so a user's index is rebuilt once. `release.yml` checks the tag against the workspace version in `Cargo.toml`.
 
 **What the code defers on purpose** (each is stated in the code or the guide, none is a stub):
 - Discover's "rising" and "recently resolved" groups answer unavailable (`crates/api/src/discover.rs`): they need swarm history and a resolution timestamp.

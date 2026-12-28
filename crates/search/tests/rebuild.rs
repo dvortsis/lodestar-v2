@@ -857,7 +857,7 @@ fn a_v5_index_serves_while_current_is_built_resumed_and_swapped_in() {
         schema: 5,
         tokenizer: 1,
     };
-    assert_eq!(IndexVersion::CURRENT.schema, 10);
+    assert_eq!(IndexVersion::CURRENT.schema, 11);
     build_v5(&root.join(v5.dir_name()), &mut writer);
     let v5_bytes = dir_bytes(&root);
 
@@ -1054,7 +1054,7 @@ fn a_v7_index_rebuilds_to_v8_and_group_key_reads_ready() {
         schema: 7,
         tokenizer: 1,
     };
-    assert_eq!(IndexVersion::CURRENT.schema, 10);
+    assert_eq!(IndexVersion::CURRENT.schema, 11);
     let schema = lodestar_search::schema::build().0;
     let file_schema = lodestar_search::files::schema().0;
     build_old(
@@ -1123,7 +1123,7 @@ fn ids_of(index: &SearchIndex, q: &lodestar_search::Compiled) -> Vec<u64> {
     ids
 }
 
-/// What `sig:` and "other versions" find, which a v9 index and the v10
+/// What `sig:` and "other versions" find, which a v9 index and the v11
 /// built from it must answer alike: each signature's torrents, and each
 /// probed torrent's same-identity torrents.
 fn key_answers(index: &SearchIndex, sigs: &[u64], keys: &[u64], bands: &[u64]) -> Vec<Vec<u64>> {
@@ -1175,16 +1175,111 @@ fn hash_answers(index: &SearchIndex, hashes: &[[u8; 20]]) -> Vec<Vec<u64>> {
     out
 }
 
+/// What `/…/` finds, each pattern's torrents in the order they're listed:
+/// prefiltered patterns, one that reads every name, one on a word's
+/// matches and one that finds nothing.
+fn regex_answers(index: &SearchIndex) -> Vec<Vec<u64>> {
+    [
+        r"/movie\.1\d\.20/",
+        "/(?-i)Common/",
+        r"/\d{2}/",
+        r"common /\.7\d?\./",
+        "/uncommon/",
+    ]
+    .map(|q| {
+        let node = lodestar_search::parse(q).unwrap();
+        let found = index.search(&index.query(&node, NOW), 1000).unwrap();
+        assert_eq!(found.total, found.hits.len(), "{q}");
+        found.hits.iter().map(|h| h.id).collect()
+    })
+    .to_vec()
+}
+
+/// The docstore compressor the index at `dir` writes, and its block size.
+fn docstore(dir: &Path) -> (tantivy::store::Compressor, usize) {
+    let index = tantivy::Index::open_in_dir(dir).unwrap();
+    let s = index.settings();
+    (s.docstore_compression, s.docstore_blocksize)
+}
+
+#[test]
+/// X-regex-verify-speed: a v10 index (this build's fields, its names in
+/// zstd) keeps serving, and following the store, while v11 is built. v11
+/// finds the same names in the same order, holds them in LZ4, and is
+/// built once.
+fn a_v10_index_serves_while_v11_is_built_with_its_names_in_lz4() {
+    use tantivy::store::{Compressor, ZstdCompressor};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("index");
+    let db = dir.path().join("s.db");
+    let n = 300;
+    let mut writer = store(dir.path(), n);
+    enrich_all(&mut writer);
+    let v10 = IndexVersion {
+        schema: 10,
+        tokenizer: 2,
+    };
+    // As v10 created it: an index keeps the settings it was created with.
+    let old = root.join(v10.dir_name());
+    std::fs::create_dir_all(&old).unwrap();
+    let zstd = Compressor::Zstd(ZstdCompressor {
+        compression_level: Some(3),
+    });
+    tantivy::Index::builder()
+        .schema(lodestar_search::schema::build().0)
+        .settings(tantivy::IndexSettings {
+            docstore_compression: zstd,
+            docstore_blocksize: 16_384,
+            ..Default::default()
+        })
+        .create_in_dir(&old)
+        .unwrap();
+    build_complete(&root, v10, &mut writer);
+    assert_eq!(docstore(&old), (zstd, 16_384));
+
+    let (config, hold) = held(IndexVersion::CURRENT);
+    let serving = Serving::open_or_rebuild(&root, &db, config).unwrap();
+    let p = serving.progress().unwrap();
+    assert_eq!((p.from, p.to), (v10, IndexVersion::CURRENT));
+    assert!(p.unavailable.is_empty(), "{:?}", p.unavailable);
+    assert!(serving.index().missing_fields().is_empty());
+    add(&mut writer, movies(n..n + 5));
+    wait("v10 follows the store", || {
+        total(&serving.index(), "common") == n + 5
+    });
+    let before = regex_answers(&serving.index());
+    let sizes: Vec<usize> = before.iter().map(Vec::len).collect();
+    assert_eq!(sizes, [10, n + 5, n + 5, 11, 0]);
+
+    hold.store(false, Ordering::Relaxed);
+    finished(&serving);
+    assert_eq!(total(&serving.index(), "common"), n + 5);
+    assert_eq!(regex_answers(&serving.index()), before);
+    let current = root.join(IndexVersion::CURRENT.dir_name());
+    assert_eq!(docstore(&current), LZ4);
+    wait("v10's folder goes", || !old.exists());
+    serving.shutdown().unwrap();
+    // Once: the next start opens v11 as it is.
+    let serving =
+        Serving::open_or_rebuild(&root, &db, crate::config(IndexVersion::CURRENT)).unwrap();
+    assert!(serving.progress().is_none());
+    assert_eq!(regex_answers(&serving.index()), before);
+    serving.shutdown().unwrap();
+}
+
+/// How v11 stores names: LZ4 over 16 KiB blocks.
+const LZ4: (tantivy::store::Compressor, usize) = (tantivy::store::Compressor::Lz4, 16_384);
+
 #[test]
 /// X-index-bytes: a v9 index (64-bit key terms, `payload_sig` its own
-/// term, `id` stored, an LZ4 docstore) serves `sig:` and "other versions"
-/// by its own full-width terms while v10 is built, and v10 answers the
-/// same after the swap: its keys are 32-bit terms checked against the
-/// columns, `id` isn't stored and the docstore is zstd. So too for info
-/// hashes, which v9 answers from its `hash` terms and v10 from the store.
-/// What v10 adds for a rule's `size:` and for `file:(…)` starts at the
-/// swap.
-fn a_v9_index_serves_its_full_keys_while_v10_is_built() {
+/// term, `id` stored) serves `sig:` and "other versions" by its own
+/// full-width terms while v11 is built, and v11 answers the same after the
+/// swap: its keys are 32-bit terms checked against the columns (since
+/// v10), `id` isn't stored and the names are in LZ4. So too for info
+/// hashes, which v9 answers from its `hash` terms and v11 from the store,
+/// and for `/…/`, which reads each one's stored names. What v10 added for
+/// a rule's `size:` and for `file:(…)` starts at the swap.
+fn a_v9_index_serves_its_full_keys_while_v11_is_built() {
     use lodestar_search::Availability;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("index");
@@ -1239,7 +1334,7 @@ fn a_v9_index_serves_its_full_keys_while_v10_is_built() {
         schema: 9,
         tokenizer: 2,
     };
-    assert_eq!(IndexVersion::CURRENT.schema, 10);
+    assert_eq!(IndexVersion::CURRENT.schema, 11);
     let schema = lodestar_search::schema::build().0;
     let file_schema = lodestar_search::files::schema().0;
     build_old(
@@ -1252,10 +1347,6 @@ fn a_v9_index_serves_its_full_keys_while_v10_is_built() {
     );
     let old = tantivy::Index::open_in_dir(root.join(v9.dir_name())).unwrap();
     assert!(old.schema().get_field("payload_sig_key").is_err());
-    assert!(matches!(
-        old.settings().docstore_compression,
-        tantivy::store::Compressor::Lz4
-    ));
     drop(old);
 
     let sig = |sizes: Vec<u64>| lodestar_classify::payload::payload_sig_of_sizes(sizes).unwrap();
@@ -1317,7 +1408,8 @@ fn a_v9_index_serves_its_full_keys_while_v10_is_built() {
     let by_hash = hash_answers(&index, &hashes);
     let found: Vec<&[u64]> = by_hash.iter().step_by(4).map(Vec::as_slice).collect();
     assert_eq!(found, [&[1u64, 243][..], &[242], &[242], &[100], &[]]);
-    // What v10 adds isn't there yet: the size shown, and the first file.
+    let by_pattern = regex_answers(&index);
+    // What v10 added isn't there yet: the size shown, and the first file.
     let cancel = lodestar_search::CancelToken::new();
     let rule = |index: &SearchIndex, q: &str| {
         let node = lodestar_search::parse(q).unwrap();
@@ -1335,6 +1427,7 @@ fn a_v9_index_serves_its_full_keys_while_v10_is_built() {
     assert!(index.missing_fields().is_empty());
     assert_eq!(key_answers(&index, &sigs, &keys, &bands), before);
     assert_eq!(hash_answers(&index, &hashes), by_hash);
+    assert_eq!(regex_answers(&index), by_pattern);
     // A rule reads the content's size, a search the size shown, and both
     // find every content file.
     let new_answers = [vec![], vec![241u64], vec![241], vec![241]];
@@ -1346,10 +1439,7 @@ fn a_v9_index_serves_its_full_keys_while_v10_is_built() {
     drop(index);
 
     let current = tantivy::Index::open_in_dir(root.join(IndexVersion::CURRENT.dir_name())).unwrap();
-    assert!(matches!(
-        current.settings().docstore_compression,
-        tantivy::store::Compressor::Zstd(_)
-    ));
+    assert_eq!(docstore(&root.join(IndexVersion::CURRENT.dir_name())), LZ4);
     let schema = current.schema();
     assert!(schema.get_field("hash").is_err(), "no info-hash terms");
     let id = schema.get_field_entry(schema.get_field("id").unwrap());
@@ -1373,7 +1463,7 @@ fn a_v9_index_serves_its_full_keys_while_v10_is_built() {
         assert!(seen > 0, "{name} has terms");
     }
     serving.shutdown().unwrap();
-    // Once: the next start opens v10 as it is.
+    // Once: the next start opens v11 as it is.
     let serving =
         Serving::open_or_rebuild(&root, &db, crate::config(IndexVersion::CURRENT)).unwrap();
     assert!(serving.progress().is_none());
