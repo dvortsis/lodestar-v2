@@ -847,7 +847,9 @@ struct Misspelt {
 ///
 /// One edit is looked for first: a term that near comes before every one
 /// two edits away, and most typing slips are one. Two edits read a good
-/// part of every segment's dictionary, one only a sliver of it.
+/// part of every segment's dictionary, one only a sliver of it. That first
+/// walk counts a letter of two bytes as one edit, as the ranking does
+/// ([`near_terms_in`]).
 fn corrections(cx: &Cx<'_>, field: Field, words: &[Misspelt]) -> Result<Vec<Option<String>>> {
     let mut out = vec![None; words.len()];
     let mut left = Vec::new();
@@ -864,7 +866,7 @@ fn corrections(cx: &Cx<'_>, field: Field, words: &[Misspelt]) -> Result<Vec<Opti
     }
     for edits in 1..=fuzzy::MAX_EDITS {
         left.retain(|&(i, _)| edits <= words[i].edits);
-        let near = near_terms(cx, field, edits, left.iter().map(|&(i, _)| &words[i].word))?;
+        let near = near_terms(cx, field, edits, left.iter().map(|&(i, _)| &words[i]))?;
         let mut unsettled = Vec::new();
         for ((i, own), near) in left.into_iter().zip(near) {
             match best_visible(cx, &words[i].word, near, own)? {
@@ -885,9 +887,9 @@ fn near_terms<'w>(
     cx: &Cx<'_>,
     field: Field,
     edits: u8,
-    words: impl Iterator<Item = &'w String>,
+    words: impl Iterator<Item = &'w Misspelt>,
 ) -> Result<Vec<HashMap<String, u64>>> {
-    let words: Vec<&String> = words.collect();
+    let words: Vec<&Misspelt> = words.collect();
     let jobs: Vec<(usize, &SegmentReader)> = (0..words.len())
         .flat_map(|w| cx.searcher.segment_readers().iter().map(move |r| (w, r)))
         .collect();
@@ -904,18 +906,24 @@ fn near_terms<'w>(
 }
 
 /// [`near_terms`] in one segment, from the first [`MAX_TERMS`] it has.
+///
+/// The walk counts bytes. Terms rank by letters, though, and a letter the
+/// tokenizer keeps as it is may have two: `azərbaycan` is one letter from
+/// `azerbaycan` and two bytes. So where a walk of more edits may follow,
+/// this one finds the terms that one would rank first.
 fn near_terms_in(
     seg: &SegmentReader,
     field: Field,
-    word: &str,
+    word: &Misspelt,
     edits: u8,
     cancel: &CancelToken,
 ) -> tantivy::Result<Vec<(String, u64)>> {
+    let mut lev = fuzzy::Lev::new(&word.word, edits).until(cancel);
+    if edits < word.edits {
+        lev = lev.by_letter();
+    }
     let inv = seg.inverted_index(field)?;
-    let mut s = inv
-        .terms()
-        .search(fuzzy::Lev::new(word, edits).until(cancel))
-        .into_stream()?;
+    let mut s = inv.terms().search(lev).into_stream()?;
     let mut out = Vec::new();
     let mut read = 0;
     while read < MAX_TERMS
@@ -923,7 +931,7 @@ fn near_terms_in(
     {
         read += 1;
         if let Ok(t) = std::str::from_utf8(k)
-            && t != word
+            && t != word.word
         {
             out.push((t.to_owned(), u64::from(info.doc_freq)));
         }

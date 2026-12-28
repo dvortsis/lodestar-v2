@@ -1,6 +1,9 @@
 //! A Levenshtein automaton over bytes, for "did you mean" terms from the
 //! term dictionaries (§8). Words reach it folded to ASCII, where bytes
-//! are characters.
+//! are characters. A term may still have letters of two bytes or more:
+//! two edits or more here, one where terms are ranked
+//! ([`crate::query::edit_distance`]). [`Lev::by_letter`] takes those of
+//! two bytes as one.
 //!
 //! The walk of a dictionary takes a step per byte it reads, a few hundred
 //! thousand for a misspelt word at 10M torrents, so a state is a few bits
@@ -38,6 +41,8 @@ pub(crate) struct Lev<'a> {
     prefixes: u64,
     whole: u64,
     distance: usize,
+    /// [`Lev::by_letter`].
+    by_letter: bool,
     cancel: Option<&'a CancelToken>,
     steps: Cell<u32>,
     /// Set by the first look that finds the token stopped; it stays set.
@@ -84,9 +89,22 @@ impl<'a> Lev<'a> {
             prefixes: whole,
             whole: whole ^ (whole >> 1),
             distance,
+            by_letter: false,
             cancel: None,
             steps: Cell::new(0),
             halted: Cell::new(false),
+        }
+    }
+
+    /// The same for an ASCII word, with a term's letter of two bytes one
+    /// edit instead of two. A term with a longer letter doesn't match. So
+    /// at one edit it matches the terms one letter away that a walk of
+    /// two edits, byte for byte, would reach.
+    pub(crate) fn by_letter(self) -> Lev<'a> {
+        assert!(self.at[0x80..].iter().all(|&b| b == 0));
+        Lev {
+            by_letter: true,
+            ..self
         }
     }
 
@@ -143,6 +161,15 @@ impl Automaton for Lev<'_> {
     fn accept(&self, s: &Near, byte: u8) -> Near {
         if !self.alive(s) || self.stopped() {
             return DEAD;
+        }
+        if self.by_letter {
+            match byte {
+                // The rest of a letter: its first byte was the edit.
+                0x80..=0xbf => return *s,
+                // The first of three bytes or four.
+                0xe0.. => return DEAD,
+                _ => {}
+            }
         }
         let here = self.at[usize::from(byte)];
         // Each prefix one byte longer, the empty one included.
@@ -204,6 +231,47 @@ mod tests {
                         "{w} {t} {d}"
                     );
                 }
+            }
+        }
+    }
+
+    /// By letter, one edit matches what is one letter away and two bytes
+    /// at most.
+    #[test]
+    fn by_letter_a_letter_of_two_bytes_is_one_edit() {
+        let bytes = |s: &str| s.bytes().map(char::from).collect::<String>();
+        let terms = [
+            "knight",
+            "knights",
+            "knightт",
+            "knighт",
+            "тnight",
+            "ħknight",
+            "knħight",
+            "knħght",
+            "knihgт",
+            "knтghт",
+            "knightтт",
+            "knightა",
+            "knighა",
+            "kn𐐨ght",
+            "knigт",
+            "т",
+            "",
+        ];
+        for word in ["knight", "k", ""] {
+            let a = Lev::new(word, 1).by_letter();
+            for term in terms {
+                let mut s = a.start();
+                let mut reached = true;
+                for b in term.bytes() {
+                    reached &= a.can_match(&s);
+                    s = a.accept(&s, b);
+                }
+                let near = edit_distance(word, term) <= 1
+                    && edit_distance(&bytes(word), &bytes(term)) <= 2;
+                assert_eq!(a.is_match(&s), near, "{word} {term}");
+                assert!(reached || !near, "{word} {term}");
             }
         }
     }

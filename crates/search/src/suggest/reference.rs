@@ -17,12 +17,65 @@ use crate::testing::delete;
 
 const NOW: i64 = 1_700_000_100;
 
-/// Words an edit or two apart, and words that aren't near any.
+/// Words an edit or two apart, and words that aren't near any. Some have
+/// letters the tokenizer keeps as they are, of two bytes (`ə`, `ħ`, and
+/// the Cyrillic `т`, `о` and `а`) and of three (the Georgian `ა`), alone or
+/// among plain ones. The first are the common ones.
 const WORDS: &[&str] = &[
-    "knight", "knights", "night", "nights", "light", "lights", "fight", "might", "eight", "dark",
-    "dart", "bark", "darker", "tower", "towers", "power", "powers", "lower", "matrix", "matter",
-    "batter", "better", "letter", "falcon", "planet", "planets", "plant", "garden", "gardens",
+    "knight",
+    "azərbaycan",
+    "tоwer",
+    "knights",
+    "knightт",
+    "night",
+    "nights",
+    "light",
+    "lights",
+    "fight",
+    "might",
+    "eight",
+    "dark",
+    "dart",
+    "darт",
+    "bark",
+    "darker",
+    "tower",
+    "azerbaycana",
+    "tоwerт",
+    "towers",
+    "power",
+    "powers",
+    "рыцарь",
+    "рыцари",
+    "lower",
+    "matrix",
+    "matter",
+    "batter",
+    "better",
+    "letter",
+    "falcon",
+    "falconა",
+    "planet",
+    "plаnet",
+    "planets",
+    "plant",
+    "garden",
+    "gardens",
+    "għarden",
 ];
+
+/// The plain letter typed for one of [`WORDS`]' others.
+fn plain(c: char) -> char {
+    match c {
+        'ə' => 'e',
+        'ħ' => 'h',
+        'т' => 't',
+        'о' => 'o',
+        'а' => 'a',
+        c if c.is_ascii() => c,
+        _ => 'x',
+    }
+}
 
 /// Torrent `i`'s name, and whether a filter rule hid it. The titles are
 /// one to three words, few of them common; one in nine is Adult.
@@ -86,11 +139,15 @@ fn index() -> &'static SearchIndex {
 
 fn insert(store: &mut Store, i: usize) {
     let (name, hidden) = torrent(i);
+    insert_named(store, i, &name, hidden);
+}
+
+fn insert_named(store: &mut Store, i: usize, name: &str, hidden: bool) {
     let b = |s: &str| OwnedValue::Bytes(s.as_bytes().to_vec());
     let raw = to_vec(&OwnedValue::Dict(
         [
             ("length", OwnedValue::Int((1 << 30) + i as i64)),
-            ("name", b(&name)),
+            ("name", b(name)),
             ("piece length", OwnedValue::Int(1 << 16)),
             ("pieces", OwnedValue::Bytes(vec![0; 20])),
         ]
@@ -200,6 +257,14 @@ fn plain_titles(cx: &Cx<'_>, typed: &str, limit: usize) -> Vec<Offer> {
     out
 }
 
+/// The edits between two words' bytes, as the walk of a dictionary
+/// counts them.
+fn byte_edits(a: &str, b: &str) -> usize {
+    let bytes = |s: &str| s.bytes().map(char::from).collect::<String>();
+    query::edit_distance(&bytes(a), &bytes(b))
+}
+
+/// Within `edits` byte for byte, and ranked by the letters.
 fn plain_correction(cx: &Cx<'_>, word: &str, edits: u8) -> Option<String> {
     let field = cx.index.fields().text;
     let mut by: HashMap<String, u64> = HashMap::new();
@@ -208,7 +273,7 @@ fn plain_correction(cx: &Cx<'_>, word: &str, edits: u8) -> Option<String> {
         let mut terms = inv.terms().stream().unwrap();
         while let Some((k, info)) = terms.next() {
             let t = std::str::from_utf8(k).unwrap();
-            if query::edit_distance(word, t) <= usize::from(edits) {
+            if byte_edits(word, t) <= usize::from(edits) {
                 *by.entry(t.to_owned()).or_default() += u64::from(info.doc_freq);
             }
         }
@@ -239,8 +304,8 @@ fn shown() -> impl Strategy<Value = Shown> {
     (any::<bool>(), any::<bool>()).prop_map(|(adult, hidden)| Shown { adult, hidden })
 }
 
-/// A word of the corpus with up to two letters changed, left out, doubled
-/// or swapped with the next.
+/// A word of the corpus in plain letters, the only ones a word to correct
+/// has, with up to two changed, left out, added or swapped with the next.
 fn misspelt() -> impl Strategy<Value = String> {
     let edit = (0u8..4, 0usize..8, proptest::char::range('a', 'z'));
     (
@@ -248,7 +313,7 @@ fn misspelt() -> impl Strategy<Value = String> {
         prop::collection::vec(edit, 0..=2),
     )
         .prop_map(|(word, edits)| {
-            let mut w: Vec<char> = word.chars().collect();
+            let mut w: Vec<char> = word.chars().map(plain).collect();
             for (how, at, c) in edits {
                 let at = at % w.len();
                 match how {
@@ -347,6 +412,89 @@ fn the_corpus_tells_the_cases_apart() {
     assert_eq!(fixed("knghts", 1).as_deref(), Some("knights"));
     assert_eq!(fixed("matrxi", 1), None);
     assert_eq!(fixed("matrxi", 2).as_deref(), Some("matrix"));
+}
+
+/// Every word of the corpus in plain letters, whole and with each letter
+/// in turn changed, left out or doubled: corrected as compared with every
+/// term there is.
+#[test]
+fn corrections_of_every_word_a_letter_off() {
+    let mut words = std::collections::BTreeSet::new();
+    for word in WORDS {
+        let w: Vec<char> = word.chars().map(plain).collect();
+        words.insert(w.clone());
+        for at in 0..w.len() {
+            let with = |new: &[char]| [&w[..at], new, &w[at + 1..]].concat();
+            words.extend([with(&['z']), with(&[]), with(&[w[at], w[at]])]);
+        }
+    }
+    let words: Vec<Misspelt> = words
+        .into_iter()
+        .filter_map(|w| {
+            let word: String = w.into_iter().collect();
+            let edits = fuzzy::allowed(word.len())?;
+            Some(Misspelt { word, edits })
+        })
+        .collect();
+    with_cx("x", EVERY[0], |cx| {
+        let got = corrections(cx, cx.index.fields().text, &words).unwrap();
+        for (w, got) in words.iter().zip(got) {
+            assert_eq!(got, plain_correction(cx, &w.word, w.edits), "{}", w.word);
+        }
+    });
+}
+
+/// What "did you mean" offers for `q` in an index of just `names`.
+fn fixes(names: &[(&str, usize)], q: &str) -> Vec<String> {
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let index = SearchIndex::in_memory().unwrap();
+    let all = names
+        .iter()
+        .flat_map(|&(name, n)| (0..n).map(move |_| name));
+    for (i, name) in all.enumerate() {
+        insert_named(&mut store, i, name, false);
+    }
+    let mut w = index.writer(15 << 20).unwrap();
+    w.catch_up(&mut store, 1000).unwrap();
+    w.commit().unwrap();
+    let restrict = |n: Node| n;
+    let req = Request {
+        q,
+        pos: None,
+        limit: 8,
+        shown: EVERY[3],
+        restrict: &restrict,
+        now: NOW,
+    };
+    suggest(&index, &req, &CancelToken::new())
+        .unwrap()
+        .into_iter()
+        .filter(|s| s.kind == Kind::DidYouMean)
+        .map(|s| s.insert)
+        .collect()
+}
+
+/// A letter of two bytes is one edit, as it ranks: a term one such letter
+/// away isn't passed over for a rarer one a plain letter away.
+#[test]
+fn a_letter_the_tokenizer_keeps_is_one_edit() {
+    // Azerbaijani typed without its `ə`, beside a longer form of the word.
+    let azerbaijani = [("azərbaycan.1080p", 4), ("azerbaycana.1080p", 1)];
+    assert_eq!(fixes(&azerbaijani, "azerbaycan 1080p"), ["azərbaycan"]);
+    // A Cyrillic letter at the end of a Latin word.
+    let mixed = [("knights.1080p", 1), ("knightт.1080p", 3)];
+    assert_eq!(fixes(&mixed, "knightz 1080p"), ["knightт"]);
+    // Otherwise the plain one, with more torrents or fewer edits.
+    let plainer = [("knights.1080p", 3), ("knightт.1080p", 1)];
+    assert_eq!(fixes(&plainer, "knightz 1080p"), ["knights"]);
+    let nearer = [("knights.1080p", 1), ("knighтs.1080p", 3)];
+    assert_eq!(fixes(&nearer, "knightz 1080p"), ["knights"]);
+    // Accents are gone before a word is looked up, on both sides.
+    let accented = [("télévision.1080p", 3), ("televisions.1080p", 1)];
+    assert_eq!(fixes(&accented, "télévisiom 1080p"), ["television"]);
+    // A word still in another script after that isn't corrected at all.
+    let cyrillic = [("рыцарь.1080p", 3), ("рыцари.1080p", 1)];
+    assert!(fixes(&cyrillic, "рыцорь 1080p").is_empty());
 }
 
 /// A chip's count is every torrent the request may see, whichever way
