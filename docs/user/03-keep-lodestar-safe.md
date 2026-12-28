@@ -141,11 +141,20 @@ If you still see 421, the page or app message says Lodestar doesn't answer to th
 The setup token is a one-time key to a fresh instance. It appears in the log until you create the admin password, then stops working.
 
 - Don't share a screenshot or a copy of the log before you finish setup.
-- Create the admin password from a password manager, with a long random value.
-- Use a password you don't use anywhere else.
+- Make the admin password long and random, as below, and use it for nothing else.
 - Install only apps you trust on the server that runs Lodestar, keep them up to date, and sign out of Lodestar when you've finished.
 
-If you think an app on that server was tampered with, change Lodestar's admin password in **Settings → Security**. That also signs out every other browser. API keys keep working, so revoke those too and create new ones.
+**Why long and random:** the admin password is all that stands between Lodestar and anyone who can open its page. Short and common passwords are the first ones that people and programs try.
+
+- **With a password manager (recommended):** let it make a random password of at least 16 characters, and save it there. A password manager is an app that makes passwords and remembers them for you. Most browsers and phones have one built in.
+- **Without one:** use at least four random words, with a space between them. Open a book at a random page for each word, and take a longer one. Write the words on paper, and keep it at home.
+- **Unsafe:** a name, a date or a well-known saying, because others can guess it. A password you use on another site is unsafe too: a leak there opens Lodestar. Use one of the two ways above instead.
+
+Lodestar takes a password from 10 characters. That's the minimum, not what to aim for.
+
+**To change your password,** for example because it's shorter than this, open **Settings → Security**. Enter the current one and a new long, random one under **Change password**, then select **Change password**. That also signs out every other browser.
+
+If you think an app on that server was tampered with, change the password the same way. API keys keep working, so revoke those too and create new ones.
 
 If someone could have read the token before you used it, create the password now. Once an admin exists, the token stops working and can't be used to claim the instance.
 
@@ -726,7 +735,9 @@ Search works while the index is rebuilt, more slowly and with some filters missi
 
 The child-safety core of the content filters is always on. A change that would weaken protection asks for your password and shows a plain-language warning first.
 
-The review queue, under **Settings → Filters & Safety**, lists what the filters hold. **Confirm as abuse** there refuses that torrent from then on, and usually every torrent whose files have exactly the same sizes, so a renamed copy doesn't get in. A harmless torrent can have the same sizes: check the name and the size first. If you confirmed one by mistake, select **Show the torrents you marked as abuse** on the same page, then **Take back**. Lodestar doesn't restore what it removed. Those torrents return only if it finds them again and no filter stops them.
+The review queue, under **Settings → Filters & Safety**, lists what the filters hold. **Confirm as abuse** there refuses that torrent from then on. It usually also refuses every torrent whose files have exactly the same sizes, so a renamed copy doesn't get in. A harmless torrent can have the same sizes: check the name and the size first.
+
+If you confirmed one by mistake, select **Show the torrents you marked as abuse** on the same page, then **Take back**. Lodestar doesn't restore what it removed. Those torrents return only if it finds them again and no filter stops them.
 
 The five optional packs cover malware, lures, fakes, spam and scams. They are on by default in a new install, with the unauthorised-copy pack. An install updated from v0.5.1 keeps its packs as they were.
 
@@ -837,7 +848,7 @@ To restore on Unraid:
    - Revoke every API key listed there, including any you had revoked before: the restore brings those back live.
    - Create new keys and paste them into the apps that use them.
 
-   If you changed the admin password since the backup, change it again on the same page: the old one works until you do. Changing it also signs out every other browser.
+   If you changed the admin password since the backup, change it again on the same page: the old one works until you do. Choose a long, random one, as in [section 3.2](#32-protect-the-setup-token-and-the-password). Changing it also signs out every other browser.
 
 You can also copy the whole data folder while Lodestar is stopped. That copy includes a matching index, so step 4 doesn't apply when you restore it. After you put it back, give everything in it to Lodestar's user: `chown -R 99:100 /mnt/cache/appdata/lodestar`.
 
@@ -1258,9 +1269,9 @@ Back up only the data folder ([section 3.7](#37-back-up-and-restore)). An old co
 
 > [!TIP]
 > **Key takeaways**
-> - Never forward port `8090`. Use a VPN for remote access.
+> - Never forward port `8090`. Use a VPN for remote access. Forwarding `6881` over UDP is optional, and opens that port to the internet.
+> - Make the admin password long and random: at least 16 characters from a password manager, or at least four random words.
 > - Lodestar answers only to names it knows. Add the names you use, no wildcards, and restart.
-> - Forwarding `6881` over UDP is optional. It opens that port to the internet.
 > - A VPN is optional. Use a VPN container on Docker and Unraid, or **VPN interface** with a system-wide VPN on Windows and Linux. **VPN down** means Lodestar stopped crawling to keep your traffic on the VPN.
 > - Run `lodestar backup`, keep the result private and copy it off the cache pool.
 > - Safe restart is on by default. A failed check only means sampling starts at once. Keep its folder out of data-folder backups.
