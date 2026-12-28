@@ -13,9 +13,21 @@
 //! In release the call falls through to the intersection's lead posting
 //! list's default `seek_danger`, which answers correctly; the guard makes both builds
 //! take the same path.
+//!
+//! **Within a range** ([`Within`]): a pass over part of a segment has a
+//! phrase look for matches there and nowhere else. A phrase's `seek` and
+//! `advance` read word positions until they find a match, so a rare one,
+//! asked for a range that holds none, would read on through the rest of
+//! the segment, and never look at the pass's token while it does.
+
+use std::cell::RefCell;
+use std::marker::PhantomData;
+use std::ops::Range;
 
 use tantivy::query::{EmptyScorer, EnableScoring, Explanation, PhraseQuery, Query, Scorer, Weight};
-use tantivy::{DocId, DocSet, Score, SeekDangerResult, SegmentReader, Term};
+use tantivy::{DocId, DocSet, Score, SeekDangerResult, SegmentReader, TERMINATED, Term};
+
+use crate::cancel::CancelToken;
 
 /// A phrase whose scorers answer a `seek_danger`
 /// behind them the way the default does: not found, with their current
@@ -37,7 +49,18 @@ struct GuardWeight(Box<dyn Weight>);
 
 impl Weight for GuardWeight {
     fn scorer(&self, reader: &SegmentReader, boost: Score) -> tantivy::Result<Box<dyn Scorer>> {
-        Ok(guard(self.0.scorer(reader, boost)?))
+        match within() {
+            Some(bounds) => {
+                let (_, mut scorer) = self.ranged(reader, 0, boost, bounds)?;
+                if let Phrase::Ranged(s) = &mut scorer
+                    && !s.on
+                {
+                    s.advance();
+                }
+                Ok(scorer.boxed())
+            }
+            None => Ok(guard(self.0.scorer(reader, boost)?)),
+        }
     }
 
     fn scorer_danger(
@@ -46,12 +69,235 @@ impl Weight for GuardWeight {
         target: DocId,
         boost: Score,
     ) -> tantivy::Result<(SeekDangerResult, Box<dyn Scorer>)> {
+        if let Some(bounds) = within() {
+            let (found, scorer) = self.ranged(reader, target, boost, bounds)?;
+            return Ok((found, scorer.boxed()));
+        }
         let (found, scorer) = self.0.scorer_danger(reader, target, boost)?;
         Ok((found, guard(scorer)))
     }
 
     fn explain(&self, reader: &SegmentReader, doc: DocId) -> tantivy::Result<Explanation> {
         self.0.explain(reader, doc)
+    }
+}
+
+impl GuardWeight {
+    /// A scorer of the matches inside `bounds`, asked for `target`, as
+    /// [`Weight::scorer_danger`] answers it.
+    fn ranged(
+        &self,
+        reader: &SegmentReader,
+        target: DocId,
+        boost: Score,
+        bounds: Bounds,
+    ) -> tantivy::Result<(SeekDangerResult, Phrase)> {
+        let nothing = SeekDangerResult::SeekLowerBound(TERMINATED);
+        let at = target.max(bounds.docs.start);
+        if at >= bounds.docs.end {
+            return Ok((nothing, Phrase::Empty));
+        }
+        let (found, inner) = self.0.scorer_danger(reader, at, boost)?;
+        if inner.is::<EmptyScorer>() {
+            return Ok((nothing, Phrase::Empty));
+        }
+        let mut s = Ranged {
+            inner,
+            doc: at,
+            on: found == SeekDangerResult::Found,
+            next: at + 1,
+            end: bounds.docs.end,
+            stop: bounds.stop,
+            since: 0,
+        };
+        let found = match found {
+            SeekDangerResult::Found if at > target => SeekDangerResult::SeekLowerBound(at),
+            SeekDangerResult::Found => SeekDangerResult::Found,
+            SeekDangerResult::SeekLowerBound(b) => s.missed(b),
+        };
+        Ok((found, Phrase::Ranged(s)))
+    }
+}
+
+/// What [`GuardWeight::ranged`] builds: nothing in the segment (its
+/// `EmptyScorer`, which `BooleanWeight` recognises), or a scorer.
+enum Phrase {
+    Empty,
+    Ranged(Ranged),
+}
+
+impl Phrase {
+    fn boxed(self) -> Box<dyn Scorer> {
+        match self {
+            Phrase::Empty => Box::new(EmptyScorer),
+            Phrase::Ranged(s) => Box::new(s),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Bounds {
+    docs: Range<DocId>,
+    stop: CancelToken,
+}
+
+thread_local! {
+    static WITHIN: RefCell<Option<Bounds>> = const { RefCell::new(None) };
+}
+
+fn within() -> Option<Bounds> {
+    WITHIN.with(|w| w.borrow().clone())
+}
+
+/// Until dropped, a phrase scorer built on this thread holds only the
+/// matches in a range, never looks past its end, and ends early once a
+/// token stops. So **a pass that uses this checks its token after its
+/// last document**: one that ended early must not pass for a whole one.
+/// Like [`crate::prefix::Stop`], it's per thread because a compiled query
+/// outlives the pass, and it must be dropped on the thread that made it.
+pub(crate) struct Within {
+    prev: Option<Bounds>,
+    _here: PhantomData<*const ()>,
+}
+
+impl Within {
+    pub(crate) fn on_this_thread(docs: Range<DocId>, stop: &CancelToken) -> Within {
+        let bounds = Bounds {
+            docs,
+            stop: stop.clone(),
+        };
+        Within {
+            prev: WITHIN.with(|w| w.replace(Some(bounds))),
+            _here: PhantomData,
+        }
+    }
+}
+
+impl Drop for Within {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        WITHIN.with(|w| *w.borrow_mut() = prev);
+    }
+}
+
+/// Documents a phrase is looked for in between two checks of the stop.
+/// Each reads its words' positions, so fewer than a scan's
+/// [`crate::cancel::CHECK_EVERY`].
+const TRIES_PER_CHECK: u32 = 1024;
+
+/// A phrase's matches in a range. It asks the phrase about one document at
+/// a time (`seek_danger`), so it decides itself when to give up.
+struct Ranged {
+    inner: Box<dyn Scorer>,
+    /// The match it stands on, or `TERMINATED`; meaningless while `on` is
+    /// false, as after any `seek_danger` that found nothing.
+    doc: DocId,
+    on: bool,
+    /// The least document not yet asked about: every one before it, `doc`
+    /// apart, is no match or passed.
+    next: DocId,
+    /// The range's end; 0 once the stop did.
+    end: DocId,
+    stop: CancelToken,
+    since: u32,
+}
+
+impl Ranged {
+    /// Asks about `target`, at or after `next` and before `end`.
+    fn ask(&mut self, target: DocId) -> SeekDangerResult {
+        self.since += 1;
+        if self.since == TRIES_PER_CHECK {
+            self.since = 0;
+            if self.stop.is_stopped() {
+                self.end = 0;
+                return self.missed(TERMINATED);
+            }
+        }
+        self.next = target + 1;
+        match self.inner.seek_danger(target) {
+            SeekDangerResult::Found => {
+                (self.doc, self.on) = (target, true);
+                SeekDangerResult::Found
+            }
+            SeekDangerResult::SeekLowerBound(b) => self.missed(b),
+        }
+    }
+
+    /// Notes that nothing before `bound` matches.
+    fn missed(&mut self, bound: DocId) -> SeekDangerResult {
+        self.on = false;
+        self.next = self.next.max(bound);
+        if self.next >= self.end {
+            (self.doc, self.next) = (TERMINATED, TERMINATED);
+        }
+        SeekDangerResult::SeekLowerBound(self.next)
+    }
+
+    /// Moves to the first match at or after `target`.
+    fn from(&mut self, target: DocId) -> DocId {
+        let mut at = target.max(self.next);
+        loop {
+            if at >= self.end {
+                self.missed(TERMINATED);
+                (self.doc, self.on) = (TERMINATED, true);
+                return TERMINATED;
+            }
+            match self.ask(at) {
+                SeekDangerResult::Found => return at,
+                SeekDangerResult::SeekLowerBound(b) => at = b,
+            }
+        }
+    }
+}
+
+impl DocSet for Ranged {
+    fn advance(&mut self) -> DocId {
+        self.from(self.next)
+    }
+
+    fn seek(&mut self, target: DocId) -> DocId {
+        if self.on && target <= self.doc {
+            return self.doc;
+        }
+        self.from(target)
+    }
+
+    fn seek_danger(&mut self, target: DocId) -> SeekDangerResult {
+        if self.on && target <= self.doc {
+            // Behind it: see `GuardScorer`. `TERMINATED` never matches.
+            return if target == self.doc && target != TERMINATED {
+                SeekDangerResult::Found
+            } else {
+                SeekDangerResult::SeekLowerBound(self.doc)
+            };
+        }
+        if target < self.next {
+            return SeekDangerResult::SeekLowerBound(self.next);
+        }
+        if target >= self.end {
+            return self.missed(TERMINATED);
+        }
+        self.ask(target)
+    }
+
+    fn doc(&self) -> DocId {
+        self.doc
+    }
+
+    /// The whole segment's, as `cost`: what an intersection orders its
+    /// clauses by, and so adds their scores in, is the same in each range.
+    fn size_hint(&self) -> u32 {
+        self.inner.size_hint()
+    }
+
+    fn cost(&self) -> u64 {
+        self.inner.cost()
+    }
+}
+
+impl Scorer for Ranged {
+    fn score(&mut self) -> Score {
+        self.inner.score()
     }
 }
 
@@ -111,7 +357,7 @@ impl Scorer for GuardScorer {
 mod tests {
     use tantivy::query::{BooleanQuery, Occur, TermQuery};
     use tantivy::schema::{Field, IndexRecordOption, Schema, TEXT};
-    use tantivy::{Index, IndexWriter, TERMINATED, TantivyDocument, doc};
+    use tantivy::{Index, IndexWriter, TantivyDocument, doc};
 
     use super::*;
 
@@ -219,6 +465,114 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// Within every range, each phrase holds exactly its matches there,
+    /// walked, sought, and asked in every increasing run of targets.
+    #[test]
+    fn a_range_holds_exactly_the_matches_inside_it() {
+        let (index, body) = index();
+        let n = DOCS.len() as DocId;
+        let token = CancelToken::new();
+        for words in ["a b", "b x", "x b", "b a", "a zz"] {
+            let q = phrase(body, words);
+            let all = matches(&index, &q);
+            for lo in 0..n {
+                for hi in lo..=n {
+                    let hits: Vec<DocId> = all
+                        .iter()
+                        .copied()
+                        .filter(|d| (lo..hi).contains(d))
+                        .collect();
+                    let build = || {
+                        let _within = Within::on_this_thread(lo..hi, &token);
+                        scorer(&index, &q)
+                    };
+                    let what = format!("{words} in {lo}..{hi}");
+                    let mut walked = Vec::new();
+                    let mut s = build();
+                    while s.doc() != TERMINATED {
+                        walked.push(s.doc());
+                        s.advance();
+                    }
+                    assert_eq!(s.advance(), TERMINATED);
+                    assert_eq!(walked, hits, "{what}");
+                    let next = |t| hits.iter().copied().find(|&h| h >= t).unwrap_or(TERMINATED);
+                    for t in 0..=n {
+                        let mut s = build();
+                        let at = t.max(s.doc());
+                        assert_eq!(s.seek(at), next(t), "{what} seek {t}");
+                    }
+                    for mask in 1u32..(1 << n) {
+                        let mut s = build();
+                        for t in (0..n).filter(|t| mask & (1 << t) != 0) {
+                            match s.seek_danger(t) {
+                                SeekDangerResult::Found => {
+                                    assert_eq!((next(t), s.doc()), (t, t), "{what} {mask:b}")
+                                }
+                                SeekDangerResult::SeekLowerBound(b) => {
+                                    assert_ne!(next(t), t, "{what} {mask:b} {t}");
+                                    assert!(b > t && (b <= next(t) || b == TERMINATED));
+                                    assert!(b != TERMINATED || next(t) == TERMINATED);
+                                }
+                            }
+                        }
+                    }
+                    // Built around a target, as an intersection builds it.
+                    let searcher = index.reader().unwrap().searcher();
+                    let weight = q
+                        .weight(EnableScoring::disabled_from_searcher(&searcher))
+                        .unwrap();
+                    for t in 0..n {
+                        let _within = Within::on_this_thread(lo..hi, &token);
+                        let (found, mut s) = weight
+                            .scorer_danger(searcher.segment_reader(0), t, 1.0)
+                            .unwrap();
+                        let mut at = match found {
+                            SeekDangerResult::Found => t,
+                            SeekDangerResult::SeekLowerBound(b) => b,
+                        };
+                        while at != TERMINATED {
+                            match s.seek_danger(at) {
+                                SeekDangerResult::Found => break,
+                                SeekDangerResult::SeekLowerBound(b) => at = b,
+                            }
+                        }
+                        assert_eq!(at, next(t), "{what} from {t}");
+                    }
+                }
+            }
+        }
+        assert!(within().is_none(), "nothing left on the thread");
+    }
+
+    /// Looking for a match far off, it ends within one check of the stop.
+    #[test]
+    fn a_range_ends_early_once_the_token_stops() {
+        let mut schema = Schema::builder();
+        let body = schema.add_text_field("body", TEXT);
+        let index = Index::create_in_ram(schema.build());
+        let mut w: IndexWriter<TantivyDocument> =
+            index.writer_with_num_threads(1, 15 << 20).unwrap();
+        let last = 3 * TRIES_PER_CHECK;
+        for i in 0..=last {
+            let text = if i == 0 || i == last { "a b" } else { "b a" };
+            w.add_document(doc!(body => text)).unwrap();
+        }
+        w.commit().unwrap();
+        let q = phrase(body, "a b");
+        for stop in [false, true] {
+            let token = CancelToken::new();
+            let mut s = {
+                let _within = Within::on_this_thread(0..last + 1, &token);
+                scorer(&index, &q)
+            };
+            assert_eq!(s.doc(), 0);
+            if stop {
+                token.cancel();
+            }
+            assert_eq!(s.advance(), if stop { TERMINATED } else { last });
         }
     }
 

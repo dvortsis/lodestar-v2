@@ -3,9 +3,9 @@
 //! snapshot the empty answer came from.
 //!
 //! The cost is bounded three ways: at most [`MAX_CLAUSES`] clauses, one
-//! deadline shared by every count, and the same rules a total follows
-//! (`count.rs`): exact up to twice the threshold, estimated (`approx`)
-//! above it. A count the deadline cut off, anywhere in it, is `None`,
+//! deadline shared by every count, and a count that's exact only up to
+//! [`EXACT_UP_TO`] matches and estimated (`approx`) above it, sooner than
+//! a total is: up to eight of them share the deadline. A count the deadline cut off, anywhere in it, is `None`,
 //! never 0 or a rough estimate, and so is every count after it.
 
 use std::time::Duration;
@@ -25,6 +25,12 @@ pub const MAX_CLAUSES: usize = 8;
 /// The deadline every count of one response shares, after the search
 /// itself.
 pub const RECOVERY_BUDGET: Duration = Duration::from_millis(20);
+
+/// A count of up to this many matches is exact, a larger one the sampled
+/// estimate: within about 4% at this size (one standard deviation,
+/// `count.rs`), less above it, and never under this. A suggestion says about how much removing
+/// a clause gives; the search it leads to counts for itself.
+pub const EXACT_UP_TO: usize = 10_000;
 
 /// The top-level clauses of `node` (the `of` of a root `And`, else the
 /// root alone; `All` has none).
@@ -97,7 +103,11 @@ pub fn totals_on(
     cancel: &CancelToken,
     budget: Duration,
 ) -> Result<Vec<Option<Total>>> {
-    totals_with(lease, queries, cancel, budget, Policy::default())
+    let policy = Policy {
+        exact_up_to: EXACT_UP_TO,
+        ..Policy::default()
+    };
+    totals_with(lease, queries, cancel, budget, policy)
 }
 
 pub(crate) fn totals_with(
@@ -122,7 +132,7 @@ pub(crate) fn totals_with(
     Ok(out)
 }
 
-/// One query's total, as a lease taken for it would count it. Out of
+/// One query's total, of what a lease taken for it would match. Out of
 /// time anywhere, the stem fallback's pass included, it's `OutOfTime`:
 /// a count without its fallback could be lower than the search shows.
 /// `None` when a `/…/` clause stopped at the regex budget: that count
@@ -137,7 +147,7 @@ fn total(
     let searcher = lease.searcher();
     let count = |compiled: &crate::Compiled| -> Result<Option<Total>> {
         crate::regex_verify::seal(compiled.query.as_ref(), searcher, deadline)?;
-        let total = count::total_with(searcher, compiled, deadline, policy)?;
+        let total = count::total_up_to(searcher, compiled, deadline, policy)?;
         Ok((!crate::regex_verify::stopped(compiled)).then_some(total))
     };
     // The lease's own `/…/` clauses where the pattern is the same:
@@ -342,5 +352,33 @@ mod tests {
         let truth = names.iter().filter(|n| n.contains("Common")).count();
         let err = (est.value as f64 - truth as f64).abs() / truth as f64;
         assert!(err < 0.05, "{} against {truth}", est.value);
+    }
+
+    #[test]
+    fn a_count_is_exact_up_to_ten_thousand_matches() {
+        // One segment, large enough to sample: 35,000 `half`, 700 `rare`,
+        // and 14,000 `recent`, one after another: packed matches, which a
+        // sample is worst at.
+        let (index, _) = index_with(70_000, 1);
+        crate::testing::merge(&index);
+        let index = Arc::new(index);
+        for (word, truth, exact) in [
+            ("half", 35_000, false),
+            ("rare", 700, true),
+            ("recent", 14_000, false),
+        ] {
+            let q = format!("{word} nosuchword");
+            let l = lease(&index, &q);
+            let budget = Duration::from_secs(10);
+            let got = totals_on(&l, &queries(&q), &CancelToken::new(), budget).unwrap();
+            let t = got[1].expect("counted");
+            assert_eq!(t.approx, !exact, "{word}: {t:?}");
+            let off = t.value.abs_diff(truth);
+            assert!(off <= if exact { 0 } else { truth / 10 }, "{word}: {t:?}");
+            assert!(
+                exact || t.value > EXACT_UP_TO,
+                "{word}: under what it counted"
+            );
+        }
     }
 }
