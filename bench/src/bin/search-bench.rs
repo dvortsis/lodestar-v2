@@ -15,18 +15,18 @@
 //!
 //! A third table times `/facets` (B6): a lease, then every facet group
 //! and histogram for it, for a broad word alone and with selections that
-//! need disjunctive passes of their own, gated at [`FACETS_P95`].
+//! need disjunctive passes of their own, gated at [`FACETS`].
 //!
 //! A fourth times `/suggest` (B7) for each kind of item, under the base
 //! query `/search` runs (hidden and Adult torrents left out), gated at
-//! [`SUGGEST_P95`], after building the title FST and reporting its size.
+//! [`SUGGEST`], after building the title FST and reporting its size.
 //!
 //! A fifth runs each class with a word nothing matches appended, so it
 //! returns nothing, and times the zero-result recovery pass `/search`
 //! then runs (decision B-search-recovery): a count of the query without
 //! each of its top-level clauses, under the default visibility, sharing
-//! one deadline. Gated at that deadline, [`RECOVERY_P95`]; a pass the
-//! deadline cut short took at least that long, so it counts against it.
+//! one deadline. Gated at [`RECOVERY`], a little above that deadline, and
+//! the passes it cut short are counted.
 //!
 //! A sixth runs the keyword classes with collapse-by-group on (GS-3), as
 //! `/search?collapse=group` does: a lease, the groups count and the first
@@ -38,6 +38,15 @@
 //! at its production settings, gated at [`NRT_MAX`]. The unit tests only
 //! check that the indexer follows the store: a wall-clock budget there
 //! failed whenever a busy CI runner starved it.
+//!
+//! **As the server runs them** (X-bench-10m-honest): the same allocator with
+//! `serve`'s settings ([`serve_env`]), and a token and a budget of its own
+//! for every request. A query its budget cut short is counted, printed and
+//! noted in the report, and its time counts as at least that budget, so a
+//! class can't pass by giving up.
+//!
+//! **Limits:** each row says whether its limit is §3's or the build
+//! runner's guard ([`Limit`]).
 //!
 //! **10M mode** (`--dataset DIR`, M8-PERF-1): the corpus is a persisted
 //! [`dataset`] (built once, keyed by generator version and seed, refused
@@ -56,13 +65,16 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use lodestar_bench::dataset::{self, Row, Status, rss, rss_anon, slug};
+use lodestar_bench::dataset::{self, RUNNER, Row, SPEC, Status, slug};
 use lodestar_bench::latency_baseline::{self, Baseline};
+use lodestar_bench::memory::{self, Mapped, Memory};
+use lodestar_bench::serve_env;
 use lodestar_bench::synth::{self, Generator};
 use lodestar_metainfo::Info;
 use lodestar_search::hashes::StoreHashes;
 use lodestar_search::query::TagKey;
 use lodestar_search::recovery;
+use lodestar_search::regex_verify::VERIFY_BUDGET;
 use lodestar_search::suggest::{self, Shown};
 use lodestar_search::{
     CancelToken, FacetParams, Lease, LiveConfig, LiveIndexer, Node, SearchIndex, Sort, Start,
@@ -73,25 +85,85 @@ use rand::seq::IndexedRandom;
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
+/// The server's allocator (`crates/lodestar/src/main.rs`); `main` sets it
+/// up as `serve` does ([`serve_env`]).
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// The clock every table ranks against, cold start's first page included.
 const NOW: i64 = 2_000_000_000;
 
+/// What a p95 is held to, and whose figure that is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Limit {
+    /// Gated: the p95 may be this at most.
+    at: Duration,
+    /// [`SPEC`] or [`RUNNER`].
+    from: &'static str,
+    /// A tighter figure the p95 is shown against, not gated.
+    wanted: Option<Duration>,
+    /// The §3 row it answers to, or what it guards.
+    row: &'static str,
+}
+
+impl Limit {
+    const fn spec(ms: u64, row: &'static str) -> Limit {
+        Limit {
+            at: Duration::from_millis(ms),
+            from: SPEC,
+            wanted: None,
+            row,
+        }
+    }
+
+    const fn runner(ms: u64, row: &'static str) -> Limit {
+        Limit {
+            from: RUNNER,
+            ..Limit::spec(ms, row)
+        }
+    }
+
+    const fn wanting(self, ms: u64) -> Limit {
+        Limit {
+            wanted: Some(Duration::from_millis(ms)),
+            ..self
+        }
+    }
+}
+
 /// §3: keyword search top 50, p95.
-const KEYWORD_P95: Duration = Duration::from_millis(30);
-/// §3: file-level query joined to torrents, p95.
-const FILE_P95: Duration = Duration::from_millis(150);
+const KEYWORD: Limit = Limit::spec(30, "Keyword search, top 50");
+/// §3: file-level query joined to torrents, p95: cold and warm alike.
+const FILE: Limit = Limit::spec(150, "File-level query joined to torrents");
+/// A word beside a file clause: the same §3 row, and the keyword figure
+/// wanted of it.
+const WORD_FILE: Limit = FILE.wanting(30);
 /// §3: full-name regex (trigram prefilter + verify), p95.
-const REGEX_P95: Duration = Duration::from_millis(500);
-/// §3: filter-only browse over the whole corpus, p95.
-const BROWSE_P95: Duration = Duration::from_millis(50);
+const REGEX: Limit = Limit::spec(500, "Full-name regex (trigram prefilter + verify)");
+/// §3: filter-only browse over the whole corpus, cached per index
+/// generation, p95.
+const BROWSE: Limit = Limit::spec(50, "Filter-only browse");
+/// A swarm sort that misses the browse cache. §3's browse row is the
+/// cached one, so this is a guard against regressions, with §3's cached
+/// figure wanted.
+const COLD_SORT: Limit =
+    Limit::runner(75, "Browse by a swarm sort, cache miss (guard)").wanting(50);
 /// §3: facets for the same query (a separate request), p95.
-const FACETS_P95: Duration = Duration::from_millis(100);
+const FACETS: Limit = Limit::spec(100, "Facets for the same query");
 /// §3: typeahead / suggest, p95.
-const SUGGEST_P95: Duration = Duration::from_millis(15);
-/// The zero-result recovery pass's shared deadline, p95 (decision
-/// B-search-recovery: a search with no results takes at most this much
-/// more).
-const RECOVERY_P95: Duration = recovery::RECOVERY_BUDGET;
+const SUGGEST: Limit = Limit::spec(15, "Typeahead / suggest");
+/// The zero-result recovery pass (decision B-search-recovery). Its counts
+/// share a deadline of 20 ms (`recovery::RECOVERY_BUDGET`), so the p95 of
+/// passes that reach it is a little over 20: the guard leaves room for the
+/// stop, not for more counting.
+const RECOVERY: Limit = Limit::runner(30, "Zero-result recovery pass (decision B-search-recovery)");
+/// The server's budget for one `/search` request once it has a slot
+/// (`lodestar_api::SEARCH_BUDGET`).
+const SEARCH_BUDGET: Duration = Duration::from_secs(10);
+/// The same for `/facets` (`crates/api/src/facets.rs`, `BUDGET`).
+const FACETS_BUDGET: Duration = Duration::from_secs(5);
+/// The same for `/suggest` (`crates/api/src/suggest.rs`, `BUDGET`).
+const SUGGEST_BUDGET: Duration = Duration::from_secs(2);
 /// Recovery passes timed per class, at most.
 const RECOVERY_QUERIES: usize = 100;
 /// Matches nothing in the synthetic corpus (its words are drawn from the
@@ -116,7 +188,7 @@ const NRT_ROUNDS: usize = 10;
 /// A torrent never indexed fails the run here rather than hanging it.
 const NRT_GIVE_UP: Duration = Duration::from_secs(120);
 /// §3: Insights overview and stage-page queries (rollups only), p95.
-const INSIGHTS_P95: Duration = Duration::from_millis(50);
+const INSIGHTS: Limit = Limit::spec(50, "Insights overview / stage-page queries (rollups only)");
 /// §3: steady-state RSS at 10M with default caches, "< 1 GB": decimal,
 /// the stricter reading.
 const RSS_MAX: u64 = 1_000_000_000;
@@ -129,8 +201,8 @@ const STEADY_INGEST: u64 = 4;
 const USAGE: &str = "\
 Usage: search-bench [--torrents N] [--queries N] [--dir PATH] [--seed S] [--no-hot] [--gate]
                     [--only TEXT] [--commit-every N] [--baseline PATH]
-                    [--dataset DIR [--low-resource] [--steady-secs N] [--ingest-rate N]
-                     [--nrt-rounds N] [--drop-caches]] [--json PATH]
+                    [--dataset DIR [--built-only] [--low-resource] [--steady-secs N]
+                     [--ingest-rate N] [--nrt-rounds N] [--drop-caches]] [--json PATH]
 
   --torrents N   corpus size (default 1000000)
   --queries N    queries per class (default 300)
@@ -156,6 +228,8 @@ The NRT check stores 10 more torrents, so a reused --dir grows by 10.
                  --torrents in DIR; a dataset with another key is refused.
                  Every §3 row runs (so --no-hot and --only are refused);
                  writing rows use a scratch copy
+  --built-only   fail unless DIR holds the finished dataset with an index
+                 in this build's format: never build or index anything
   --low-resource the RQ8 rows only, against the low-resource budgets
   --steady-secs N  steady-state RSS: seconds of mixed queries sampled
                  after warm-up (default 60)
@@ -175,6 +249,7 @@ struct Args {
     only: Option<String>,
     commit_every: usize,
     dataset: Option<PathBuf>,
+    built_only: bool,
     low_resource: bool,
     steady_secs: u64,
     ingest_rate: u64,
@@ -195,6 +270,7 @@ fn args() -> Result<Args, String> {
         only: None,
         commit_every: 200_000,
         dataset: None,
+        built_only: false,
         low_resource: false,
         steady_secs: 60,
         ingest_rate: 100,
@@ -207,6 +283,7 @@ fn args() -> Result<Args, String> {
     let mut dataset_only = None;
     while let Some(arg) = it.next() {
         if [
+            "--built-only",
             "--low-resource",
             "--steady-secs",
             "--ingest-rate",
@@ -234,6 +311,7 @@ fn args() -> Result<Args, String> {
                     .map_err(|_| "bad --commit-every")?
             }
             "--dataset" => a.dataset = Some(PathBuf::from(value("--dataset")?)),
+            "--built-only" => a.built_only = true,
             "--low-resource" => a.low_resource = true,
             "--steady-secs" => {
                 a.steady_secs = value("--steady-secs")?
@@ -418,7 +496,7 @@ fn vocabulary(seed: u64, sample: usize) -> (Vec<String>, Vec<Vec<String>>) {
 struct Class {
     name: &'static str,
     /// `None`: reported, not gated.
-    target: Option<Duration>,
+    target: Option<Limit>,
     /// Empty the browse cache before each query.
     cold: bool,
     sort: Sort,
@@ -474,42 +552,42 @@ fn classes(seed: u64, per_class: usize, hot: bool) -> Vec<Class> {
     let mut out = vec![
         Class {
             name: "1 common word",
-            target: Some(KEYWORD_P95),
+            target: Some(KEYWORD),
             cold: false,
             sort: Sort::Relevance,
             queries: make(&mut |r| pick(r, common)),
         },
         Class {
             name: "1 rare word",
-            target: Some(KEYWORD_P95),
+            target: Some(KEYWORD),
             cold: false,
             sort: Sort::Relevance,
             queries: make(&mut |r| pick(r, rare)),
         },
         Class {
             name: "2 words",
-            target: Some(KEYWORD_P95),
+            target: Some(KEYWORD),
             cold: false,
             sort: Sort::Relevance,
             queries: make(&mut |r| adjacent(r, 2)),
         },
         Class {
             name: "3 words",
-            target: Some(KEYWORD_P95),
+            target: Some(KEYWORD),
             cold: false,
             sort: Sort::Relevance,
             queries: make(&mut |r| adjacent(r, 3)),
         },
         Class {
             name: "phrase",
-            target: Some(KEYWORD_P95),
+            target: Some(KEYWORD),
             cold: false,
             sort: Sort::Relevance,
             queries: make(&mut |r| format!("\"{}\"", adjacent(r, 2))),
         },
         Class {
             name: "word + filter",
-            target: Some(KEYWORD_P95),
+            target: Some(KEYWORD),
             cold: false,
             sort: Sort::Relevance,
             queries: make(&mut |r| {
@@ -524,7 +602,7 @@ fn classes(seed: u64, per_class: usize, hot: bool) -> Vec<Class> {
         // junk and category shares.
         Class {
             name: "word + facets",
-            target: Some(KEYWORD_P95),
+            target: Some(KEYWORD),
             cold: false,
             sort: Sort::Relevance,
             queries: make(&mut |r| {
@@ -539,7 +617,7 @@ fn classes(seed: u64, per_class: usize, hot: bool) -> Vec<Class> {
         // filtered by the matching torrents.
         Class {
             name: "word + file clause",
-            target: Some(KEYWORD_P95),
+            target: Some(WORD_FILE),
             cold: false,
             sort: Sort::Relevance,
             queries: make(&mut |r| {
@@ -554,7 +632,7 @@ fn classes(seed: u64, per_class: usize, hot: bool) -> Vec<Class> {
         // the cold figure shows what a cache miss costs.
         Class {
             name: "browse (cached)",
-            target: Some(BROWSE_P95),
+            target: Some(BROWSE),
             cold: false,
             sort: Sort::Discovered { desc: true },
             queries: make(&mut |r| browse[r.random_range(0..browse.len())].to_string()),
@@ -575,7 +653,7 @@ fn classes(seed: u64, per_class: usize, hot: bool) -> Vec<Class> {
     out.extend([
         Class {
             name: "word + swarm filter",
-            target: Some(KEYWORD_P95),
+            target: Some(KEYWORD),
             cold: false,
             sort: Sort::Relevance,
             queries: make(&mut |r| {
@@ -588,37 +666,37 @@ fn classes(seed: u64, per_class: usize, hot: bool) -> Vec<Class> {
         },
         Class {
             name: "word by seeders",
-            target: Some(KEYWORD_P95),
+            target: Some(KEYWORD),
             cold: false,
             sort: Sort::Seeders { desc: true },
             queries: make(&mut |r| pick(r, common)),
         },
         Class {
             name: "trackers:>=3 browse",
-            target: Some(BROWSE_P95),
+            target: Some(BROWSE),
             cold: false,
             sort: Sort::Discovered { desc: true },
             queries: make(&mut |_| "trackers:>=3".to_string()),
         },
         Class {
             name: "browse by seeders",
-            target: Some(BROWSE_P95),
+            target: Some(BROWSE),
             cold: false,
             sort: Sort::Seeders { desc: true },
             queries: make(&mut |r| browse[r.random_range(0..browse.len())].to_string()),
         },
         // A cache miss reads the hot column for every match: the path a
-        // fresh epoch takes after each scrape write, so it's gated too.
+        // fresh epoch takes after each scrape write, so it's guarded too.
         Class {
             name: "by seeders (cold)",
-            target: Some(BROWSE_P95),
+            target: Some(COLD_SORT),
             cold: true,
             sort: Sort::Seeders { desc: true },
             queries: make(&mut |r| browse[r.random_range(0..browse.len())].to_string()),
         },
         Class {
             name: "by trackers (cold)",
-            target: Some(BROWSE_P95),
+            target: Some(COLD_SORT),
             cold: true,
             sort: Sort::Trackers { desc: true },
             queries: make(&mut |r| browse[r.random_range(0..browse.len())].to_string()),
@@ -627,7 +705,7 @@ fn classes(seed: u64, per_class: usize, hot: bool) -> Vec<Class> {
         // constant-score query checking each candidate (`CheckQuery`).
         Class {
             name: "word + OR'd swarm",
-            target: Some(KEYWORD_P95),
+            target: Some(KEYWORD),
             cold: false,
             sort: Sort::Relevance,
             queries: make(&mut |r| {
@@ -641,7 +719,7 @@ fn classes(seed: u64, per_class: usize, hot: bool) -> Vec<Class> {
         // literals.
         Class {
             name: "regex",
-            target: Some(REGEX_P95),
+            target: Some(REGEX),
             cold: true,
             sort: Sort::Relevance,
             queries: make(&mut |r| match r.random_range(0..4) {
@@ -663,13 +741,8 @@ fn pct(sorted: &[Duration], p: f64) -> Duration {
 }
 
 /// The §3 row a class answers to.
-fn budget_row(target: Option<Duration>) -> &'static str {
-    match target {
-        Some(KEYWORD_P95) => "Keyword search, top 50",
-        Some(BROWSE_P95) => "Filter-only browse",
-        Some(REGEX_P95) => "Full-name regex (trigram prefilter + verify)",
-        _ => "Filter-only browse, cache miss (reported)",
-    }
+fn budget_row(target: Option<Limit>) -> &'static str {
+    target.map_or("Filter-only browse, cache miss (reported)", |t| t.row)
 }
 
 /// Whether a class runs in this mode: low-resource mode (plan RQ8) has
@@ -682,9 +755,125 @@ fn ms_f(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
 
-/// A p95 row in milliseconds against `target`.
-fn p95_row(id: String, budget_row: &'static str, p95: Duration, target: Option<Duration>) -> Row {
-    Row::measured(id, budget_row, ms_f(p95), "ms", target.map(ms_f))
+/// A p95 row in milliseconds against `target`; `row` names it when there's
+/// none.
+fn p95_row(id: String, row: &'static str, p95: Duration, target: Option<Limit>) -> Row {
+    let Some(t) = target else {
+        return Row::measured(id, row, ms_f(p95), "ms", None);
+    };
+    Row::measured(id, t.row, ms_f(p95), "ms", Some(ms_f(t.at))).limited(t.from, t.wanted.map(ms_f))
+}
+
+/// A row this mode doesn't offer, against the limit it would have had.
+fn off_row(id: String, target: Option<Limit>, why: &str) -> Row {
+    let row = Row::without(
+        id,
+        budget_row(target),
+        "ms",
+        target.map(|t| ms_f(t.at)),
+        Status::Off(why.into()),
+    );
+    match target {
+        Some(t) => row.limited(t.from, t.wanted.map(ms_f)),
+        None => row,
+    }
+}
+
+/// A table's last column: the limit, whose it is, how the p95 did, and how
+/// many queries were cut short.
+fn verdict(target: Option<Limit>, p95: Duration, cut: usize) -> String {
+    let mut out = match target {
+        Some(t) => format!(
+            "p95 ≤ {} ms ({}) {}",
+            t.at.as_millis(),
+            t.from,
+            if p95 <= t.at { "PASS" } else { "FAIL" }
+        ),
+        None => "(not gated)".to_string(),
+    };
+    if let Some(wanted) = target.and_then(|t| t.wanted) {
+        let how = if p95 <= wanted { "within" } else { "over" };
+        out += &format!(", {how} the {} ms wanted", wanted.as_millis());
+    }
+    if cut > 0 {
+        out += &format!(", {cut} CUT SHORT");
+    }
+    out
+}
+
+/// The times of one class's requests, and how many of them their budget cut
+/// short: those gave part of the answer, or none.
+#[derive(Debug, Default)]
+struct Times {
+    all: Vec<Duration>,
+    cut: usize,
+    /// The shortest budget that cut one.
+    budget: Option<Duration>,
+}
+
+impl Times {
+    fn push(&mut self, took: Duration) {
+        self.all.push(took);
+    }
+
+    /// A request `budget` cut short. It counts as at least that long,
+    /// however soon it ended: a class can't look fast by giving up.
+    fn push_cut(&mut self, took: Duration, budget: Duration) {
+        self.all.push(took.max(budget));
+        self.cut += 1;
+        self.budget = Some(self.budget.map_or(budget, |b| b.min(budget)));
+    }
+
+    fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+
+    fn sort(&mut self) {
+        self.all.sort();
+    }
+
+    /// Of the sorted times.
+    fn pct(&self, p: f64) -> Duration {
+        pct(&self.all, p)
+    }
+
+    fn max(&self) -> Duration {
+        *self.all.last().expect("timed")
+    }
+
+    /// What the report says of the class's cut requests.
+    fn note(&self) -> Option<String> {
+        self.budget.map(|budget| {
+            format!(
+                "{} of {} queries were cut short at their budget, and count as at least {} ms each",
+                self.cut,
+                self.all.len(),
+                budget.as_millis()
+            )
+        })
+    }
+}
+
+/// Runs one request as the server does, with a token and a `budget` of its
+/// own, and times it: what it gave, or `None` when it ran out of its budget.
+fn request<T>(
+    budget: Duration,
+    f: impl FnOnce(&CancelToken) -> Result<T, Box<dyn std::error::Error>>,
+) -> Result<(Option<T>, Duration), Box<dyn std::error::Error>> {
+    let started = Instant::now();
+    let cancel = CancelToken::new().with_budget(budget);
+    match f(&cancel) {
+        Ok(v) => Ok((Some(v), started.elapsed())),
+        Err(e) if out_of_time(e.as_ref()) => Ok((None, started.elapsed())),
+        Err(e) => Err(e),
+    }
+}
+
+fn out_of_time(e: &(dyn std::error::Error + 'static)) -> bool {
+    matches!(
+        e.downcast_ref::<lodestar_search::Error>(),
+        Some(lodestar_search::Error::OutOfTime)
+    )
 }
 
 fn run(
@@ -742,6 +931,7 @@ fn run(
             "none (--no-hot)"
         }
     );
+    println!("  allocator   {}", serve_env::describe());
     println!(
         "  per class   {} queries, top 50, rows loaded from SQLite\n",
         a.queries
@@ -761,7 +951,7 @@ fn run(
             let ast = parse(q)?;
             index.search_with_fallback(&ast, now, class.sort, 50, 0)?;
         }
-        let mut times = Vec::with_capacity(class.queries.len());
+        let mut times = Times::default();
         let mut total_hits = 0usize;
         let mut fallbacks = 0usize;
         for q in &class.queries {
@@ -776,36 +966,38 @@ fn run(
             for h in &results.hits {
                 reader.torrent(h.id as i64)?;
             }
-            times.push(started.elapsed());
+            // This path compiles under a token of its own, and its results
+            // don't say that a regex stopped at its budget: the time does.
+            let took = started.elapsed();
+            if took >= VERIFY_BUDGET && ast.has_regex() {
+                times.push_cut(took, VERIFY_BUDGET);
+            } else {
+                times.push(took);
+            }
             total_hits += results.total;
         }
         times.sort();
-        let p95 = pct(&times, 0.95);
-        let pass = class.target.is_none_or(|t| p95 <= t);
-        ok &= pass;
-        rows.push(p95_row(
-            format!("search.{}.p95", slug(class.name)),
-            budget_row(class.target),
-            p95,
-            class.target,
-        ));
+        let p95 = times.pct(0.95);
+        ok &= class.target.is_none_or(|t| p95 <= t.at);
+        rows.push(
+            p95_row(
+                format!("search.{}.p95", slug(class.name)),
+                budget_row(class.target),
+                p95,
+                class.target,
+            )
+            .noted(times.note()),
+        );
         let ms = |d: Duration| format!("{:.2}", d.as_secs_f64() * 1000.0);
         println!(
             "  {:<24} {:>8} {:>8} {:>8} {:>8} {:>10}  {}",
             class.name,
-            ms(pct(&times, 0.5)),
+            ms(times.pct(0.5)),
             ms(p95),
-            ms(pct(&times, 0.99)),
-            ms(*times.last().expect("queries")),
+            ms(times.pct(0.99)),
+            ms(times.max()),
             total_hits / class.queries.len(),
-            match class.target {
-                Some(t) => format!(
-                    "p95 ≤ {} ms {}",
-                    t.as_millis(),
-                    if pass { "PASS" } else { "FAIL" }
-                ),
-                None => "(not gated)".to_string(),
-            }
+            verdict(class.target, p95, times.cut)
         );
         if fallbacks > 0 {
             println!("  {:<24} {fallbacks} widened by the stem tier", "");
@@ -816,72 +1008,35 @@ fn run(
     ok &= recovery_path(a, &index, now, rows)?;
     if a.low_resource {
         // RQ8: not offered in low-resource mode, so never a pass.
-        for (id, row, budget, why) in [
-            (
-                "search.broad-file-cold.p95",
-                "File-level query joined to torrents",
-                FILE_P95,
-                "low-resource mode has no file index",
-            ),
-            (
-                "search.broad-file-warm.p95",
-                "File-level query joined to torrents",
-                KEYWORD_P95,
-                "low-resource mode has no file index",
-            ),
-            (
-                "search.regex.p95",
-                budget_row(Some(REGEX_P95)),
-                REGEX_P95,
-                "low-resource mode has no trigram field",
-            ),
-        ] {
-            rows.push(Row::without(
-                id,
-                row,
-                "ms",
-                Some(ms_f(budget)),
-                Status::Off(why.into()),
-            ));
-        }
-        // Every other class `offered()` drops, so an off row is never
-        // mistaken for one that went missing.
-        for class in classes(a.seed, 1, a.hot)
-            .into_iter()
-            .filter(|c| !offered(a, c) && c.name != "regex")
-        {
-            rows.push(Row::without(
-                format!("search.{}.p95", slug(class.name)),
-                budget_row(class.target),
-                "ms",
-                class.target.map(ms_f),
-                Status::Off("low-resource mode has no file index".into()),
-            ));
-        }
-        // And the `/search` and recovery rows of every class it drops.
+        const NO_FILES: &str = "low-resource mode has no file index";
+        const NO_TRIGRAMS: &str = "low-resource mode has no trigram field";
+        rows.push(off_row(
+            "search.broad-file-cold.p95".into(),
+            Some(FILE),
+            NO_FILES,
+        ));
+        rows.push(off_row(
+            "search.broad-file-warm.p95".into(),
+            Some(FILE),
+            NO_FILES,
+        ));
+        // Every class `offered()` drops, with its `/search` and recovery
+        // rows, so an off row is never mistaken for one that went missing.
         for class in classes(a.seed, 1, a.hot)
             .into_iter()
             .filter(|c| !offered(a, c))
         {
-            let why = if class.name == "regex" {
-                "low-resource mode has no trigram field"
-            } else {
-                "low-resource mode has no file index"
-            };
-            rows.push(Row::without(
-                format!("search.api.{}.p95", slug(class.name)),
-                budget_row(class.target),
-                "ms",
-                class.target.map(ms_f),
-                Status::Off(why.into()),
-            ));
-            if class.name != "regex" {
-                rows.push(Row::without(
-                    format!("search.recovery.{}.p95", slug(class.name)),
-                    "Zero-result recovery pass (decision B-search-recovery)",
-                    "ms",
-                    Some(ms_f(RECOVERY_P95)),
-                    Status::Off(why.into()),
+            let regex = class.name == "regex";
+            let why = if regex { NO_TRIGRAMS } else { NO_FILES };
+            let name = slug(class.name);
+            rows.push(off_row(format!("search.{name}.p95"), class.target, why));
+            rows.push(off_row(format!("search.api.{name}.p95"), class.target, why));
+            // A regex's recovery is never timed (`recovery_path`).
+            if !regex {
+                rows.push(off_row(
+                    format!("search.recovery.{name}.p95"),
+                    Some(RECOVERY),
+                    why,
                 ));
             }
         }
@@ -1002,16 +1157,19 @@ fn nrt(
     times.sort();
     let worst = *times.last().expect("rounds");
     let pass = worst <= NRT_MAX;
-    rows.push(Row::measured(
-        "nrt.idle.max",
-        "New torrent → searchable",
-        worst.as_secs_f64(),
-        "s",
-        Some(NRT_MAX.as_secs_f64()),
-    ));
+    rows.push(
+        Row::measured(
+            "nrt.idle.max",
+            "New torrent → searchable",
+            worst.as_secs_f64(),
+            "s",
+            Some(NRT_MAX.as_secs_f64()),
+        )
+        .limited(SPEC, None),
+    );
     let secs = |d: Duration| format!("{:.2} s", d.as_secs_f64());
     println!(
-        "\n  new torrent → searchable ({NRT_ROUNDS} rounds, production live indexer): p50 {}, max {}  max < {} s {}",
+        "\n  new torrent → searchable ({NRT_ROUNDS} rounds, production live indexer): p50 {}, max {}  max < {} s (§3) {}",
         secs(pct(&times, 0.5)),
         secs(worst),
         NRT_MAX.as_secs(),
@@ -1031,7 +1189,6 @@ fn api_path(
     rows: &mut Vec<Row>,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let index = Arc::new(index.clone());
-    let cancel = CancelToken::new();
     let ms = |d: Duration| format!("{:.2}", d.as_secs_f64() * 1000.0);
     println!(
         "\n  as /search runs them: a searcher lease and its first page; then page {DEEP_PAGES} through cursors"
@@ -1050,23 +1207,41 @@ fn api_path(
         .filter(|c| a.only.as_deref().is_none_or(|o| c.name.contains(o)))
         .filter(|c| offered(a, c))
     {
-        let mut times = Vec::with_capacity(class.queries.len());
-        let mut deep = Vec::new();
+        let mut times = Times::default();
+        let mut deep = Times::default();
         let mut estimated = 0usize;
+        // One page and its rows: a request of its own, like every page of
+        // a real client's.
+        let page_of = |lease: &Lease, start: Start, cancel: &CancelToken| {
+            let page = lease.page(start, 50, cancel)?;
+            for h in &page.hits {
+                reader.torrent(h.id as i64)?;
+            }
+            Ok::<_, Box<dyn std::error::Error>>(page)
+        };
         for (n, q) in class.queries.iter().enumerate() {
             if class.cold {
                 index.clear_cache();
             }
-            let started = Instant::now();
-            let ast = parse(q)?.without_hidden();
-            let lease = Lease::new(index.clone(), &ast, now, class.sort, &cancel)?;
-            let page = lease.page(Start::Offset(0), 50, &cancel)?;
-            for h in &page.hits {
-                reader.torrent(h.id as i64)?;
+            let (answer, took) = request(SEARCH_BUDGET, |cancel| {
+                let ast = parse(q)?.without_hidden();
+                let lease = Lease::new(index.clone(), &ast, now, class.sort, cancel)?;
+                let page = page_of(&lease, Start::Offset(0), cancel)?;
+                Ok((lease, page))
+            })?;
+            let Some((lease, page)) = answer else {
+                times.push_cut(took, SEARCH_BUDGET);
+                continue;
+            };
+            // Part of the answer: a real client is told so.
+            if lease.regex_stopped() {
+                times.push_cut(took, VERIFY_BUDGET);
+                continue;
             }
-            times.push(started.elapsed());
+            times.push(took);
             // The estimate's error, wherever it sampled and enough match
             // for the count to be one an index would estimate at scale.
+            let cancel = CancelToken::new();
             let sampled = lease.sampled_estimate(&cancel)?;
             if sampled.approx {
                 let exact = lease.exact_total(&cancel)?.value;
@@ -1083,67 +1258,69 @@ fn api_path(
                 let mut next = page.next;
                 for _ in 1..DEEP_PAGES {
                     let Some(p) = next else { break };
-                    next = lease.page(Start::After(p), 50, &cancel)?.next;
+                    next = lease.page(Start::After(p), 50, &CancelToken::new())?.next;
                 }
                 if let Some(p) = next {
-                    let started = Instant::now();
-                    let page = lease.page(Start::After(p), 50, &cancel)?;
-                    for h in &page.hits {
-                        reader.torrent(h.id as i64)?;
+                    let (page, took) = request(SEARCH_BUDGET, |cancel| {
+                        page_of(&lease, Start::After(p), cancel)
+                    })?;
+                    match page {
+                        Some(_) => deep.push(took),
+                        None => deep.push_cut(took, SEARCH_BUDGET),
                     }
-                    deep.push(started.elapsed());
                 }
             }
         }
         times.sort();
         deep.sort();
-        let p95 = pct(&times, 0.95);
-        let pass = class.target.is_none_or(|t| p95 <= t);
-        ok &= pass;
-        rows.push(p95_row(
-            format!("search.api.{}.p95", slug(class.name)),
-            budget_row(class.target),
-            p95,
-            class.target,
-        ));
+        let p95 = times.pct(0.95);
+        ok &= class.target.is_none_or(|t| p95 <= t.at);
+        rows.push(
+            p95_row(
+                format!("search.api.{}.p95", slug(class.name)),
+                budget_row(class.target),
+                p95,
+                class.target,
+            )
+            .noted(times.note()),
+        );
         if !deep.is_empty() {
-            rows.push(p95_row(
-                format!("search.api.{}.deep.p95", slug(class.name)),
-                "Keyword search, a page deep through cursors (reported)",
-                pct(&deep, 0.95),
-                None,
-            ));
+            rows.push(
+                p95_row(
+                    format!("search.api.{}.deep.p95", slug(class.name)),
+                    "Keyword search, a page deep through cursors (reported)",
+                    deep.pct(0.95),
+                    None,
+                )
+                .noted(deep.note()),
+            );
         }
         println!(
             "  {:<24} {:>8} {:>8} {:>8} {:>10} {:>10}  {}",
             class.name,
-            ms(pct(&times, 0.5)),
+            ms(times.pct(0.5)),
             ms(p95),
-            ms(*times.last().expect("queries")),
+            ms(times.max()),
             if deep.is_empty() {
                 "—".to_string()
             } else {
-                ms(pct(&deep, 0.95))
+                ms(deep.pct(0.95))
             },
             estimated,
-            match class.target {
-                Some(t) => format!(
-                    "p95 ≤ {} ms {}",
-                    t.as_millis(),
-                    if pass { "PASS" } else { "FAIL" }
-                ),
-                None => "(not gated)".to_string(),
-            }
+            verdict(class.target, p95, times.cut)
         );
     }
     let pass = worst <= 1.0;
-    rows.push(Row::measured(
-        "search.count-estimate.worst-share-of-tolerance",
-        "Keyword search: count \"≈\" above 100k hits",
-        worst,
-        "share",
-        Some(1.0),
-    ));
+    rows.push(
+        Row::measured(
+            "search.count-estimate.worst-share-of-tolerance",
+            "Keyword search: count \"≈\" above 100k hits",
+            worst,
+            "share",
+            Some(1.0),
+        )
+        .limited(RUNNER, None),
+    );
     println!(
         "  count estimates: worst error {:.2}%, {:.0}% of its query's tolerance (4σ) {}",
         worst_err * 100.0,
@@ -1155,7 +1332,7 @@ fn api_path(
 
 /// The keyword classes as `/search?collapse=group` runs them (GS-3): a
 /// lease, its groups count, the first collapsed page of 50 and its rows.
-/// Reported against [`KEYWORD_P95`], not gated (module docs).
+/// Reported against [`KEYWORD`]'s figure, not gated (module docs).
 fn collapse_path(
     a: &Args,
     index: &SearchIndex,
@@ -1165,7 +1342,6 @@ fn collapse_path(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use lodestar_search::collapse;
     let index = Arc::new(index.clone());
-    let cancel = CancelToken::new();
     let ms = |d: Duration| format!("{:.2}", d.as_secs_f64() * 1000.0);
     println!("\n  collapse=group (GS-3): a lease, the groups count and the first collapsed page");
     println!(
@@ -1173,7 +1349,7 @@ fn collapse_path(
         "class", "p50", "p95", "max", "groups95", "page95", "cursor95", "torr/groups"
     );
     for class in classes(a.seed, a.queries, a.hot).into_iter().filter(|c| {
-        c.target == Some(KEYWORD_P95)
+        matches!(c.target, Some(KEYWORD | WORD_FILE))
             && !c.cold
             && a.only.as_deref().is_none_or(|o| c.name.contains(o))
     }) {
@@ -1181,6 +1357,8 @@ fn collapse_path(
         let (mut counting, mut paging, mut cursor) = (Vec::new(), Vec::new(), Vec::new());
         let (mut torrents, mut groups) = (0usize, 0usize);
         for q in &class.queries {
+            // A request's own token.
+            let cancel = CancelToken::new();
             let started = Instant::now();
             let ast = parse(q)?.without_hidden();
             let lease = Lease::new(index.clone(), &ast, now, class.sort, &cancel)?;
@@ -1238,8 +1416,8 @@ fn collapse_path(
                 ms(pct(&cursor, 0.95))
             },
             torrents as f64 / groups.max(1) as f64,
-            KEYWORD_P95.as_millis(),
-            if p95 <= KEYWORD_P95 { "within" } else { "over" }
+            KEYWORD.at.as_millis(),
+            if p95 <= KEYWORD.at { "within" } else { "over" }
         );
     }
     Ok(())
@@ -1247,7 +1425,7 @@ fn collapse_path(
 
 /// Zero-result recovery as `/search` runs it: each class's queries with
 /// [`NO_MATCH`] appended, a lease that finds nothing (timed, reported),
-/// then the recovery pass on that lease (gated at [`RECOVERY_P95`]).
+/// then the recovery pass on that lease (gated at [`RECOVERY`]).
 /// Every query is restricted as the API's default visibility restricts
 /// it: filter-hidden torrents left out and Adult hidden.
 fn recovery_path(
@@ -1257,7 +1435,6 @@ fn recovery_path(
     rows: &mut Vec<Row>,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let index = Arc::new(index.clone());
-    let cancel = CancelToken::new();
     let adult_hidden = [Node::Not {
         of: Box::new(Node::Tag {
             key: TagKey::Type,
@@ -1282,13 +1459,14 @@ fn recovery_path(
         .filter(|c| offered(a, c))
     {
         let mut searches = Vec::with_capacity(class.queries.len());
-        let mut times = Vec::with_capacity(class.queries.len());
-        let mut cut = 0usize;
+        let mut times = Times::default();
         for q in &class.queries {
             if class.cold {
                 index.clear_cache();
             }
             let ast = parse(&format!("{q} {NO_MATCH}"))?;
+            // The search and its recovery are one request, with one token.
+            let cancel = CancelToken::new();
             let started = Instant::now();
             let lease = Lease::new(index.clone(), &shown(ast.clone()), now, class.sort, &cancel)?;
             searches.push(started.elapsed());
@@ -1302,8 +1480,12 @@ fn recovery_path(
             let started = Instant::now();
             let queries: Vec<Node> = removals.into_iter().map(|(_, w)| shown(w)).collect();
             let totals = recovery::totals_on(&lease, &queries, &cancel, recovery::RECOVERY_BUDGET)?;
-            times.push(started.elapsed());
-            cut += usize::from(totals.iter().any(Option::is_none));
+            let took = started.elapsed();
+            if totals.iter().any(Option::is_none) {
+                times.push_cut(took, recovery::RECOVERY_BUDGET);
+            } else {
+                times.push(took);
+            }
         }
         // A browse of everything has one clause with the word: nothing
         // to remove, so nothing to time.
@@ -1312,25 +1494,27 @@ fn recovery_path(
         }
         searches.sort();
         times.sort();
-        let p95 = pct(&times, 0.95);
-        let pass = p95 <= RECOVERY_P95;
-        ok &= pass;
-        rows.push(p95_row(
-            format!("search.recovery.{}.p95", slug(class.name)),
-            "Zero-result recovery pass (decision B-search-recovery)",
-            p95,
-            Some(RECOVERY_P95),
-        ));
+        let p95 = times.pct(0.95);
+        ok &= p95 <= RECOVERY.at;
+        rows.push(
+            p95_row(
+                format!("search.recovery.{}.p95", slug(class.name)),
+                RECOVERY.row,
+                p95,
+                Some(RECOVERY),
+            )
+            .noted(times.note()),
+        );
         println!(
-            "  {:<24} {:>8} {:>8} {:>8} {:>8} {:>8}  p95 ≤ {} ms {}",
+            "  {:<24} {:>8} {:>8} {:>8} {:>8} {:>8}  {}",
             class.name,
             ms(pct(&searches, 0.95)),
-            ms(pct(&times, 0.5)),
+            ms(times.pct(0.5)),
             ms(p95),
-            ms(*times.last().expect("timed")),
-            cut,
-            RECOVERY_P95.as_millis(),
-            if pass { "PASS" } else { "FAIL" }
+            ms(times.max()),
+            times.cut,
+            // Its own column says how many were cut.
+            verdict(Some(RECOVERY), p95, 0)
         );
     }
     Ok(ok)
@@ -1342,8 +1526,8 @@ fn recovery_path(
 /// with a cold cache (emptied before each query) and a warm one (all the
 /// clauses in turn, so they compete for the budget), with the warm
 /// loop's cache hit rate. A concurrent cold class (four size clauses at
-/// once, one reader each) is reported, not gated. Cold is gated at [`FILE_P95`] (X-search-files-2),
-/// warm at [`KEYWORD_P95`].
+/// once, one reader each) is reported, not gated. Cold and warm are both gated at
+/// [`FILE`], §3's file-level row.
 fn file_sets_path(
     a: &Args,
     index: &SearchIndex,
@@ -1504,22 +1688,17 @@ fn file_sets_path(
     );
     let mut ok = true;
     for (name, times, target) in [
-        ("broad file (cold)", &mut cold, Some(FILE_P95)),
+        ("broad file (cold)", &mut cold, Some(FILE)),
         // Reported, not gated, until the size index is decided.
         ("broad file (cold, 4 at once)", &mut cold4, None),
-        ("broad file (warm)", &mut warm, Some(KEYWORD_P95)),
+        ("broad file (warm)", &mut warm, Some(FILE)),
     ] {
         times.sort();
         let p95 = pct(times, 0.95);
-        let pass = target.is_none_or(|t| p95 <= t);
-        ok &= pass;
+        ok &= target.is_none_or(|t| p95 <= t.at);
         rows.push(p95_row(
             format!("search.{}.p95", slug(name)),
-            match target {
-                Some(FILE_P95) => "File-level query joined to torrents",
-                Some(_) => "File-level query, warm cache (gated at the keyword target)",
-                None => "File-level query, four at once (reported)",
-            },
+            "File-level query, four at once (reported)",
             p95,
             target,
         ));
@@ -1530,14 +1709,7 @@ fn file_sets_path(
             ms(p95),
             ms(pct(times, 0.99)),
             ms(*times.last().expect("queries")),
-            match target {
-                Some(t) => format!(
-                    "p95 ≤ {} ms {}",
-                    t.as_millis(),
-                    if pass { "PASS" } else { "FAIL" }
-                ),
-                None => "(not gated)".to_string(),
-            }
+            verdict(target, p95, 0)
         );
     }
     Ok(ok)
@@ -1553,7 +1725,6 @@ fn facets_path(
     rows: &mut Vec<Row>,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let index = Arc::new(index.clone());
-    let cancel = CancelToken::new();
     let (words, _) = vocabulary(a.seed ^ 0x5eed, 20_000);
     let common = &words[..words.len().min(100)];
     let mut rng = ChaCha8Rng::seed_from_u64(a.seed ^ 0xface7);
@@ -1592,35 +1763,42 @@ fn facets_path(
         ("browse everything", &browse),
         ("browse + selections", &browse_selected),
     ] {
-        let mut times = Vec::with_capacity(queries.len());
+        let mut times = Times::default();
         let mut hits = 0usize;
         for q in queries {
-            let started = Instant::now();
-            let ast = parse(q)?.without_hidden();
-            let lease = Lease::new(index.clone(), &ast, now, Sort::Relevance, &cancel)?;
-            let got = facets(&lease, &ast, &[], &FacetParams::default(), &cancel)?;
-            times.push(started.elapsed());
-            hits += got.matches as usize;
+            let (got, took) = request(FACETS_BUDGET, |cancel| {
+                let ast = parse(q)?.without_hidden();
+                let lease = Lease::new(index.clone(), &ast, now, Sort::Relevance, cancel)?;
+                Ok(facets(&lease, &ast, &[], &FacetParams::default(), cancel)?)
+            })?;
+            match got {
+                Some(got) => {
+                    times.push(took);
+                    hits += got.matches as usize;
+                }
+                None => times.push_cut(took, FACETS_BUDGET),
+            }
         }
         times.sort();
-        let p95 = pct(&times, 0.95);
-        let pass = p95 <= FACETS_P95;
-        ok &= pass;
-        rows.push(p95_row(
-            format!("facets.{}.p95", slug(name)),
-            "Facets for the same query",
-            p95,
-            Some(FACETS_P95),
-        ));
+        let p95 = times.pct(0.95);
+        ok &= p95 <= FACETS.at;
+        rows.push(
+            p95_row(
+                format!("facets.{}.p95", slug(name)),
+                FACETS.row,
+                p95,
+                Some(FACETS),
+            )
+            .noted(times.note()),
+        );
         println!(
-            "  {:<24} {:>8} {:>8} {:>8} {:>10}  p95 ≤ {} ms {}",
+            "  {:<24} {:>8} {:>8} {:>8} {:>10}  {}",
             name,
-            ms(pct(&times, 0.5)),
+            ms(times.pct(0.5)),
             ms(p95),
-            ms(*times.last().expect("queries")),
+            ms(times.max()),
             hits / queries.len(),
-            FACETS_P95.as_millis(),
-            if pass { "PASS" } else { "FAIL" }
+            verdict(Some(FACETS), p95, times.cut)
         );
     }
     Ok(ok)
@@ -1631,12 +1809,12 @@ fn facets_path(
 fn peak_rss<T>(f: impl FnOnce() -> T) -> (T, Option<u64>) {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     let done = Arc::new(AtomicBool::new(false));
-    let peak = Arc::new(AtomicU64::new(rss().unwrap_or(0)));
+    let peak = Arc::new(AtomicU64::new(memory::resident().unwrap_or(0)));
     let sampler = {
         let (done, peak) = (done.clone(), peak.clone());
         std::thread::spawn(move || {
             while !done.load(Ordering::Relaxed) {
-                if let Some(r) = rss() {
+                if let Some(r) = memory::resident() {
                     peak.fetch_max(r, Ordering::Relaxed);
                 }
                 std::thread::sleep(Duration::from_millis(5));
@@ -1646,7 +1824,7 @@ fn peak_rss<T>(f: impl FnOnce() -> T) -> (T, Option<u64>) {
     let out = f();
     done.store(true, Ordering::Relaxed);
     let _ = sampler.join();
-    if let Some(r) = rss() {
+    if let Some(r) = memory::resident() {
         peak.fetch_max(r, Ordering::Relaxed);
     }
     let p = peak.load(Ordering::Relaxed);
@@ -1662,12 +1840,12 @@ fn suggest_path(
     now: i64,
     rows: &mut Vec<Row>,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    let base = rss();
+    let base = memory::resident();
     let started = Instant::now();
     let (built, build_peak) = peak_rss(|| index.titles().rebuild_from(store));
     built?;
     let built = started.elapsed();
-    let steady = rss();
+    let steady = memory::resident();
     let set = index.titles().current().ok_or("no title set")?;
     println!(
         "\n  /suggest: title FST of {} titles from {} torrents, built in {:.1} s, {:.1} MB in memory",
@@ -1806,7 +1984,6 @@ fn suggest_path(
         adult: false,
         hidden: false,
     };
-    let cancel = CancelToken::new();
     let ms = |d: Duration| format!("{:.2}", d.as_secs_f64() * 1000.0);
     println!(
         "  {:<24} {:>8} {:>8} {:>8} {:>10}  target",
@@ -1814,7 +1991,7 @@ fn suggest_path(
     );
     let mut ok = true;
     for (name, queries) in &classes {
-        let run = |q: &str| {
+        let run = |q: &str, cancel: &CancelToken| {
             let req = suggest::Request {
                 q,
                 pos: None,
@@ -1823,37 +2000,42 @@ fn suggest_path(
                 restrict: &restrict,
                 now,
             };
-            suggest::suggest(index, &req, &cancel)
+            suggest::suggest(index, &req, cancel)
         };
         for q in queries.iter().take(20) {
-            run(q)?;
+            run(q, &CancelToken::new())?;
         }
-        let mut times = Vec::with_capacity(queries.len());
+        let mut times = Times::default();
         let mut items = 0usize;
         for q in queries {
-            let started = Instant::now();
-            items += run(q)?.len();
-            times.push(started.elapsed());
+            match request(SUGGEST_BUDGET, |cancel| Ok(run(q, cancel)?))? {
+                (Some(got), took) => {
+                    times.push(took);
+                    items += got.len();
+                }
+                (None, took) => times.push_cut(took, SUGGEST_BUDGET),
+            }
         }
         times.sort();
-        let p95 = pct(&times, 0.95);
-        let pass = p95 <= SUGGEST_P95;
-        ok &= pass;
-        rows.push(p95_row(
-            format!("suggest.{}.p95", slug(name)),
-            "Typeahead / suggest",
-            p95,
-            Some(SUGGEST_P95),
-        ));
+        let p95 = times.pct(0.95);
+        ok &= p95 <= SUGGEST.at;
+        rows.push(
+            p95_row(
+                format!("suggest.{}.p95", slug(name)),
+                SUGGEST.row,
+                p95,
+                Some(SUGGEST),
+            )
+            .noted(times.note()),
+        );
         println!(
-            "  {:<24} {:>8} {:>8} {:>8} {:>10}  p95 ≤ {} ms {}",
+            "  {:<24} {:>8} {:>8} {:>8} {:>10}  {}",
             name,
-            ms(pct(&times, 0.5)),
+            ms(times.pct(0.5)),
             ms(p95),
-            ms(*times.last().expect("queries")),
+            ms(times.max()),
             items / queries.len(),
-            SUGGEST_P95.as_millis(),
-            if pass { "PASS" } else { "FAIL" }
+            verdict(Some(SUGGEST), p95, times.cut)
         );
     }
     Ok(ok)
@@ -2140,24 +2322,22 @@ fn insights_path(store: &Store, rows: &mut Vec<Row>) -> Result<bool, Box<dyn std
             }
             times.sort();
             let p95 = pct(&times, 0.95);
-            let pass = p95 <= INSIGHTS_P95;
-            ok &= pass;
+            ok &= p95 <= INSIGHTS.at;
             let page = if stages { "stages" } else { "overview" };
             println!(
-                "  {:<24} {:>8.2} {:>8.2} {:>8.2} {:>10}  p95 ≤ {} ms {}",
+                "  {:<24} {:>8.2} {:>8.2} {:>8.2} {:>10}  {}",
                 format!("{page} {range}"),
                 ms_f(pct(&times, 0.5)),
                 ms_f(p95),
                 ms_f(*times.last().expect("runs")),
                 read,
-                INSIGHTS_P95.as_millis(),
-                if pass { "PASS" } else { "FAIL" }
+                verdict(Some(INSIGHTS), p95, 0)
             );
             rows.push(p95_row(
                 format!("insights.{page}.{range}.p95"),
-                "Insights overview / stage-page queries (rollups only)",
+                INSIGHTS.row,
                 p95,
-                Some(INSIGHTS_P95),
+                Some(INSIGHTS),
             ));
         }
     }
@@ -2288,10 +2468,10 @@ fn insert(store: &mut Store, t: &synth::SynthTorrent) -> Result<Info, Box<dyn st
 /// production heap following a trickle ingest ([`STEADY_INGEST`]), and a
 /// mixed load of keyword, browse and facet queries. One pass of the mix
 /// warms the caches; then the load runs for `--steady-secs` while a
-/// sampler reads the resident set every 250 ms. Gated on the highest
+/// sampler reads the process's memory every 250 ms. Gated on the highest
 /// `VmRSS` sample, the owner's figure as written, and its median
-/// reported; the highest `RssAnon` (the heap without the index's
-/// mapped pages) is reported beside it, ungated. The process's own earlier tables
+/// reported, both with what they consist of ([`memory_parts`]). The highest
+/// `RssAnon` of any sample is reported too. The process's own earlier tables
 /// stay in it, so the figure errs high. A dataset built by this process
 /// is no steady state (the build's memory stays mapped): unmeasured.
 fn steady_rss(
@@ -2303,33 +2483,36 @@ fn steady_rss(
     now: i64,
     rows: &mut Vec<Row>,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    let (row, max) = if a.low_resource {
+    let (row, max, from) = if a.low_resource {
         (
             "Steady-state RSS, low-resource mode (plan RQ8)",
             RSS_MAX_LOW,
+            "plan RQ8",
         )
     } else {
-        ("Steady-state RSS at 10M, default caches", RSS_MAX)
+        ("Steady-state RSS at 10M, default caches", RSS_MAX, SPEC)
     };
-    let mb = |b: u64| b as f64 / 1e6;
     // `< max` as a row's `<=`: one byte under, on every row's budget.
     let budget = Some(mb(max - 1));
-    let without = |status| Row::without("rss.steady.max", row, "MB", budget, status);
+    let without =
+        |status| Row::without("rss.steady.max", row, "MB", budget, status).limited(from, None);
     if ds.built_now {
         rows.push(without(Status::Unmeasured(
             "the dataset was built by this process: run again to measure".into(),
         )));
         return Ok(true);
     }
-    if rss_anon().is_none() || rss().is_none() {
+    if memory::read().is_none() {
         rows.push(without(Status::Unavailable(
-            "no /proc/self/status on this platform".into(),
+            "no /proc/self/status with its parts on this platform".into(),
         )));
         return Ok(true);
     }
+    // As the kernel names the mapped files.
+    let mapped_db = db.canonicalize()?;
+    let mapped_index = index_dir(&db.with_file_name("index")).canonicalize()?;
     index.titles().rebuild_from(reader)?;
     let lease_index = Arc::new(index.clone());
-    let cancel = CancelToken::new();
     let mix: Vec<(String, Sort, bool)> = classes(a.seed, 20, a.hot)
         .into_iter()
         .filter(|c| offered(a, c))
@@ -2343,6 +2526,7 @@ fn steady_rss(
         let (q, sort, facet) = &mix[n % mix.len()];
         let ast = parse(q)?.without_hidden();
         if *facet {
+            let cancel = CancelToken::new();
             let lease = Lease::new(lease_index.clone(), &ast, now, *sort, &cancel)?;
             facets(&lease, &ast, &[], &FacetParams::default(), &cancel)?;
         } else {
@@ -2371,10 +2555,11 @@ fn steady_rss(
             std::thread::scope(|s| {
                 s.spawn(|| {
                     while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                        if let (Some(anon), Some(resident)) = (rss_anon(), rss())
+                        if let Some(memory) = memory::read()
                             && let Ok(mut s) = samples.lock()
                         {
-                            s.push((anon, resident));
+                            let mapped = memory::read_mapped(&mapped_db, &mapped_index);
+                            s.push(Sample { memory, mapped });
                         }
                         std::thread::sleep(Duration::from_millis(250));
                     }
@@ -2391,44 +2576,123 @@ fn steady_rss(
             })
         },
     )?;
-    let samples = samples.into_inner().map_err(|e| e.to_string())?;
-    let (mut anon, mut resident): (Vec<u64>, Vec<u64>) = samples.into_iter().unzip();
-    anon.sort();
-    resident.sort();
-    let (Some(&top), Some(&top_anon)) = (resident.last(), anon.last()) else {
+    let mut samples: Vec<Sample> = samples.into_inner().map_err(|e| e.to_string())?;
+    samples.sort_by_key(|s| s.memory.resident);
+    let (Some(top), Some(top_own)) = (
+        samples.last().copied(),
+        samples.iter().map(|s| s.memory.own).max(),
+    ) else {
         rows.push(without(Status::Unmeasured("no sample was taken".into())));
         return Ok(true);
     };
-    let median = resident[resident.len() / 2];
-    let pass = top < max;
+    let median = samples[samples.len() / 2];
+    let pass = top.memory.resident < max;
     println!(
-        "\n  steady-state RSS over {} s ({queries} queries, live indexer and {:.1} torrents/s ingest, {} samples): VmRSS median {:.0} MB, max {:.0} MB (RssAnon max {:.0} MB)  max < {:.0} MB {}",
+        "\n  steady-state RSS over {} s ({queries} queries, live indexer and {:.1} torrents/s ingest, {} samples): VmRSS median {:.0} MB, max {:.0} MB (RssAnon max {:.0} MB)  max < {:.0} MB ({from}) {}",
         a.steady_secs,
         ingest.rate,
-        resident.len(),
-        mb(median),
-        mb(top),
-        mb(top_anon),
+        samples.len(),
+        mb(median.memory.resident),
+        mb(top.memory.resident),
+        mb(top_own),
         mb(max),
         if pass { "PASS" } else { "FAIL" }
     );
-    rows.push(Row::measured("rss.steady.max", row, mb(top), "MB", budget));
+    rows.push(
+        Row::measured("rss.steady.max", row, mb(top.memory.resident), "MB", budget)
+            .limited(from, None),
+    );
     rows.push(Row::measured(
         "rss.steady.median",
         row,
-        mb(median),
+        mb(median.memory.resident),
         "MB",
         None,
     ));
-    // Without the index's memory-mapped pages: informational, not a gate.
+    // The highest of any sample: informational, not a gate.
     rows.push(Row::measured(
         "rss.steady.anon",
         row,
-        mb(top_anon),
+        mb(top_own),
         "MB",
         None,
     ));
+    println!(
+        "  {:<18} {:>8} {:>8} {:>8} {:>8} {:>8} {:>14} {:>11} {:>8}",
+        "in MB",
+        "VmRSS",
+        "own",
+        "shared",
+        "files",
+        "= store",
+        "torrent index",
+        "file index",
+        "rest"
+    );
+    for (which, sample) in [("median", median), ("max", top)] {
+        let parts = memory_parts(which, &sample);
+        let cells: Vec<String> = parts
+            .iter()
+            .map(|(_, b)| format!("{:.0}", mb(*b)))
+            .collect();
+        let cell = |n: usize| cells.get(n).map_or("—", String::as_str);
+        println!(
+            "  {:<18} {:>8.0} {:>8} {:>8} {:>8} {:>8} {:>14} {:>11} {:>8}",
+            format!("{which} sample"),
+            mb(sample.memory.resident),
+            cell(0),
+            cell(1),
+            cell(2),
+            cell(3),
+            cell(4),
+            cell(5),
+            cell(6),
+        );
+        for (id, bytes) in parts {
+            rows.push(Row::measured(
+                id,
+                "Steady-state RSS, in parts (reported)",
+                mb(bytes),
+                "MB",
+                None,
+            ));
+        }
+    }
     Ok(pass)
+}
+
+fn mb(bytes: u64) -> f64 {
+    bytes as f64 / 1e6
+}
+
+/// One reading of the process's memory. The mapped files are read right
+/// after the rest, so their sum may differ a little from its `files`.
+#[derive(Debug, Clone, Copy)]
+struct Sample {
+    memory: Memory,
+    /// `None` where `/proc/self/smaps` can't be read.
+    mapped: Option<Mapped>,
+}
+
+/// What the resident memory of the `which` ("median" or "max") sample
+/// consists of, as row ids and bytes: the process's own memory, shared
+/// memory and mapped files, which add up to its `VmRSS`; then the mapped
+/// files by what they are. All of one sample, so the parts belong together.
+fn memory_parts(which: &str, sample: &Sample) -> Vec<(String, u64)> {
+    let m = &sample.memory;
+    let mut parts = vec![("own", m.own), ("shared", m.shared), ("files", m.files)];
+    if let Some(f) = &sample.mapped {
+        parts.extend([
+            ("files.store", f.store),
+            ("files.torrent-index", f.torrent_index),
+            ("files.file-index", f.file_index),
+            ("files.rest", f.rest),
+        ]);
+    }
+    parts
+        .into_iter()
+        .map(|(part, bytes)| (format!("rss.steady.{which}.{part}"), bytes))
+        .collect()
 }
 
 /// New torrent → searchable (§3, < 5 s) under a background ingest at
@@ -2480,7 +2744,7 @@ fn nrt_under_ingest(
     let starved = ingest.starved();
     let pass = worst <= NRT_MAX && starved.is_none();
     println!(
-        "  new torrent → searchable under ingest ({} rounds, {:.0} torrents/s reached of {} asked): p50 {:.2} s, p95 {:.2} s, max {:.2} s  max < {} s {}",
+        "  new torrent → searchable under ingest ({} rounds, {:.0} torrents/s reached of {} asked): p50 {:.2} s, p95 {:.2} s, max {:.2} s  max < {} s (§3) {}",
         a.nrt_rounds,
         ingest.rate,
         a.ingest_rate,
@@ -2512,7 +2776,8 @@ fn ingest_rows(worst: Duration, p95: Duration, ingest: &Ingested) -> Vec<Row> {
             "nrt.ingest.max",
             worst.as_secs_f64(),
             Some(NRT_MAX.as_secs_f64()),
-        ),
+        )
+        .limited(SPEC, None),
         row("nrt.ingest.p95", p95.as_secs_f64(), None),
         Row::measured("nrt.ingest.rate", ROW, ingest.rate, "torrents/s", None),
     ]
@@ -2571,6 +2836,8 @@ fn against_baseline(a: &Args, baseline: &Baseline, rows: &[Row]) -> bool {
 }
 
 fn main() -> ExitCode {
+    // First: before any thread, and before the allocator holds much.
+    serve_env::restart_as_serve();
     let a = match args() {
         Ok(a) => a,
         Err(msg) => {
@@ -2586,6 +2853,9 @@ fn main() -> ExitCode {
             // would leave root-owned files the later runs can't replace.
             let opened = if a.drop_caches {
                 dataset::open_built(dir, key)
+            } else if a.built_only {
+                let first = "run size-report on it first, which builds what's missing";
+                dataset::open_finished(dir, key, first)
             } else {
                 dataset::open_or_build(dir, key, &mut |l| eprintln!("  {l}"))
             };
@@ -2690,6 +2960,189 @@ mod tests {
 
     fn by_id<'a>(rows: &'a [Row], id: &str) -> &'a Row {
         rows.iter().find(|r| r.id == id).expect(id)
+    }
+
+    const MS: Duration = Duration::from_millis(1);
+
+    /// The limits as the decisions set them (X-bench-10m-honest): a change
+    /// here is a change of a §3 figure or of a runner's guard.
+    #[test]
+    fn every_class_is_held_to_its_own_limit() {
+        let held = |name: &str| {
+            let class = classes(1, 1, true).into_iter().find(|c| c.name == name);
+            let limit = class.expect(name).target;
+            limit.map(|l| (l.at.as_millis(), l.from, l.wanted.map(|w| w.as_millis())))
+        };
+        for name in [
+            "1 common word",
+            "phrase",
+            "word + filter",
+            "word + OR'd swarm",
+        ] {
+            assert_eq!(held(name), Some((30, "§3", None)), "{name}");
+        }
+        assert_eq!(held("word + file clause"), Some((150, "§3", Some(30))));
+        for name in [
+            "browse (cached)",
+            "trackers:>=3 browse",
+            "browse by seeders",
+        ] {
+            assert_eq!(held(name), Some((50, "§3", None)), "{name}");
+        }
+        for name in ["by seeders (cold)", "by trackers (cold)"] {
+            assert_eq!(held(name), Some((75, "runner", Some(50))), "{name}");
+        }
+        assert_eq!(held("browse (cold)"), None);
+        assert_eq!(held("regex"), Some((500, "§3", None)));
+        for (limit, at, from) in [
+            (FILE, 150, SPEC),
+            (FACETS, 100, SPEC),
+            (SUGGEST, 15, SPEC),
+            (INSIGHTS, 50, SPEC),
+            (RECOVERY, 30, RUNNER),
+        ] {
+            assert_eq!((limit.at, limit.from), (at * MS, from), "{}", limit.row);
+        }
+        assert!(RECOVERY.at > recovery::RECOVERY_BUDGET);
+    }
+
+    /// A query cut short counts as its whole budget, so a class whose
+    /// queries give up at once fails, and says why.
+    #[test]
+    fn a_class_cannot_pass_by_giving_up() {
+        let mut times = Times::default();
+        for _ in 0..90 {
+            times.push(10 * MS);
+        }
+        assert_eq!(times.note(), None);
+        for _ in 0..10 {
+            times.push_cut(MS / 10, VERIFY_BUDGET);
+        }
+        times.sort();
+        let p95 = times.pct(0.95);
+        assert_eq!(p95, VERIFY_BUDGET);
+        let text = verdict(Some(REGEX), p95, times.cut);
+        assert_eq!(text, "p95 ≤ 500 ms (§3) FAIL, 10 CUT SHORT");
+        let row = p95_row("r".into(), "", p95, Some(REGEX)).noted(times.note());
+        assert_eq!(row.status, Status::Fail);
+        assert_eq!(
+            row.note.as_deref(),
+            Some(
+                "10 of 100 queries were cut short at their budget, and count as at least 2000 ms each"
+            )
+        );
+        // One that took longer keeps its own time.
+        let mut slow = Times::default();
+        slow.push_cut(3 * VERIFY_BUDGET, VERIFY_BUDGET);
+        assert_eq!(slow.max(), 3 * VERIFY_BUDGET);
+    }
+
+    /// Too few to move the p95: the class passes, and still says so.
+    #[test]
+    fn a_passing_class_names_its_cut_queries() {
+        assert_eq!(
+            verdict(Some(REGEX), 43 * MS, 3),
+            "p95 ≤ 500 ms (§3) PASS, 3 CUT SHORT"
+        );
+        assert_eq!(verdict(None, MS, 0), "(not gated)");
+    }
+
+    #[test]
+    fn a_wanted_figure_is_shown_and_never_gates() {
+        for (p95, text) in [
+            (20, "p95 ≤ 150 ms (§3) PASS, within the 30 ms wanted"),
+            (31, "p95 ≤ 150 ms (§3) PASS, over the 30 ms wanted"),
+            (151, "p95 ≤ 150 ms (§3) FAIL, over the 30 ms wanted"),
+        ] {
+            assert_eq!(verdict(Some(WORD_FILE), p95 * MS, 0), text);
+            let row = p95_row("r".into(), "", p95 * MS, Some(WORD_FILE));
+            assert_eq!(row.status == Status::Pass, p95 <= 150, "{p95}");
+            assert_eq!((row.limit_from, row.wanted), (Some("§3"), Some(30.0)));
+        }
+    }
+
+    /// Two requests in a row: the first spends its whole regex budget, and
+    /// the second still has its own. With one token for both, the second
+    /// would find it spent.
+    #[test]
+    fn every_request_has_a_budget_of_its_own() {
+        let mut deadlines = Vec::new();
+        for _ in 0..2 {
+            let (left, _) = request(SEARCH_BUDGET, |cancel| {
+                let deadline = cancel.regex_deadline(20 * MS);
+                let left = deadline.saturating_duration_since(Instant::now());
+                while Instant::now() < deadline {
+                    std::thread::yield_now();
+                }
+                deadlines.push(deadline);
+                Ok(left)
+            })
+            .unwrap();
+            assert!(left.unwrap() > Duration::ZERO);
+        }
+        assert!(deadlines[1] > deadlines[0]);
+    }
+
+    #[test]
+    fn a_request_out_of_time_is_told_from_one_that_failed() {
+        let (none, _) = request(Duration::ZERO, |cancel| Ok(cancel.check()?)).unwrap();
+        assert!(none.is_none());
+        assert!(request(SEARCH_BUDGET, |_| Err::<(), _>("broken".into())).is_err());
+    }
+
+    /// The API's budgets, mirrored here because the bench doesn't link it.
+    #[test]
+    fn the_budgets_are_the_servers() {
+        assert_eq!(SEARCH_BUDGET, lodestar_api::SEARCH_BUDGET);
+        let source = |file: &str| {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../crates/api/src")
+                .join(file);
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        };
+        for (file, budget) in [("facets.rs", FACETS_BUDGET), ("suggest.rs", SUGGEST_BUDGET)] {
+            let line = format!(
+                "pub const BUDGET: Duration = Duration::from_secs({});",
+                budget.as_secs()
+            );
+            assert!(source(file).contains(&line), "{file} no longer has {line}");
+        }
+    }
+
+    #[test]
+    fn the_memory_parts_add_up_and_have_stable_ids() {
+        let mut sample = Sample {
+            memory: Memory {
+                resident: 100,
+                own: 40,
+                shared: 1,
+                files: 59,
+            },
+            mapped: Some(Mapped {
+                store: 9,
+                torrent_index: 30,
+                file_index: 19,
+                rest: 1,
+            }),
+        };
+        let parts = memory_parts("max", &sample);
+        assert_eq!(parts[..3].iter().map(|p| p.1).sum::<u64>(), 100);
+        assert_eq!(parts[3..].iter().map(|p| p.1).sum::<u64>(), 59);
+        let ids: Vec<&str> = parts.iter().map(|p| p.0.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "rss.steady.max.own",
+                "rss.steady.max.shared",
+                "rss.steady.max.files",
+                "rss.steady.max.files.store",
+                "rss.steady.max.files.torrent-index",
+                "rss.steady.max.files.file-index",
+                "rss.steady.max.files.rest",
+            ]
+        );
+        sample.mapped = None;
+        assert_eq!(memory_parts("median", &sample).len(), 3);
     }
 
     /// Without the guard, the scope would wait forever on the helper.

@@ -8,8 +8,8 @@ gates on (architecture §3, §8, §17). Run each in release:
 | `size-report` | Bytes per torrent against the §3 size budget | `size budget (§3)` |
 | `search-bench` | Search latency p95 per query class, count estimates; at 200k also each class against its CI baseline ([200k baseline](#the-200k-baseline)) | `search latency (§3)`, in `ci-ok` |
 | `relevance` | Ranking quality: NDCG@10, MRR, recall@50 | `relevance (§8)` |
-| `size-report --dataset` | Every §3 size figure at 10M, with a JSON report ([10M mode](#10m-mode)) | none yet (M8-PERF-3) |
-| `search-bench --dataset` | Every §3 latency row at 10M, steady-state RSS, new torrent → searchable under ingest, cold start, with a JSON report | none yet (M8-PERF-3) |
+| `size-report --dataset` | Every §3 size figure at 10M, with a JSON report ([10M mode](#10m-mode)) | `bench-10m.yml`, weekly on the benchmark machine |
+| `search-bench --dataset` | Every §3 latency row at 10M, steady-state RSS, new torrent → searchable under ingest, cold start, with a JSON report | `bench-10m.yml`, weekly on the benchmark machine |
 | `ingest-bench` | Coordinator ingest and grant p95 together, with four workers over mutual TLS, and the record size on the wire, with a JSON report. Not the 10M case. The worker's memory is `crates/lodestar/tests/worker_rss.rs`'s | `bench-10m.yml` runs `--gate` on the benchmark machine; the workspace tests run `--smoke`, and `--gate --plant-stall`, which has to fail |
 | `reporting-overhead` (an example: it needs the API crate, a dev-dependency) | Insights' cost: search p95 and ingest with Insights open and the digest running, rollup bytes per year | `reporting overhead (§3)`, nightly |
 | `cold-start` (an example) | Time from a start to the first `/healthz` (`Pipeline::start`) and until crawling starts (the have-filter filled), on a synthetic store of N torrents; since X-healthz-count-async also until the start-up count lands (`counted_ms`) and how far the WAL grows while the fill holds its read snapshot under a side writer (`wal_peak_bytes`). `cargo run --release -p lodestar-bench --example cold-start -- [TORRENTS] [DIR]` (X-healthz-cold-start) | none (reported) |
@@ -21,7 +21,7 @@ The §3 budgets are set "on a synthetic 10M-torrent / 300M-file dataset, 4
 cores, NVMe". `--dataset DIR` runs `size-report` and `search-bench` there.
 It can't run in a pull request's CI (M8-PERF-3 adds the dedicated runner's
 workflow). The CI gates above don't change: without `--dataset` both bins
-run exactly as before, with the same output.
+run the CI gates' tables.
 
 ```sh
 # Builds the dataset once (hours at 10M; about 25 GB), then measures it.
@@ -38,6 +38,13 @@ sudo target/release/search-bench \
 target/release/search-bench \
     --dataset /bench/10m --torrents 10000000 --json search-low.json --low-resource
 ```
+
+`search-bench` allocates as `serve` does (X-bench-10m-honest): mimalloc,
+with freed memory given back after 100 ms and no huge pages. mimalloc reads
+those two settings before `main`, so on Linux the bench starts itself again
+once with them; a `MIMALLOC_PURGE_DELAY` of your own wins. A glibc build's
+SQLite and zstd still use glibc's `malloc`, as a glibc `lodestar` does. The
+released images are musl builds, where mimalloc serves those too.
 
 ### The dataset
 
@@ -59,8 +66,11 @@ reuses it after that:
   synthetic trackers; a year of Insights rollups (B11a's wide hour, every
   metric) compacted at the anchor; then both indexes. An interrupted build
   resumes from its last finished phase. A newer search schema or tokenizer
-  names a new index folder, so the stored corpus is indexed again; every
-  open checks that the index holds the whole corpus.
+  names a new index folder, so the stored corpus is indexed again and the
+  old index folder is removed; every
+  open checks that the index holds the whole corpus. `search-bench
+  --built-only` does none of this: it fails unless the dataset is finished
+  and has an index in the build's format.
 - **Deterministic:** nothing reads the clock, so two clean builds of one
   key give the same SQLite file byte for byte, except two header counters
   SQLite bumps at each checkpoint (`bench/tests/dataset.rs`).
@@ -87,20 +97,42 @@ reports the switches this build lacks for that mode as `unavailable`.
 browse, regex, `/search`'s lease and count estimates, collapse, zero-result
 recovery, broad file clauses, facets, suggest) on the dataset, with swarm
 data loaded from the store as the server loads it, and each p95 becomes a
-row against its §3 budget. `--no-hot` and `--only` are refused with it, so
-no row is left out. Then:
+row against its limit. `--no-hot` and `--only` are refused with it, so
+no row is left out. **Every query is a request of its own,** with its own
+token and the server's budget. One its budget cut short is counted, and its
+time counts as at least that budget. Then:
 
 | Row | How |
 |---|---|
 | Cold start (`cold_start.*`) | First, before anything else opens the dataset: open the store and index, load the hot columns from SQLite, answer the UI's first page with its rows. Reported (§3 sets no number). `--drop-caches` (root, needed only for this) drops the OS page cache first and opens only an existing dataset, never building one; the row id says whether it did (`page-cache-dropped` or `page-cache-as-found`). `unmeasured` when this process built the dataset. |
 | Insights (`insights.*`) | The overview's and the stage pages' store reads for the UI's ranges (24h, 7d, 30d, all: the year of rollups), uncached, as a range's first open makes them. Gated at 50 ms. |
-| Steady-state RSS (`rss.steady.*`) | On the scratch copy, as a server holds memory: hot columns, the title set, and a live indexer at its production settings following a trickle ingest (4 a second). One pass of a mixed keyword, browse and facet load warms it, then it runs for `--steady-secs` (60), sampled every 250 ms. The highest `VmRSS` sample is gated: < 1 GB, or < 512 MB with `--low-resource` (decimal). The highest `RssAnon` (without the index's mapped pages) is reported beside it as `rss.steady.anon`, not gated. `unmeasured` when this process built the dataset. |
+| Steady-state RSS (`rss.steady.*`) | On the scratch copy, as a server holds memory: hot columns, the title set, and a live indexer at its production settings following a trickle ingest (4 a second). One pass of a mixed keyword, browse and facet load warms it, then it runs for `--steady-secs` (60), sampled every 250 ms. The highest `VmRSS` sample is gated: < 1 GB, or < 512 MB with `--low-resource` (decimal). What the highest and the median sample consist of is reported, not gated: `rss.steady.{max,median}.own` (`RssAnon`, the process's own memory), `.shared` (`RssShmem`) and `.files` (`RssFile`, mapped files) add up to it, and `.files.{store,torrent-index,file-index,rest}` split the last by file, from `/proc/self/smaps`. `rss.steady.anon` is the highest `RssAnon` of any sample. `unmeasured` when this process built the dataset. |
 | New torrent → searchable (`nrt.*`) | The CI's idle check (`nrt.idle.max`), then `--nrt-rounds` (50) probe torrents stored among a background ingest of `--ingest-rate` (100 a second), each timed from its insert until a hash lookup finds it. The slowest is gated at 5 s; the p95 and the rate reached are reported. If the ingest reached less than 90% of the rate asked, the latency rows are `unmeasured`. |
 
 `--low-resource` runs the plan's RQ8 subset: no file-clause or regex rows
 (`off`) and the 512 MB RSS budget. This build has no switch to turn the
 trigram field, the file index or the caches down, so those rows are
 `unavailable` and the verdict stays `incomplete` until it does.
+
+### The limits
+
+| Row | p95 limit | Whose | Wanted, not gated |
+|---|---:|---|---:|
+| Keyword classes, `/search` included | 30 ms | §3 | |
+| Word + file clause | 150 ms | §3, file-level | 30 ms |
+| Broad file clause, cold and warm | 150 ms | §3, file-level | |
+| Browse, cached | 50 ms | §3 | |
+| By seeders and by trackers, cold | 75 ms | runner | 50 ms |
+| Regex | 500 ms | §3 | |
+| Zero-result recovery | 30 ms | runner | |
+| Facets | 100 ms | §3 | |
+| Suggest | 15 ms | §3 | |
+| Insights reads | 50 ms | §3 | |
+
+The runner's are guards against regressions, for rows §3 has no figure for.
+The count estimate's tolerance is the runner's too. The table and the
+report say whose each limit is.
+`docs/decisions/2026-12-28-X-bench-10m-honest.md` has the reasons.
 
 ### The JSON report
 
@@ -114,9 +146,13 @@ trigram field, the file index or the caches down, so those rows are
 | `machine` | `cores`, `memory_bytes`, `cpu`, `os`, `arch`, `kernel`, and `disk` (`nvme`, `ssd`, `hdd` or `unknown`) for the dataset's folder. Anything unreadable is `null`. |
 | `dataset` | The key: `format`, `generator`, `seed`, `torrents` (`null` without `--dataset`). |
 | `git` | `rev` (`$GITHUB_SHA`, else `git rev-parse HEAD`) and `dirty`. |
-| `rows` | Each `{id, budget_row, value, unit, budget, status, reason}`. |
+| `rows` | Each `{id, budget_row, value, unit, budget, limit_from, wanted, note, status, reason}`. |
 
-A row passes when `value <= budget`. `status` is one of `pass`, `fail`,
+A row passes when `value <= budget`. `limit_from` says whose the budget is:
+`§3`, `runner` (a guard, above), `plan RQ8`, or `null` where the tool
+doesn't say (`size-report`, `ingest-bench`). `wanted` is a tighter figure to
+compare with, never gated. `note` says what else to know of the figure: how
+many queries were cut short. `status` is one of `pass`, `fail`,
 `reported` (no budget in §3), `off` (not offered in this mode, or measured by another tool),
 `unavailable` (the build can't do it yet) or `unmeasured` (the value can't
 be trusted);

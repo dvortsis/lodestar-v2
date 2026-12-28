@@ -761,6 +761,7 @@ placement:
   - X-flake-drawer-slide
   - X-flake-dht-memory
   - X-bench-open-vocab
+  - X-bench-10m-honest
   - X-ci-ok-allowlist
   - X-ci-e2e-shards
   - X-ci-windows-lib
