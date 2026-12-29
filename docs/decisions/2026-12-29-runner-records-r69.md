@@ -6,6 +6,9 @@ Covers the runner's role, the search slices after the second 10M benchmark, and 
 - **`docs/owner-decisions.md` §2.147:** Agent Runner is the runner again since 2026-12-29T15:52Z. Claude Duet's session finishes #1868, #1869, #1870 and CR-COMB; each slot changes hands when its slice merges.
 - The lines that name the runner are changed in `CLAUDE.md`, `runner/README.md`, `docs/handoff.md`, `docs/build-plan.md` §0.0 and `runner/dashboard.yaml`. `limits.phase_total` stays 6.
 
+- **The Unraid install of the candidate is the owner's** (the runner's call of 2026-12-29, in place of its own earlier one under §2.113, item 47): no session of the present runner can reach that server. The steps come with X-cut-ready (#1868).
+- **Owner queue item 80 is new:** whether the VPN rule for test crawls (§2.85) also holds for the owner's own installations of the candidate. Until it's answered, nothing on those pages lets a crawl start without the runner's word.
+
 ## Search at 10 million torrents
 - **X-search-headroom (#1865) is merged.** Its second reviewer measured it again after the rule on scores, on an equal 10M clone, `69618c90` against the change, three alternating runs a side, p95 direct:
 

@@ -2628,6 +2628,11 @@ owner_queue:
   action: 'In the repository''s Settings, under General, turn on "Automatically delete head branches", so merged branches no longer need deleting by hand. Then say what to do with three old pull requests: #632, #920 and #1231'
   unblocks: A tidy repository (audit F-135)
   when: When convenient
+- n: 80
+  type: question
+  action: 'Does your rule that every test crawl goes through a VPN (§2.85) also hold for your own installations of the 1.0 release candidate: the 24-hour Windows test, and the short look on Unraid? With a VPN, the runner writes its steps into both pages. Without one, that PC''s or server''s home address is visible to the other computers it crawls'
+  unblocks: The steps for the 1.0 Windows test (G-v1-windows) and the Unraid install (G-m6)
+  when: Before you tag the 1.0 release candidate
 gates:
 - id: G-v05
   name: v0.5 MVP exit

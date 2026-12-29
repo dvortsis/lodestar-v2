@@ -1048,6 +1048,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
        - **5 and 37:** closed. The Backups share change isn't needed. Debrid cache status stays out until after 1.0.
        - **26:** the owner's own walk-through is no longer a gate. A fresh session with no project context walks the release candidate cold, from first run to a copied magnet, and reports where it got stuck (X-coldstart-walk). The owner's own walk is still welcome.
        - **47:** the Root session installs the release candidate on Unraid from the app template. The Windows MSI install and its signing check stay with the owner.
+         - *Replaced by the runner on 2026-12-29: the owner does the Unraid install too, because no session of the present runner can reach that server (`docs/decisions/2026-12-29-runner-records-r69.md`). Open to the owner's veto (§2.19).*
        - **52:** the Root session builds the benchmark runner on a new, dedicated VM on the Unraid box. It must not be lodestar-host, and it never runs while a crawler run is on. Its network reaches the internet only, enforced on the Unraid side.
      - **Still the owner's own steps, which no session can take:** 20, 62, 64 and 71 (GitHub settings, branch deletions, advisories); bench-runner step 4 (approval for all outside contributors); typing the runner's registration token each time a runner starts; and 47's Windows half.
 
