@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-29T17:47:03Z",
+  "updated_at": "2026-12-29T18:40:07Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-29T17:47:03Z",
+  "last_heartbeat": "2026-12-29T18:40:07Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -9535,11 +9535,7 @@
       }
     ],
     "last_heartbeat_note": "The runner role is being handed to Claude Duet (HANDOVER-DUET.md). #1851 waits for its checks; Bench 10M runs on testerbox.",
-    "last_green": {
-      "commit": "be721b3a886fa025b407f02fa86b61f08f3faae1",
-      "at": "2026-12-28T05:18:21Z",
-      "note": "#1850, with every test"
-    }
+    "last_green": "c170ca95 (2026-12-29T18:40Z): all tests"
   },
   "ops": [
     "2026-10-30T08:00Z Local disk filled twice from shared runner-target (23 GB, bisect builds). Wiped. Policy: Rust review builds go to cloud review sessions, not local agents.",
@@ -11940,7 +11936,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-29T17:47:03Z",
+    "updated": "2026-12-29T18:40:07Z",
     "items": [
       {
         "slot": 1,
@@ -11999,7 +11995,7 @@
         "slice": "X-v07-gates",
         "role": "build",
         "agent": "claude",
-        "doing": "#1870: corrections; Duet pushes after #1872, which has merged",
+        "doing": "#1870 at eaa22769: corrections in; checks running",
         "since": "2026-12-29T15:37:23Z",
         "owner": "duet",
         "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
@@ -12144,7 +12140,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-29T17:47:03Z",
+  "heartbeat": "2026-12-29T18:40:07Z",
   "updated": "2026-12-29T15:52:15Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
