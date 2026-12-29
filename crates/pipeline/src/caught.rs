@@ -163,20 +163,22 @@ pub(crate) mod tests {
 
     /// The next `times` steps called `name` on the store at `path` panic.
     pub(crate) fn crash_on(path: &Path, name: &'static str, times: usize) {
-        let mut all = CRASHES.lock().unwrap_or_else(|e| e.into_inner());
-        all.push(Crash {
-            path: path.to_owned(),
-            name,
-            fine: 0,
-            left: times,
-        });
+        arm(path, name, 0, times);
     }
 
     /// [`crash_on`] once, after `fine` times that don't panic.
     pub(crate) fn crash_after(path: &Path, name: &'static str, fine: usize) {
-        crash_on(path, name, 1);
+        arm(path, name, fine, 1);
+    }
+
+    fn arm(path: &Path, name: &'static str, fine: usize, left: usize) {
         let mut all = CRASHES.lock().unwrap_or_else(|e| e.into_inner());
-        all.last_mut().unwrap().fine = fine;
+        all.push(Crash {
+            path: path.to_owned(),
+            name,
+            fine,
+            left,
+        });
     }
 
     /// How many are still to come.

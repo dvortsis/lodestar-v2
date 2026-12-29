@@ -32,6 +32,8 @@ pub mod gate;
 mod have;
 pub mod health;
 pub mod identify;
+#[cfg(test)]
+mod inject;
 mod key_scan;
 pub mod local_torrent;
 pub mod log_events;
