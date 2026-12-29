@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01MMjhnB1NabG7qqzGfcLyRM",
-  "updated_at": "2026-12-29T14:02:46Z",
+  "updated_at": "2026-12-29T15:37:23Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11940,7 +11940,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-29T14:02:46Z",
+    "updated": "2026-12-29T15:37:23Z",
     "items": [
       {
         "slot": 1,
@@ -11957,8 +11957,8 @@
         "slice": "CR-COMB",
         "role": "build",
         "agent": "claude",
-        "doing": "The new crawl defaults: one fix from an early review, then waits for the crawl test",
-        "since": "2026-12-29T14:02:46Z",
+        "doing": "The new crawl defaults: pushed, waits for the crawl test",
+        "since": "2026-12-29T15:37:23Z",
         "owner": "duet",
         "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
       },
@@ -11967,8 +11967,8 @@
         "slice": "X-win-soak-limits",
         "role": "build",
         "agent": "claude",
-        "doing": "The Windows 24 h test accepts the new crawl settings",
-        "since": "2026-12-29T14:02:46Z",
+        "doing": "#1869: one small fix, then Agent Runner's review",
+        "since": "2026-12-29T15:37:23Z",
         "owner": "duet",
         "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
       },
@@ -11977,8 +11977,8 @@
         "slice": "X-cut-ready",
         "role": "build",
         "agent": "claude",
-        "doing": "The steps from the cut to the candidate: #1868, in review",
-        "since": "2026-12-29T14:02:46Z",
+        "doing": "#1868: corrected, for Agent Runner's review",
+        "since": "2026-12-29T15:37:23Z",
         "owner": "duet",
         "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
       },
@@ -11994,14 +11994,13 @@
       },
       {
         "slot": 6,
-        "slice": "",
+        "slice": "X-v07-gates",
         "role": "build",
         "agent": "claude",
-        "doing": "Free: nothing else is needed for 1.0 right now",
-        "since": "2026-12-28T07:38:49Z",
+        "doing": "#1870: tests for blocked and held torrents, for review",
+        "since": "2026-12-29T15:37:23Z",
         "owner": "duet",
-        "session": "session_01MMjhnB1NabG7qqzGfcLyRM",
-        "status": "idle"
+        "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
       }
     ]
   },
