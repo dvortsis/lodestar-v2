@@ -23,7 +23,8 @@ use lodestar_api::testing::router;
 use lodestar_api::{AdultVisibility, ApiState, Auth};
 use lodestar_store::rusqlite::{self, params};
 use lodestar_store::{
-    CohortCount, Counter, Event, SearchableCodes, SourceId, Store, StoreConfig, WriteBatch, flags,
+    CohortCount, Counter, Event, Filtered, Held, SearchableCodes, SourceId, Store, StoreConfig,
+    WriteBatch, flags,
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -843,6 +844,74 @@ async fn a_private_source_result_is_counted_and_never_named() {
             }
             for word in ["members", "private.release", "/torrents/", "magnet:"] {
                 assert!(!lower.contains(word), "{period} {part} has {word}");
+            }
+        }
+    }
+}
+
+/// A torrent made searchable in the period and then held (G-v07): its
+/// name, its hash and a link to it are in no part of what is sent. The
+/// digest names no torrent, held or not, so this can't fail today: it's a
+/// guard for the day the digest starts to name some.
+#[tokio::test]
+async fn a_held_result_is_never_named() {
+    const NAME: &str = "Harbour.Walk.Held.Later.2160p";
+    const ID: i64 = 901;
+    let hash: [u8; 20] = ID.to_be_bytes().repeat(3)[..20].try_into().unwrap();
+    for kind in [Held::Quarantine, Held::Tombstone] {
+        let f = fixture();
+        story(&f);
+        {
+            let c = f.sql();
+            torrent(&c, ID, (NOW_H - 2) * 3600 + 30, 1, Some(MOVIE), 0);
+            c.execute(
+                "UPDATE torrents SET name = ?1 WHERE id = ?2",
+                params![NAME, ID],
+            )
+            .unwrap();
+        }
+        let mut store = f.store();
+        store
+            .record_searchable(ID, (NOW_H - 2) * 3600 + 450, CODES)
+            .unwrap();
+        let written = store
+            .write(&WriteBatch {
+                filtered: &[Filtered {
+                    hashes: &[hash],
+                    rule: "U-1",
+                    action: 3,
+                    held: Some(kind),
+                    sealed: None,
+                    evidence: &[],
+                    at: (NOW_H - 1) * 3600,
+                    expires_at: i64::MAX,
+                    adult_hold: false,
+                }],
+                ..WriteBatch::default()
+            })
+            .unwrap();
+        assert_eq!(written.deleted, [ID], "{kind:?}");
+        let cookie = session(&f).await;
+        let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        let secrets = [
+            NAME.to_lowercase(),
+            hex,
+            data_encoding_base32(&hash).to_lowercase(),
+        ];
+        for (name, period) in [
+            ("daily", lodestar_api::DigestPeriod::Daily),
+            ("weekly", lodestar_api::DigestPeriod::Weekly),
+        ] {
+            let (subject, text, html) = parts(&f, &cookie, name).await;
+            let sent = lodestar_api::digest(&f.state, period).await.unwrap();
+            for body in [&subject, &text, &html, &sent.text, &sent.mail_html] {
+                let lower = body.to_lowercase();
+                for secret in &secrets {
+                    assert!(!lower.contains(secret), "{name} {kind:?} names {secret}");
+                }
+                for word in ["harbour", "/torrents/", "magnet:"] {
+                    assert!(!lower.contains(word), "{name} {kind:?} has {word}");
+                }
             }
         }
     }

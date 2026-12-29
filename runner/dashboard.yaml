@@ -1034,6 +1034,7 @@ placement:
   match:
   - G-v07-scale
   - G-v07
+  - X-v07-gates
 - ws: ws-src-plan
   match:
   - E-v06-sources
