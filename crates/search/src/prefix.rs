@@ -313,6 +313,7 @@ pub(crate) mod tests {
             refs: Vec::new(),
             hashes: Arc::default(),
             joins: crate::files::Joins::default(),
+            pieces: crate::lease::scan::Pieces::WHOLE,
         }
     }
 

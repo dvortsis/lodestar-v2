@@ -2,6 +2,7 @@
 
 | Version | Date | Change |
 |---|---|---|
+| 4.24 | 2026-12-29T04:05:00Z | Section 6.1: why Unraid or Docker can show more memory than Lodestar itself needs, and that the system gives that part back when other apps need it. |
 | 4.23 | 2026-12-28T05:30:00Z | Sections 2.5, 3.2 and 3.7: make the admin password long and random: at least 16 characters from a password manager, or at least four random words without one. How to change a password that is shorter. Give each app that Lodestar signs in to its own password. Section 2.4: newer than v0.6.1, only the crawler counts for `healthy`, not the other sources. Section 2.5: newer than v0.6.1, the Legal Notice shows once more after an update from v0.6.1. |
 | 4.22 | 2026-12-27T21:20:00Z | Sections 3.3, 5.1, 6.1 and 9.7: at Balanced, Lodestar asks up to 250 questions a second, what that means for a home router, and how long checking an import takes. |
 | 4.21 | 2026-12-27T15:00:00Z | Section 8.7: how to approve a Prowlarr or Jackett that runs on the same computer under its own account. Section 8.8: the message its source shows until then. |

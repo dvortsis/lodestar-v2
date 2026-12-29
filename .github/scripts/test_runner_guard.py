@@ -764,7 +764,7 @@ class BenchRuns(unittest.TestCase):
         self.assertIn("| smoke-ingest.json |  | **missing** | not written |", text)
 
     def test_the_memory_table_names_the_figure_the_limit_is_held_to(self):
-        """`RSS_HELD` in search-bench.rs moves the limit to the other row."""
+        """The limit is on Lodestar's own memory (owner-decisions §2.146); the summary follows `RSS_HELD` in search-bench.rs."""
         most = {"id": "rss.steady.max", "status": "pass", "value": 900.0}
         both = {"id": "rss.steady.own-and-shared", "status": "reported", "value": 455.0}
         for held, label in [(most, "All of it (VmRSS)"), (both, "Its own and shared together, highest of any reading")]:

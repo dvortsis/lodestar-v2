@@ -46,7 +46,7 @@ The goal is to build the whole pipeline from scratch (crawler → metadata → s
 | Operation | p95 target |
 |---|---|
 | Typeahead / suggest | < 15 ms |
-| Keyword search, top 50 (count exact ≤ 100k hits, "≈" above) | < 30 ms |
+| Keyword search, top 50 (count exact ≤ 100k hits, "≈" above; since 2026-12-28 it's exact above too) | < 30 ms |
 | Facets for the same query (separate request; sampled above 1M hits) | < 100 ms |
 | Filter-only browse over the whole corpus (cached per index generation) | < 50 ms |
 | File-level query joined to torrents | < 150 ms |
@@ -65,7 +65,7 @@ The goal is to build the whole pipeline from scratch (crawler → metadata → s
 - **Honest all-in figure: about 2.3 KB per torrent by default (≈ 23 GB per 10M torrents).** That's a target, not a promise, and the M0 benchmarks will confirm or revise it.
 - **Allocation:** of the 1.5 KB, the canonical store (the whole SQLite file) gets **≤ 976 B** and the torrent index **≤ 560 B** (the runner's re-split for RX-1's trigrams, 2026-11-23, under owner-decisions §2.26; M0 had 1.0 KB and 0.5 KB). Within the store, file-tree blobs get **≤ 0.6 KB** mean. CI enforces both store figures with `size-report --gate` on 50k synthetic torrents. M0 measured, on 100k synthetic torrents averaging 31.3 files: **344 B** blob mean and **565 B** SQLite file per torrent (§16).
 
-Steady-state RSS **< 1 GB** at 10M torrents with default caches. A **low-resource mode** (for N100/ARM/HDD-backed Unraid boxes) turns off the trigram field and the file index and shrinks caches and merge threads.
+Steady-state memory **< 1 GB** at 10M torrents with default caches. **The limit counts Lodestar's own memory only** (`RssAnon` and `RssShmem`; owner, 2026-12-29, `docs/owner-decisions.md` §2.146). The library and index files that the system also keeps loaded, and takes back when other programs need the room, are measured and reported, not limited. A **low-resource mode** (for N100/ARM/HDD-backed Unraid boxes) turns off the trigram field and the file index and shrinks caches and merge threads. Its proposed limit, < 512 MB (plan RQ8), is counted the same way (the runner's reading).
 
 **Cold-start reality (fresh crawler):** a rough expectation, to be measured in M1, is hundreds of thousands to a few million hashes harvested per day, of which only a minority yield metadata (many hashes are dead swarms). The index grows over weeks, not hours. The dashboard projects growth, and the first-run wizard sets this expectation and offers the **bitmagnet import** (M2) as a shortcut.
 
@@ -254,7 +254,7 @@ Units and relative dates are parsed. Unknown fields trigger a helpful error, not
 **Ranking** is two-phase. Phase 1 is BM25 on the combined name-and-paths field, giving the top candidates (a window of 200; §16 explains why it isn't block-max WAND over ~1,000). Phase 2 re-ranks those candidates with the full feature set, which avoids scoring every match just to apply seeder and freshness priors. Paging past the window fetches the next phase-1 window and re-ranks it, so order is exact within each window and approximate only at window boundaries. The features: a phrase/proximity bonus, an exact-name bonus, and a parsed-title match bonus (title hits always outrank file-only hits via a capped file contribution, as Lodestar intended). It's then multiplied by quality priors: `log(1+seeders)`, a freshness decay, a junk penalty and a trackers-reporting nudge. A **swarm-consistency check** also feeds the junk score: one tracker reporting tens of thousands of seeders while the DHT estimate and every other tracker show ~0 is a classic fake-seeding signature, so it's penalized and labelled. All weights live in config, and `?explain=1` returns a per-result score breakdown. A **relevance judgment suite** (query → expected top-k) with an NDCG gate in CI keeps tuning honest.
 
 **Results, facets and features:**
-- **Counts:** exact up to 100k matches, then "≈ 2.4M" via segment-level estimation, and exact on demand.
+- **Counts:** exact up to 100k matches, then "≈ 2.4M" via segment-level estimation, and exact on demand. Since 2026-12-28 a search's own total is exact beyond 100k too, because the pass that finds its page counts every match (`docs/decisions/2026-12-28-X-search-one-pass.md`); counts without a page still estimate.
 - **Facets** (terms on ext/category/type/resolution/lang/group, histograms on size/discovered/year, range buckets for seeders/trackers) are a **separate request** fired in parallel. Results render first, and facets fill in, typically within ~100 ms. Above 1M matches, facets are computed on a uniform sample and labelled "≈".
 - **Result cache:** an LRU keyed by (normalized AST, index generation). Filter-only "browse" queries and the global facet counts are cached and reused until the next commit that affects them.
 - **Cancellation:** cold file-clause compilation checks the request token before work, between segments and every 4,096 scanned documents, with checks before/after sorting; cancellation and budget expiry propagate through leases and facet recompilation. The server also checks a cancel token between segments, and the client aborts stale requests while you type (debounced ~120 ms), so fast typing never queues work.
@@ -2342,7 +2342,7 @@ docs/               architecture.md (this plan), query-language.md, operations.m
 - **Owner decisions:**
   - **Hot columns are safe in-memory atomic arrays, not mmap'd files.** The workspace forbids `unsafe`, and mapping a file needs it.
     - They're snapshotted to `data/hot/*.col` with a stamp on a clean shutdown. A start without a matching stamp rebuilds them from SQLite.
-    - The cost is about 24 B per torrent of RAM (about 240 MB at 10M) counted against the 1 GB RSS budget. Narrower trackers and DHT columns (u8, u16) can win back about 50 MB later.
+    - The cost is about 24 B per torrent of RAM (about 240 MB at 10M) counted against the 1 GB memory budget (§3). Narrower trackers and DHT columns (u8, u16) can win back about 50 MB later.
   - **reqwest with rustls** is the HTTP client. It serves BEP 48 scrapes now and becomes the shared per-host client for the §18 HTTP plugins.
 - **What exists:**
   - KRPC already encodes and parses BEP 33 (`scrape`, `BFsd`, `BFpe`), but lookups never ask for it.
@@ -3458,6 +3458,7 @@ One Lodestar instance is the **coordinator**: it owns the database, the search i
 - **Budgets** (added to §3):
   - **Coordinator ingest** of at least **1,000 new verified torrents/s sustained** (commit + index), benchmark-gated.
   - Worker steady-state **RSS ≤ 256 MB** at defaults.
+    - A worker's crawler switches have defaults of their own, all off: a change of the main process's defaults doesn't reach a worker (`docs/decisions/2026-12-29-X-worker-switches.md`).
   - Results ≤ 3 KB per torrent on the wire (median).
   - Grant latency p95 < 50 ms on a LAN.
 - **Tests:**

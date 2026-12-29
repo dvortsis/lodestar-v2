@@ -7322,7 +7322,7 @@
           {
             "name": "exact",
             "in": "query",
-            "description": "`1` or `true`: count every match exactly, within a time budget.",
+            "description": "`1` or `true`: with `collapse=group`, count the groups exactly, up to about a million of them and within a time budget. `total` is exact without it.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -14548,7 +14548,7 @@
           },
           "total_approx": {
             "type": "boolean",
-            "description": "`total` is an estimate, by the same rule as `/search`'s\n`total_approx`: shown with \"≈\"."
+            "description": "`total` is an estimate (shown with \"≈\"): exact up to 10,000\nmatches, and may be an estimate above that. The search without the\nclause then gives its exact count."
           },
           "without": {
             "$ref": "#/components/schemas/AstNode",
@@ -18574,11 +18574,12 @@
           },
           "total": {
             "type": "integer",
-            "description": "The search's result count, as `/search` reports it.",
+            "description": "The search's result count. With `lease`, the number that search\ncounted, always (before `/search` takes off rows its page left\nout).",
             "minimum": 0
           },
           "total_approx": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "`total` is an estimate (shown with \"≈\"). Without `lease`, that can\nbe above 200,000 matches, and only where the counts are sampled\ntoo (`sampled`)."
           },
           "unavailable": {
             "type": "array",
@@ -25683,7 +25684,7 @@
               "boolean",
               "null"
             ],
-            "description": "Count every match exactly, even above 100,000 (within a time\nbudget; `total_approx` says whether it made it). `1` or `true`.",
+            "description": "With `collapse=group`, count the groups exactly, up to about a\nmillion of them and within a time budget (`groups_approx` says\nwhether it made it). `total` is exact without it. `1` or `true`.",
             "default": null
           },
           "hidden": {
@@ -25774,7 +25775,7 @@
           },
           "groups": {
             "type": "integer",
-            "description": "Groups among all the matches, when `collapsed`: exact while\n`total` is, else an estimate (`groups_approx`).",
+            "description": "Groups among all the matches, when `collapsed`: exact up to at\nleast 100,000 matches, and may be an estimate above that\n(`groups_approx`); `exact` asks for the exact count.",
             "minimum": 0
           },
           "groups_approx": {
@@ -25846,7 +25847,7 @@
           },
           "total_approx": {
             "type": "boolean",
-            "description": "`total` is an estimate (above 100,000 matches; shown with \"≈\");\nask with `exact` for the exact count. `total` is corrected by the\nrows this page left out; with more matches past the page, it's an\nestimate."
+            "description": "`total` is an estimate (shown with \"≈\"). A search counts every\nmatch, however many, so it's exact but for one case: `total` is\ncorrected by the rows this page left out, and with more matches\npast the page, that makes it an estimate."
           }
         }
       },

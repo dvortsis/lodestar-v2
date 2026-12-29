@@ -385,39 +385,6 @@ pub fn judge(
     judge_sealed(engine, preparer, &parses, None, key, raw_info, now)
 }
 
-/// The keys whose judging panics, for the tests: each has its own.
-#[cfg(test)]
-pub(crate) static PANICS_ON: std::sync::Mutex<Vec<InfoHash>> = std::sync::Mutex::new(Vec::new());
-
-/// The same once, after as many judgings that don't.
-#[cfg(test)]
-pub(crate) static PANICS_ONCE: std::sync::Mutex<Vec<(InfoHash, usize)>> =
-    std::sync::Mutex::new(Vec::new());
-
-#[cfg(test)]
-pub(crate) fn panic_on(key: InfoHash) {
-    let once = {
-        let mut keys = PANICS_ONCE.lock().unwrap_or_else(|e| e.into_inner());
-        match keys.iter().position(|(k, _)| *k == key) {
-            Some(i) if keys[i].1 == 0 => {
-                keys.remove(i);
-                true
-            }
-            Some(i) => {
-                keys[i].1 -= 1;
-                false
-            }
-            None => false,
-        }
-    };
-    assert!(!once, "injected once");
-    let on = PANICS_ON
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .contains(&key);
-    assert!(!on, "injected");
-}
-
 /// [`judge`], sealing a quarantined name with `sealer` for its review, as
 /// the writer seals a fetched one.
 pub fn judge_sealed(
@@ -430,7 +397,7 @@ pub fn judge_sealed(
     now: i64,
 ) -> Judged {
     #[cfg(test)]
-    panic_on(key);
+    crate::inject::hit(crate::inject::At::Judging, key);
     // Hint-free, as `worker::prepare_one` parses a fetched dict, under the
     // default limits and within the node's parse pool. The reserve is held
     // until it's prepared and judged.
@@ -760,9 +727,9 @@ mod tests {
     #[tokio::test]
     async fn the_task_goes_on_past_a_file_it_cannot_judge() {
         let (raw, info, _) = crate::readings::legacy_torrent();
-        // A key no other test judges: the panic comes before it's checked.
-        let bad = InfoHash([0xc7; 20]);
-        PANICS_ON.lock().unwrap().push(bad);
+        // The panic comes before the key is checked against the file.
+        let bad = crate::inject::own_key();
+        let _panics = crate::inject::always(crate::inject::At::Judging, bad);
         let store =
             lodestar_store::Store::open_in_memory(lodestar_store::StoreConfig::default()).unwrap();
         let stats = std::sync::Arc::new(crate::WriterStats::default());
@@ -792,7 +759,6 @@ mod tests {
         assert_eq!(stats.torrent_cache.errors.load(Ordering::Relaxed), 1);
         drop(feed);
         task.await.unwrap();
-        PANICS_ON.lock().unwrap().retain(|k| *k != bad);
     }
 
     /// A file a rule holds, as judged under rules at `version`.

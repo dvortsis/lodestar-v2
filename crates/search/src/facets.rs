@@ -50,6 +50,13 @@
 //! stratum per edge, as `count.rs` documents for counts. Tested against
 //! six standard deviations on a synthetic set.
 //!
+//! **The total** is the search's own. On a search's lease it's what that
+//! search counted: exact, since its page met every match (`/search` then
+//! takes off the rows its page had to leave out). Facets that
+//! take their own lease only count for it (`count.rs`), and that may
+//! estimate; a shared pass that isn't sampled then gives the exact number
+//! (`Facets::total`). No pass is added for it.
+//!
 //! **Histograms** count the search's own matches (no disjunction), so
 //! their bins plus `missing` sum to the result count. Edges are explicit:
 //! size in bytes on fixed powers of two, discovered in UTC seconds on
@@ -65,7 +72,7 @@ use tantivy::columnar::{Column, StrColumn};
 use tantivy::{DocId, SegmentReader, TERMINATED};
 
 use crate::cancel::CancelToken;
-use crate::count::{self, Matcher, SAMPLE_ABOVE as SEGMENT_SAMPLE_ABOVE};
+use crate::count::{self, Matcher, SAMPLE_ABOVE as SEGMENT_SAMPLE_ABOVE, Total};
 use crate::index::{Compiled, Result};
 use crate::lease::Lease;
 use crate::query::{Network, Node, ShareBy, TagKey, Verified};
@@ -526,6 +533,9 @@ pub struct Facets {
     pub unavailable: Vec<String>,
     /// Matches the shared pass counted (scaled when sampled).
     pub matches: u64,
+    /// The shared pass was sampled, so `matches` is an estimate.
+    /// Otherwise it visited every match, and `matches` is their number.
+    pub matches_approx: bool,
     /// A `/…/` clause of the shared pass stopped at the search's regex
     /// budget (RX-1): `matches` and the histograms are what was verified
     /// in time. Each facet says so for its own pass
@@ -543,6 +553,20 @@ impl Facets {
             .iter()
             .find(|(g, _)| *g == h)
             .map(|(_, t)| t)
+    }
+
+    /// The search's total, for facets counted without a search's lease:
+    /// `counted` (their own lease's count) when it's exact, else the
+    /// number of matches the shared pass met when it visited them all, as
+    /// a search's page does. Only a sampled pass leaves the estimate.
+    pub(crate) fn total(&self, counted: Total) -> Total {
+        if !counted.approx || self.matches_approx {
+            return counted;
+        }
+        Total {
+            value: usize::try_from(self.matches).unwrap_or(usize::MAX),
+            approx: false,
+        }
     }
 
     /// Whether any group was computed on a sample.
@@ -824,6 +848,7 @@ pub fn facets(
         sample_rate,
         unavailable,
         matches: shared_tally.docs.round() as u64,
+        matches_approx: shared_tally.sampled,
         stopped: stopped[0],
     })
 }

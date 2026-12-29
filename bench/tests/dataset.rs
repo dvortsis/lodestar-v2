@@ -728,8 +728,8 @@ fn row<'a>(report: &'a Value, id: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("no row {id} in {report}"))
 }
 
-/// The one memory row that's held to a limit: which one is `RSS_HELD` of
-/// `search-bench`.
+/// The one memory row that's held to a limit: Lodestar's own memory
+/// (`RSS_HELD` of `search-bench`, `docs/owner-decisions.md` §2.146).
 fn memory_limit(r: &Value) -> &Value {
     let rows = r["rows"].as_array().unwrap().iter();
     let mut held = rows.filter(|row| {
@@ -738,6 +738,7 @@ fn memory_limit(r: &Value) -> &Value {
     });
     let one = held.next().expect("a memory row with a limit");
     assert!(held.next().is_none(), "one figure is held to the limit");
+    assert_eq!(one["id"], "rss.steady.own-and-shared");
     one
 }
 
@@ -933,7 +934,7 @@ fn search_bench_reports_every_row_and_leaves_the_dataset_as_built() {
         "nrt.idle.max",
         "nrt.ingest.max",
         "nrt.ingest.p95",
-        "rss.steady.max",
+        "rss.steady.own-and-shared",
     ] {
         assert!(ids_starting(&r, prefix) > 0, "no {prefix} row in {r}");
     }

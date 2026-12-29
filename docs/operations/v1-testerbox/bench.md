@@ -20,7 +20,7 @@ The first full run, on `main` on 2026-12-28 (03:17Z to 07:14Z), took this long o
 
 **Repeating only the search part** takes under an hour: about 35 minutes by the figures of that run (building the tools 5, the checksum 5, the speeds as shipped 24), and a few minutes more since its regex searches count in full.
 
-**A new index format** keeps the library and builds its two indexes again: about an hour more than a run that uses the library as it is. **Don't stop such a run before its step `dataset digest` has ended.** Stopped while it indexes, it leaves an unfinished library; stopped later, its new line is lost. Either way the next full run builds the whole library again: 2 h 45 min instead of the one hour.
+**A new index format** keeps the library and builds its two indexes again: 1 h 8 min on 2026-12-29, and 2 h 20 min for the whole run. **Don't stop such a run before its step `dataset digest` has ended.** Stopped while it indexes, it leaves an unfinished library; stopped later, its new line is lost. Either way the next full run builds the whole library again: 2 h 45 min instead of the one hour.
 
 **Disk:** about 25 GiB for the library, and as much again while its indexes are built (an estimate). The job prints the free space but doesn't check it: have 60 GiB free.
 
@@ -36,16 +36,20 @@ The first full run, on `main` on 2026-12-28 (03:17Z to 07:14Z), took this long o
 
 It shows how long it really takes, and whether a figure is over its limit while there's time to fix it.
 
-**Done on 2026-12-28: it failed** on search speed and memory; the sizes passed (`docs/decisions/2026-12-28-runner-records-r67.md`). Each miss is fixed, or decided by the owner, before the candidate is cut. The library's line, still for the old index format, is in `bench/datasets/10m.digest`.
+**Done on 2026-12-28: it failed** on search speed and memory; the sizes passed (`docs/decisions/2026-12-28-runner-records-r67.md`). Each miss is fixed, or decided by the owner, before the candidate is cut.
 
-### The next full run, and the one line to commit
+**Again on 2026-12-29: three search speeds missed by a little,** and everything else passed, memory included by the owner's way of counting it (`docs/decisions/2026-12-29-runner-records-r68.md`). X-search-headroom is to bring them under; then only the search part is repeated.
 
-The library kept on testerbox has an index in format `v10-t2`, and `bench/datasets/10m.digest` holds its line. The code on `main` now writes `v11-t2`. So:
+### The library now, and after a new index format
+
+The library kept on testerbox has its index in format `v11-t2`, the one `main` writes, and `bench/datasets/10m.digest` holds its line. **Every run, full or search-only, uses it as it is,** until the index format, the store's format or the generator changes.
+
+After a change of the index format:
 
 1. **Start a full run, not a search-only one.** A search-only run would stop: the index has another format.
 2. **Let it end by itself.** It keeps the library, indexes it again once, and measures everything.
-3. **Commit the one line it prints.** The summary has it under **Commit this line as `bench/datasets/10m.digest`**, and says that the index format changed (`v10-t2 -> v11-t2`). It replaces the file's only line, in a pull request to `main`. It's there also when a figure failed.
-4. **Only then start the next run.** Every later run, full or search-only, uses the library as it is, until the index format, the store's format or the generator changes again.
+3. **Commit the one line it prints.** The summary has it under **Commit this line as `bench/datasets/10m.digest`**, and says that the index format changed. It replaces the file's only line, in a pull request to `main`. It's there also when a figure failed.
+4. **Only then start the next run.**
 
 If the run was interrupted before it printed the line, there's nothing to commit. The next full run then builds the whole library again and prints a line of its own.
 
@@ -90,15 +94,15 @@ The summary's table "Memory while searching" shows what the benchmark's process 
 
 | Row | What it is | Can the system take it back? |
 |---|---|---|
-| **All of it** (`VmRSS`) | Every page of the process that's in memory: the next three together. **The 1,000 MB limit is held to its highest reading** | |
+| **All of it** (`VmRSS`) | Every page of the process that's in memory: the next three together. Reported, with no limit | |
 | **Its own memory** (`RssAnon`) | What Lodestar itself allocated | No. This is what it needs |
 | **Shared memory** (`RssShmem`) | Memory shared between processes | No |
 | **Mapped files** (`RssFile`) | Parts of the store and the indexes that were read and are still in memory | Yes, at once, when another program needs it. Searches then read the disk again |
 
 - **The mapped files are listed by file:** the store, the torrent index, the file index, and the rest (the program itself, its libraries and the title list).
-- **They grow with the machine's free memory, not with what Lodestar needs.** On 2026-12-28 the highest reading was 1,647 MB, and at most 458 MB of it was the process's own.
-- **Its own and shared memory together** has a row of its own, `rss.steady.own-and-shared`: what the system can't take back, the highest of any reading. So it can be a little above the sum in the table's **Highest** column.
-- **Which of these figures the limit is meant for is the owner's to decide.** Until then it stays on all of it. The choice is one constant, `RSS_HELD` in `bench/src/bin/search-bench.rs`. The line under the table says which row the limit is held to.
+- **They grow with the machine's free memory, not with what Lodestar needs.** On 2026-12-29 the highest reading was 1,672 MB, and 406 MB of it was the process's own.
+- **Its own and shared memory together** has a row of its own, `rss.steady.own-and-shared`: what the system can't take back, the highest of any reading. **The 1,000 MB limit is held to this row,** because it counts Lodestar's own memory only (owner, `docs/owner-decisions.md` §2.146). So is low-resource mode's 512 MB. So it can be a little above the sum in the table's **Highest** column.
+- **The line under the table says which row the limit is held to.** The code has it in one constant, `RSS_HELD` in `bench/src/bin/search-bench.rs`.
 - **`rss.steady.anon`** in the report is the highest own memory of any reading.
 
 ## Search quality

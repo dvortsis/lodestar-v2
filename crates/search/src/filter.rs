@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use lodestar_store::{Col, HotColumns, NEVER};
 use tantivy::collector::{Collector, SegmentCollector};
-use tantivy::columnar::Column;
+use tantivy::columnar::{Column, ColumnIndex};
 use tantivy::index::SegmentId;
 use tantivy::query::{
     BitSetDocSet, ConstScorer, EnableScoring, Explanation, Query, Scorer, Weight,
@@ -171,6 +171,138 @@ fn check(
         FastRange::Any(of) => Check::Any(checks(of, reader, hot)?),
         FastRange::All(of) => Check::All(checks(of, reader, hot)?),
     })
+}
+
+/// Documents a [`Checks`] looks at together: a bit each in a `u64`.
+pub(crate) const CHECK_BLOCK: usize = 64;
+
+/// One segment's checks, run on a block of candidates at a time. The
+/// answer is [`Check::passes`]'s for each, at a fraction of its cost: a
+/// column is read once for the block instead of through a dynamic call a
+/// document, and a document's torrent id, which every hot-column check
+/// reads, once however many of them there are.
+pub(crate) struct Checks(Vec<Check>);
+
+/// The candidates of one block, and their torrent ids once read.
+struct Block<'a> {
+    docs: &'a [DocId],
+    ids: [u64; CHECK_BLOCK],
+    ids_read: bool,
+}
+
+impl Checks {
+    pub(crate) fn new(
+        ranges: &[FastRange],
+        reader: &SegmentReader,
+        hot: Option<&Arc<HotColumns>>,
+    ) -> tantivy::Result<Checks> {
+        Ok(Checks(checks(ranges, reader, hot)?))
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Which of `docs` (at most [`CHECK_BLOCK`]) of those in `of` pass every
+    /// check: bit `i` stands for `docs[i]`.
+    pub(crate) fn pass(&self, docs: &[DocId], of: u64) -> u64 {
+        debug_assert!(docs.len() <= CHECK_BLOCK);
+        let mut block = Block {
+            docs,
+            ids: [0; CHECK_BLOCK],
+            ids_read: false,
+        };
+        self.0
+            .iter()
+            .fold(of, |left, check| check.pass(&mut block, left))
+    }
+}
+
+/// The bits of `of` whose document `f` holds for, asked one by one.
+fn each(of: u64, mut f: impl FnMut(usize) -> bool) -> u64 {
+    let (mut left, mut out) = (of, 0);
+    while left != 0 {
+        let i = left.trailing_zeros() as usize;
+        out |= u64::from(f(i)) << i;
+        left &= left - 1;
+    }
+    out
+}
+
+/// A bit for each of `vals` that `f` holds for.
+pub(crate) fn bits<T: Copy>(vals: &[T], f: impl Fn(T) -> bool) -> u64 {
+    vals.iter()
+        .enumerate()
+        .fold(0, |out, (i, v)| out | (u64::from(f(*v)) << i))
+}
+
+impl Block<'_> {
+    /// The values of a column that has one for every document, for the
+    /// whole block; `None` for another column, or when so few of the block
+    /// are left in `of` that asking for each is cheaper.
+    fn values<T: PartialOrd + Copy + Default + std::fmt::Debug + Send + Sync + 'static>(
+        &self,
+        column: &Column<T>,
+        of: u64,
+    ) -> Option<[T; CHECK_BLOCK]> {
+        let dense = of.count_ones() as usize * 4 >= self.docs.len();
+        if !dense || !matches!(column.index, ColumnIndex::Full) {
+            return None;
+        }
+        let mut vals = [T::default(); CHECK_BLOCK];
+        column
+            .values
+            .get_vals(self.docs, &mut vals[..self.docs.len()]);
+        Some(vals)
+    }
+
+    /// Reads the block's torrent ids from their column, unless they were.
+    /// False where [`Block::values`] has none.
+    fn read_ids(&mut self, ids: &Column<u64>, of: u64) -> bool {
+        if !self.ids_read
+            && let Some(vals) = self.values(ids, of)
+        {
+            (self.ids, self.ids_read) = (vals, true);
+        }
+        self.ids_read
+    }
+}
+
+impl Check {
+    /// Which documents of `of` pass, as [`Check::passes`] says of each.
+    fn pass(&self, block: &mut Block<'_>, of: u64) -> u64 {
+        if of == 0 {
+            return 0;
+        }
+        let n = block.docs.len();
+        match self {
+            Check::U64(Some(col), lo, hi, _) => match block.values(col, of) {
+                Some(vals) => of & bits(&vals[..n], |v| *lo <= v && v <= *hi),
+                None => each(of, |i| self.passes(block.docs[i])),
+            },
+            Check::I64(col, lo, hi) => match block.values(col, of) {
+                Some(vals) => of & bits(&vals[..n], |v| *lo <= v && v <= *hi),
+                None => each(of, |i| self.passes(block.docs[i])),
+            },
+            // The id column is the segment's one, whichever check reads it.
+            Check::Ids(col, ids) if block.read_ids(col, of) => {
+                each(of, |i| ids.contains(block.ids[i]))
+            }
+            Check::Hot(col, Some(hot), c, lo, hi) if block.read_ids(col, of) => {
+                let in_range = |id| {
+                    let v = hot.get(*c, id);
+                    (v != NEVER) & (*lo <= u64::from(v)) & (u64::from(v) <= *hi)
+                };
+                of & bits(&block.ids[..n], in_range)
+            }
+            Check::Not(inner) => of & !inner.pass(block, of),
+            Check::Any(any) => any
+                .iter()
+                .fold(0, |found, c| found | c.pass(block, of & !found)),
+            Check::All(all) => all.iter().fold(of, |left, c| c.pass(block, left)),
+            _ => each(of, |i| self.passes(block.docs[i])),
+        }
+    }
 }
 
 pub(crate) struct PostFilterSegment<S> {
@@ -333,6 +465,8 @@ impl Weight for CheckWeight {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
     #[test]
@@ -356,5 +490,96 @@ mod tests {
         assert_eq!(minute_of_day(t, 3600), 30, "UTC+1 is past midnight");
         assert_eq!(minute_of_day(t, -5 * 3600), 18 * 60 + 30);
         assert_eq!(minute_of_day(-1, 0), 1439);
+    }
+
+    /// Every kind of check, on columns that have a value for each document
+    /// and columns that don't, some documents without an id.
+    fn range() -> impl Strategy<Value = FastRange> {
+        let hot = prop_oneof![Just(Col::Seeders), Just(Col::Trackers)];
+        let leaf = prop_oneof![
+            (0u64..9, 0u64..9, proptest::option::of(0u64..9), 0usize..3).prop_map(
+                |(lo, hi, missing, f)| FastRange::U64 {
+                    field: ["size", "junk", "largest"][f].to_owned(),
+                    lo,
+                    hi,
+                    missing,
+                }
+            ),
+            (0u64..9, 0u64..9).prop_map(|(lo, hi)| FastRange::First {
+                fields: ["filter_size", "size"],
+                lo,
+                hi
+            }),
+            (0i64..9, 0i64..9).prop_map(|(lo, hi)| FastRange::I64 {
+                field: "discovered",
+                lo,
+                hi
+            }),
+            (hot, 0u64..9, 0u64..9).prop_map(|(col, lo, hi)| FastRange::Hot { col, lo, hi }),
+            (0u16..2, 0u16..2).prop_map(|(from, to)| FastRange::TimeOfDay {
+                from,
+                to,
+                offset: 0
+            }),
+        ];
+        leaf.prop_recursive(3, 12, 3, |inner| {
+            prop_oneof![
+                inner.clone().prop_map(|r| FastRange::Not(Box::new(r))),
+                proptest::collection::vec(inner.clone(), 0..3).prop_map(FastRange::Any),
+                proptest::collection::vec(inner, 0..3).prop_map(FastRange::All),
+            ]
+        })
+    }
+
+    proptest! {
+        /// A block of candidates passes as each does by itself, whichever
+        /// were left when the block came to it.
+        #[test]
+        fn a_block_passes_as_its_documents_do(
+            ranges in proptest::collection::vec(range(), 1..4),
+            values in proptest::collection::vec((0u64..9, 0u64..9, 0u64..9), 1..200),
+            // One in this many has no id (none at 0), and one no junk score.
+            gaps in (0usize..5, 0usize..5),
+            step in 1usize..4,
+            of in prop_oneof![Just(u64::MAX), any::<u64>(), (0u32..64).prop_map(|b| 1 << b)],
+            with_hot in proptest::bool::weighted(0.8),
+        ) {
+            let index = crate::SearchIndex::in_memory().unwrap();
+            let f = *index.fields();
+            let hot = Arc::new(HotColumns::new());
+            let (raw, reader) = index.raw();
+            let mut w: tantivy::IndexWriter = raw.writer_with_num_threads(1, 15 << 20).unwrap();
+            for (i, (a, b, c)) in values.iter().enumerate() {
+                let mut d = tantivy::TantivyDocument::new();
+                let has = |gap: usize| gap == 0 || !i.is_multiple_of(gap);
+                if has(gaps.0) {
+                    d.add_u64(f.id, i as u64 + 1);
+                }
+                if has(gaps.1) {
+                    d.add_u64(f.junk, *b);
+                    d.add_u64(f.filter_size, *b);
+                }
+                d.add_u64(f.size, *a);
+                d.add_i64(f.discovered, *c as i64 * 30);
+                w.add_document(d).unwrap();
+                if i % 3 > 0 {
+                    hot.set(Col::Seeders, i as u64 + 1, *b as u32);
+                    hot.set(Col::Trackers, i as u64 + 1, *c as u32);
+                }
+            }
+            w.commit().unwrap();
+            reader.reload().unwrap();
+            let searcher = reader.searcher();
+            let seg = searcher.segment_reader(0);
+            let hot = with_hot.then_some(&hot);
+            let one_by_one = checks(&ranges, seg, hot).unwrap();
+            let together = Checks::new(&ranges, seg, hot).unwrap();
+            let docs: Vec<DocId> = (0..seg.max_doc()).step_by(step).collect();
+            for docs in docs.chunks(CHECK_BLOCK) {
+                let of = of & (u64::MAX >> (CHECK_BLOCK - docs.len()));
+                let want = each(of, |i| one_by_one.iter().all(|c| c.passes(docs[i])));
+                prop_assert_eq!(together.pass(docs, of), want, "{:?} {:b}", ranges, of);
+            }
+        }
     }
 }
