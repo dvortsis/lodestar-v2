@@ -9,7 +9,7 @@ One page to follow on the day of a release, and for its rehearsal. What each ste
 
 ## Before the candidate: create the release line
 
-Once for 1.0, some hours or a day before the rehearsal. It takes two minutes. It makes the branch `release/v1.0` from one commit of `main`. It releases nothing and uses up no version number.
+Once for 1.0, some hours or a day before the rehearsal. It takes a few minutes, most of them for a download of about 475 MB. It makes the branch `release/v1.0` from one commit of `main`. It releases nothing and uses up no version number.
 
 The runner tells you when, and sends this block with the commit filled in. Paste it into PowerShell:
 
@@ -21,7 +21,9 @@ git -C $folder merge-base --is-ancestor $commit origin/main
 if ($LASTEXITCODE -ne 0) { 'STOP: that commit is not on main, or the download failed. Nothing was changed.' } else { git -C $folder push '--force-with-lease=refs/heads/release/v1.0:' origin "${commit}:refs/heads/release/v1.0" }
 ```
 
-**What you should see:** a line with `[new branch]` that ends in `release/v1.0`. Tell the runner.
+**Nothing shows while it downloads.** Leave the window open until it's done.
+
+**What you should see:** a line with `[new branch]` that ends in `release/v1.0`. Tell the runner. The download stays in your temporary folder (`%TEMP%`), in a folder whose name starts with `lodestar-line-`. You can delete that folder afterwards.
 
 **If it says `STOP`, `rejected` or `stale info`,** nothing has changed. Send the runner that line. `stale info` means that the branch exists already with another commit.
 
@@ -142,7 +144,7 @@ These tests need the candidate and run on testerbox, the PC that only runs tests
 
 - **Together:** about 1½ to 2 days, or 2½ to 3 with the reserve. The whole plan is in [v1-gates.md](v1-gates.md#the-order-of-the-days).
 - **At the same time, on your machines:** the Windows test (about 26 hours, [its page](../soak/v1-windows.md)) and your two installations. They add no days.
-- **Yours:** installing the candidate on Unraid ([below](#install-the-candidate-on-unraid)) and on Windows from its MSI, and saying which PC the Windows test runs on. On testerbox, only a new VPN login, if the connection was lost for long.
+- **Yours:** installing the candidate on Unraid ([below](#install-the-candidate-on-unraid)) and on Windows ([below](#install-the-candidate-on-windows)), and saying which PC the Windows test runs on. On testerbox, only a new VPN login, if the connection was lost for long.
 - **If a test finds something that must be fixed,** there's a second candidate, `v1.0.0-rc.2`, and the tests it affects run again.
 
 ## Install the candidate on Unraid
@@ -152,7 +154,7 @@ After approval 3, when the images are public. It takes about 15 minutes, and a l
 **If Lodestar already runs on this server,** stop its container first, because both use the same ports. The steps below give the candidate its own name and its own folders. **Never give it your present data folder:** an older version can't open a library again that 1.0 has changed.
 
 **Your rule is that every test crawl goes through a VPN,** so choose first:
-- **A gluetun container runs on this server,** set up as in [section 3.3](../user/03-keep-lodestar-safe.md#33-use-a-vpn-optional): in step 1, write `lodestar-gluetun.xml` in place of `lodestar.xml` at the end of the address. Lodestar's page is then on the port that gluetun publishes. At the VPN question, answer **Yes**.
+- **A gluetun container runs on this server,** set up as in [section 3.3](../user/03-keep-lodestar-safe.md#33-use-a-vpn-optional): in step 1, write `lodestar-gluetun.xml` in place of `lodestar.xml` at the end of the address. Lodestar's page is then on the port that gluetun publishes. **Before you answer the VPN question,** do [the leak check](#the-leak-check-before-yes) below.
 - **There's none:** follow the steps as they are, and at the VPN question answer **Not yet**. Nothing crawls then, so the search below stays open. Tell the runner.
 
 1. Open the Unraid terminal (the **>_** icon at the top right) and paste:
@@ -176,7 +178,26 @@ After approval 3, when the images are public. It takes about 15 minutes, and a l
 4. Select **Apply**. **Result:** Unraid gets the image and starts the container. Its icon stays empty until 1.0.0 is out.
 5. Go on with [section 2.5 of the candidate's guide](https://github.com/dvortsis/lodestar-v2/blob/v1.0.0-rc.1/docs/user/02-install-lodestar-on-unraid-and-docker.md#25-create-the-admin-password): the setup token, the password, and the question about a VPN.
 
-**These have to be true:**
+### The leak check, before Yes
+
+Only with gluetun. A test crawl starts only after this check has passed. It's the guide's [Check route A for a leak](../user/03-keep-lodestar-safe.md#check-route-a-for-a-leak). In the Unraid terminal, with your container's own name if it isn't `gluetun`:
+
+```sh
+docker exec gluetun iptables -S OUTPUT | head -4
+docker exec gluetun ip link show wg0
+```
+
+**What you should see:**
+- The first line is `-P OUTPUT DROP`.
+- The next three lines name `wg0`. One ends in `CONNMARK --set-xmark 0x800000/0x800000`, and two end in `-j DROP`.
+- The second command shows the `wg0` link.
+
+**All of it is there:** answer **Yes**, then select **Start crawling**. Nothing crawls before that.
+
+**Anything differs, or a command fails:** answer **Not yet** and tell the runner which line differed. Nothing crawls then. With an OpenVPN connection the name is `tun0` in place of `wg0`.
+
+### What has to be true
+
 - the page opens, and the setup token works;
 - Lodestar asks about a VPN, and doesn't crawl before you answer;
 - **Settings → About** says `1.0.0-rc.1`;
@@ -185,3 +206,7 @@ After approval 3, when the images are public. It takes about 15 minutes, and a l
 **Tell the runner** which of them held, and each step where the screen didn't match the guide. Send no torrent names, no setup token and no password.
 
 **Afterwards,** stop the container, and start your other one again if you stopped it. You can remove the candidate and its two folders whenever you like. Before you delete a folder, check that its name has `-rc` in it.
+
+## Install the candidate on Windows
+
+The file is `lodestar-1.0.0-x86_64.msi`, in the candidate's draft at the top of the [releases page](https://github.com/dvortsis/lodestar-v2/releases), which only you see while signed in. Check it as in [section 4.2](../user/04-install-on-windows-and-linux.md#42-check-the-download-before-you-run-it) of the guide, install it as in [section 4.4](../user/04-install-on-windows-and-linux.md#44-install-on-windows), and tell the runner whether both went as the guide says, whether the page opened and the setup token worked, and each step where the screen didn't match. At the VPN question, answer **Not yet** unless the runner has told you otherwise.

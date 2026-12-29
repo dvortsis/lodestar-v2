@@ -13,7 +13,9 @@ A *service* is a program Windows starts by itself and keeps running in the backg
 
 ## Before you start
 
-**Wait for the runner's word.** The collector's limits don't fit 1.0's crawler settings yet, and it would stop the run ([why](../operations/v1-gates.md#questions)).
+**Wait for the runner's word.** Two things have to be settled first ([both](../operations/v1-gates.md#questions)):
+- the collector has to accept 1.0's crawler settings, or it stops the run;
+- whether this PC has to crawl through a VPN. Phase 1 leaves Lodestar crawling, and this page doesn't set up a VPN.
 
 - Windows 10 or 11, an administrator account, Python 3.12 or newer, and [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows) (`pwsh`).
 - At least 50 GB free on `C:`. Docker Desktop stopped. Windows set not to sleep (Settings → System → Power), and **Windows Update paused for 1 week** (Settings → Windows Update → Pause updates; you resume it in Phase 5), because a forced restart ends the run.

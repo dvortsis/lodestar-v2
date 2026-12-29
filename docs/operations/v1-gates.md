@@ -29,6 +29,8 @@ Each one records its result under `docs/gates/v1/<gate>/`, with the commit it me
 
 **After a fix on the line,** [plan §5 RQ4](../plan/2026-11-06-m8-hardening.md) says which gates run again. A change to texts alone repeats none.
 
+**The browser suite may not run for such a fix.** On a pull request it runs only when a file changed that `E2E` in `.github/scripts/ci_changes.py` lists: `web/`, `crates/api/` and a few others. Otherwise `e2e-ok` is green without it. The runner then starts `e2e.yml` by hand on the branch, with `update_snapshots` off. That runs every theme, the pseudo-locale and the tests against a real server, but not the pull request's own parts (`core`, `matrix` and the rest) or Lighthouse, which GitHub runs only for a pull request.
+
 ## The order of the days
 
 **On `main`, before the cut.** Each of these finds a fault while it's still cheap:
@@ -90,7 +92,7 @@ On the candidate's commit. The evidence is a list of the runs and one table with
 
 **1. The politeness and purge audits.** Every row of [politeness.md](../gates/v1/audits/politeness.md) and [purge.md](../gates/v1/audits/purge.md) names a test. They run in the pull request's `CI` (`politeness_audit.rs`, `purge_audit.rs`, `purge_audit_b.rs`). List what changed under `crates/sources*` and `crates/store` since each audit's commit, and add a row for anything new.
 
-**2. The bounded-load check of the crawler** (`docs/owner-decisions.md` §2.85 D4). It needs no run of its own: the 24-hour run has the figures. That run uses the preset that G-cr-qual qualified. **The packet budget is that preset's own query limit** (runner, 2026-12-29). The limits are constants in `crates/dht/src/node/mod.rs`, and the two numbers below are Balanced's: with another preset, take its numbers from there. Answers to other nodes aren't part of the budget.
+**2. The bounded-load check of the crawler** (`docs/owner-decisions.md` §2.85 D4). It needs no run of its own: the 24-hour run has the figures. That run uses the preset that G-cr-qual qualified. **The packet budget is that preset's own query limit** (runner, 2026-12-29). The preset's limits are constants in `crates/dht/src/node/mod.rs`, `VERIFY_SHARE` is in `crates/dht/src/node/actor.rs`, and the two numbers below are Balanced's: with another preset, take its numbers from there. Answers to other nodes aren't part of the budget.
 
 | Part | Where to read it | What it has to be | Limit from |
 |---|---|---|---|
