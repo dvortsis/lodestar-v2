@@ -1,10 +1,12 @@
-//! A held torrent in every way out besides search (G-v07's outputs gate,
+//! A held torrent in these outputs (G-v07's outputs gate,
 //! `docs/decisions/2026-12-29-X-v07-gates.md`; `held_search.rs` covers
 //! search, its counts and its facets): the export formats, the Torznab
 //! feeds, an alert's list, badge, RSS feed, event and notification,
-//! Discover and the torrent's own page. It's in none of them as soon as
-//! the hold's write returns, a release alone brings nothing back, and once
-//! it's released and seen again it's an ordinary torrent in all of them.
+//! Discover, a collection's page and the torrent's own page. It's in none
+//! of them as soon as the hold's write returns, a release alone brings
+//! nothing back, and once it's released and seen again it's an ordinary
+//! torrent in all of them. Other versions, sending to a download client
+//! and saved items aren't tested here.
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
@@ -279,7 +281,7 @@ fn torznab_key(f: &Fixture) -> String {
     m.secret.expose().to_string()
 }
 
-/// Every output that names torrents, each with what it's called here.
+/// The tested outputs that list torrents, each with what it's called here.
 async fn outputs(f: &Fixture, cookie: &str, key: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let hashes = [HELD, KEPT].map(|n| hex(&hash_of(n).0));
@@ -309,6 +311,7 @@ async fn outputs(f: &Fixture, cookie: &str, key: &str) -> Vec<(String, String)> 
         format!("/api/v1/feeds/{search}"),
         format!("/api/v1/saved-searches/{search}/alerts"),
         "/api/v1/discover".to_owned(),
+        collection_page(f),
     ] {
         let (status, _, body) = call(&f.app, get(&uri, cookie)).await;
         assert_eq!(status, StatusCode::OK, "{uri}: {body}");
@@ -326,6 +329,10 @@ async fn outputs(f: &Fixture, cookie: &str, key: &str) -> Vec<(String, String)> 
     let items = alerts::notification_items(&store, &ids, false).unwrap();
     out.push(("notification".to_owned(), format!("{items:?}")));
     out
+}
+
+fn collection_page(f: &Fixture) -> String {
+    format!("/api/v1/collections/{}", f.collection)
 }
 
 /// Whether an output names `name`'s torrent, by name or by hash.
@@ -381,13 +388,13 @@ async fn until(what: &str, mut f: impl FnMut() -> bool) {
     }
 }
 
-async fn a_held_torrent_leaves_every_output(kind: Held) {
+async fn a_held_torrent_leaves_these_outputs(kind: Held) {
     let mut f = fixture();
     let cookie = session(&f).await;
     let key = torznab_key(&f);
     let hash = hash_of(HELD);
 
-    // While it's stored, every output names it.
+    // While it's stored, each of them names it.
     let all: Vec<String> = outputs(&f, &cookie, &key)
         .await
         .into_iter()
@@ -486,7 +493,7 @@ async fn a_held_torrent_leaves_every_output(kind: Held) {
     let of_collection = format!("&collection={}", f.collection);
     let want: Vec<String> = all
         .iter()
-        .filter(|w| !w.ends_with(&of_collection))
+        .filter(|w| !w.ends_with(&of_collection) && **w != collection_page(&f))
         .cloned()
         .collect();
     assert_eq!(naming_it(&f, &cookie, &key).await, want);
@@ -501,13 +508,13 @@ async fn a_held_torrent_leaves_every_output(kind: Held) {
 }
 
 #[tokio::test]
-async fn a_quarantined_torrent_is_in_no_output_until_released_and_seen_again() {
-    a_held_torrent_leaves_every_output(Held::Quarantine).await;
+async fn a_quarantined_torrent_is_in_none_of_these_until_released_and_seen_again() {
+    a_held_torrent_leaves_these_outputs(Held::Quarantine).await;
 }
 
 #[tokio::test]
-async fn a_dropped_torrent_is_in_no_output_until_released_and_seen_again() {
-    a_held_torrent_leaves_every_output(Held::Tombstone).await;
+async fn a_dropped_torrent_is_in_none_of_these_until_released_and_seen_again() {
+    a_held_torrent_leaves_these_outputs(Held::Tombstone).await;
 }
 
 /// A match on a torrent held between the percolation run and its

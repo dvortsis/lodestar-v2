@@ -1,8 +1,9 @@
 //! The watch folder over the real pipeline, from file to store and index
 //! (G-v07's upload gate, `docs/decisions/2026-12-29-X-v07-gates.md`): a
 //! file whose torrent the floor or the core blocks is deleted from the
-//! folder, and nothing of it is stored, indexed, queued or logged. Names
-//! and terms are stand-ins, as in the pipeline's own tests.
+//! folder, and its torrent isn't stored, indexed, queued or logged. What
+//! stays is the block's own record. Names and terms are stand-ins, as in
+//! the pipeline's own tests.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -27,15 +28,6 @@ fn torrent(name: &str, size: u64, piece: u8) -> Vec<u8> {
     v.extend(b"ee");
     v
 }
-
-/// The tables that keep what's blocked, by hash and rule.
-const BLOCKS: [&str; 5] = [
-    "cs_hashes",
-    "cs_sig_drops",
-    "filter_hits",
-    "quarantine",
-    "tombstones",
-];
 
 fn key(body: &[u8]) -> lodestar_metainfo::InfoHash {
     lodestar_pipeline::local_torrent::read(body).unwrap().key
@@ -228,7 +220,15 @@ async fn blocked_files_in_the_folder_are_never_stored_indexed_or_kept() {
             >= id
     })
     .await;
-    for (hash, word) in hashes.iter().zip(["qzflisted", "qzfrepost", "qzfheld"]) {
+    // Each hash is only where Lodestar records what it blocks: not in the
+    // fetch queue, a source's claims or anything an output reads. The one
+    // on the list was there before, and its file adds nothing.
+    let records: [(&str, &[&str]); 3] = [
+        ("qzflisted", &["cs_hashes"]),
+        ("qzfrepost", &["cs_sig_drops", "filter_hits", "tombstones"]),
+        ("qzfheld", &["filter_hits", "quarantine"]),
+    ];
+    for (hash, (word, tables)) in hashes.iter().zip(records) {
         assert!(
             store
                 .find(&lodestar_metainfo::InfoHash(*hash))
@@ -236,13 +236,8 @@ async fn blocked_files_in_the_folder_are_never_stored_indexed_or_kept() {
                 .is_none()
         );
         assert_eq!(total(word), 0, "{word}");
-        // Its hash is only where Lodestar keeps what it blocks: not in the
-        // fetch queue, a source's claims or anything an output reads.
-        let holding = tables_with(&store, hash);
-        assert!(!holding.is_empty(), "{word}");
-        for t in &holding {
-            assert!(BLOCKS.contains(&t.as_str()), "{word}'s hash is in {t}");
-        }
+        let holding: Vec<String> = tables_with(&store, hash).into_iter().collect();
+        assert_eq!(holding, tables, "{word}");
     }
     assert_eq!(total("harbour"), 1);
     // `held_any` is what the watch, the crawler and the start-up sweep ask.

@@ -850,7 +850,9 @@ async fn a_private_source_result_is_counted_and_never_named() {
 }
 
 /// A torrent made searchable in the period and then held (G-v07): its
-/// name, its hash and a link to it are in no part of what is sent.
+/// name, its hash and a link to it are in no part of what is sent. The
+/// digest names no torrent, held or not, so this can't fail today: it's a
+/// guard for the day the digest starts to name some.
 #[tokio::test]
 async fn a_held_result_is_never_named() {
     const NAME: &str = "Harbour.Walk.Held.Later.2160p";
