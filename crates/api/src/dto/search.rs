@@ -113,8 +113,9 @@ pub struct SearchRequest {
     /// `GET` lists it as a parameter; `POST` accepts it the same way.
     #[schema(ignore)]
     pub collapse: Option<String>,
-    /// Count every match exactly, even above 100,000 (within a time
-    /// budget; `total_approx` says whether it made it). `1` or `true`.
+    /// With `collapse=group`, count the groups exactly, up to about a
+    /// million of them and within a time budget (`groups_approx` says
+    /// whether it made it). `total` is exact without it. `1` or `true`.
     #[serde(deserialize_with = "flag")]
     #[schema(value_type = Option<bool>)]
     pub exact: Option<bool>,
@@ -213,10 +214,10 @@ pub struct SearchResponse {
     pub took_ms: f64,
     /// Matches in all, not just this page.
     pub total: usize,
-    /// `total` is an estimate (above 100,000 matches; shown with "≈");
-    /// ask with `exact` for the exact count. `total` is corrected by the
-    /// rows this page left out; with more matches past the page, it's an
-    /// estimate.
+    /// `total` is an estimate (shown with "≈"). A search counts every
+    /// match, however many, so it's exact but for one case: `total` is
+    /// corrected by the rows this page left out, and with more matches
+    /// past the page, that makes it an estimate.
     pub total_approx: bool,
     /// A `/…/` term ran out of its time budget (RX-1): the hits and
     /// `total` are what was checked in time, so show the count with "≈"
@@ -243,8 +244,9 @@ pub struct SearchResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub collapse_unavailable: Option<CollapseUnavailable>,
-    /// Groups among all the matches, when `collapsed`: exact while
-    /// `total` is, else an estimate (`groups_approx`).
+    /// Groups among all the matches, when `collapsed`: exact up to at
+    /// least 100,000 matches, and may be an estimate above that
+    /// (`groups_approx`); `exact` asks for the exact count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub groups: Option<usize>,
@@ -348,8 +350,9 @@ pub struct ClauseRemoval {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub total: Option<usize>,
-    /// `total` is an estimate, by the same rule as `/search`'s
-    /// `total_approx`: shown with "≈".
+    /// `total` is an estimate (shown with "≈"): exact up to 10,000
+    /// matches, and may be an estimate above that. The search without the
+    /// clause then gives its exact count.
     pub total_approx: bool,
 }
 

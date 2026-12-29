@@ -80,8 +80,13 @@ pub struct FacetsResponse {
     /// histograms with "≈" (RX-2).
     pub stopped: bool,
     pub took_ms: f64,
-    /// The search's result count, as `/search` reports it.
+    /// The search's result count. With `lease`, the number that search
+    /// counted, always (before `/search` takes off rows its page left
+    /// out).
     pub total: usize,
+    /// `total` is an estimate (shown with "≈"). Without `lease`, that can
+    /// be above 200,000 matches, and only where the counts are sampled
+    /// too (`sampled`).
     pub total_approx: bool,
     /// Groups this index can't serve: fields an older index lacks while
     /// it's rebuilt, and the swarm buckets until M4.

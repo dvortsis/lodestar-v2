@@ -1880,3 +1880,88 @@ fn source_count(v: &str) -> u64 {
         _ => (0..200u64).filter(|i| i.is_multiple_of(3)).count() as u64,
     }
 }
+
+/// `/facets`' total is the search's (`docs/metrics.md` §7.4), past the
+/// 200,000 matches where a count alone only estimates: with the search's
+/// lease and without it, under the clauses that hide torrents too.
+#[test]
+fn the_total_is_the_searchs_with_a_lease_and_without() {
+    use crate::cache::{FacetSpec, ResultCache, SearchSpec};
+    use crate::testing::{delete, index_with, merge};
+
+    let (index, _) = index_with(270_000, 1);
+    merge(&index);
+    delete(&index, (1..=270_000).filter(|id| id % 11 == 0));
+    let index = Arc::new(index);
+    let cancel = CancelToken::new();
+    let small = Node::Not {
+        of: Box::new(crate::parse("rare").unwrap()),
+    };
+    for (q, filters) in [("", vec![]), ("common", vec![small])] {
+        let node = crate::parse(q).unwrap();
+        let query = with_filters(node.clone(), &filters);
+        let search = SearchSpec {
+            node: &query,
+            scope: "",
+            sort: crate::Sort::Relevance,
+            limit: 50,
+            now: NOW,
+            utc_offset: 0,
+        };
+        let sampling = |above| FacetParams {
+            policy: Policy {
+                sample_above: above,
+                ..Policy::default()
+            },
+            ..FacetParams::default()
+        };
+        // The lease `/facets` takes by itself only estimates here.
+        let alone = Lease::new_at(
+            index.clone(),
+            &query,
+            NOW,
+            0,
+            crate::Sort::Relevance,
+            crate::FirstRead::Count,
+            &cancel,
+        )
+        .unwrap();
+        assert!(alone.total().approx, "{q:?}: {:?}", alone.total());
+        for (above, sampled) in [(1_000_000, false), (100_000, true)] {
+            let params = sampling(above);
+            let spec = FacetSpec {
+                query: &query,
+                node: &node,
+                filters: &filters,
+                params: &params,
+                scope: "",
+                sort: crate::Sort::Relevance,
+                now: NOW,
+                utc_offset: 0,
+            };
+            let cache = ResultCache::default();
+            // Without the search's lease, before any search.
+            let (free, _) = cache.facets(&index, &spec, &cancel).unwrap();
+            let (page, _) = cache.search(&index, &search, &cancel).unwrap();
+            let want = page.lease.total();
+            assert!(!want.approx && want.value > 200_000, "{q:?}: {want:?}");
+            assert_eq!(free.facets.sample_rate.is_some(), sampled, "{q:?}");
+            if sampled {
+                // An estimate, and marked as one.
+                assert!(free.total.approx, "{q:?}");
+                let off = free.total.value.abs_diff(want.value);
+                assert!(off * 20 < want.value, "{q:?}: {:?}", free.total);
+            } else {
+                assert_eq!(free.total, want, "{q:?} without a lease");
+            }
+            // With it: the search's number, whether the counts were kept
+            // from the request above or not, sampled or not.
+            for cache in [&cache, &ResultCache::default()] {
+                let (on, _) = cache
+                    .facets_on(&index, &page.lease, &spec, &cancel)
+                    .unwrap();
+                assert_eq!(on.total, want, "{q:?} on the lease");
+            }
+        }
+    }
+}

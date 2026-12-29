@@ -189,7 +189,9 @@ pub struct CachedSearch {
     pub page: Page,
 }
 
-/// A facet response and the count of the lease it was computed on.
+/// A facet response and the search's total: the count of the lease it was
+/// computed on, or, where that's an estimate and the lease no search's,
+/// the matches the facets' own pass met ([`ResultCache::facets`]).
 #[derive(Debug)]
 pub struct CachedFacets {
     pub facets: Facets,
@@ -365,7 +367,9 @@ impl ResultCache {
             )?;
             let got = facets::facets(&lease, spec.node, spec.filters, spec.params, cancel)?;
             let kept = settled(index, key, lease.searcher(), spec.query.has_file_clause());
-            Ok(facets_entry(got, lease.total(), kept))
+            // A count alone may be an estimate where the pass met every match.
+            let total = got.total(lease.total());
+            Ok(facets_entry(got, total, kept))
         })
     }
 

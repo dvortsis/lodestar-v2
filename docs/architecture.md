@@ -46,7 +46,7 @@ The goal is to build the whole pipeline from scratch (crawler → metadata → s
 | Operation | p95 target |
 |---|---|
 | Typeahead / suggest | < 15 ms |
-| Keyword search, top 50 (count exact ≤ 100k hits, "≈" above) | < 30 ms |
+| Keyword search, top 50 (count exact ≤ 100k hits, "≈" above; since 2026-12-28 it's exact above too) | < 30 ms |
 | Facets for the same query (separate request; sampled above 1M hits) | < 100 ms |
 | Filter-only browse over the whole corpus (cached per index generation) | < 50 ms |
 | File-level query joined to torrents | < 150 ms |
@@ -254,7 +254,7 @@ Units and relative dates are parsed. Unknown fields trigger a helpful error, not
 **Ranking** is two-phase. Phase 1 is BM25 on the combined name-and-paths field, giving the top candidates (a window of 200; §16 explains why it isn't block-max WAND over ~1,000). Phase 2 re-ranks those candidates with the full feature set, which avoids scoring every match just to apply seeder and freshness priors. Paging past the window fetches the next phase-1 window and re-ranks it, so order is exact within each window and approximate only at window boundaries. The features: a phrase/proximity bonus, an exact-name bonus, and a parsed-title match bonus (title hits always outrank file-only hits via a capped file contribution, as Lodestar intended). It's then multiplied by quality priors: `log(1+seeders)`, a freshness decay, a junk penalty and a trackers-reporting nudge. A **swarm-consistency check** also feeds the junk score: one tracker reporting tens of thousands of seeders while the DHT estimate and every other tracker show ~0 is a classic fake-seeding signature, so it's penalized and labelled. All weights live in config, and `?explain=1` returns a per-result score breakdown. A **relevance judgment suite** (query → expected top-k) with an NDCG gate in CI keeps tuning honest.
 
 **Results, facets and features:**
-- **Counts:** exact up to 100k matches, then "≈ 2.4M" via segment-level estimation, and exact on demand.
+- **Counts:** exact up to 100k matches, then "≈ 2.4M" via segment-level estimation, and exact on demand. Since 2026-12-28 a search's own total is exact beyond 100k too, because the pass that finds its page counts every match (`docs/decisions/2026-12-28-X-search-one-pass.md`); counts without a page still estimate.
 - **Facets** (terms on ext/category/type/resolution/lang/group, histograms on size/discovered/year, range buckets for seeders/trackers) are a **separate request** fired in parallel. Results render first, and facets fill in, typically within ~100 ms. Above 1M matches, facets are computed on a uniform sample and labelled "≈".
 - **Result cache:** an LRU keyed by (normalized AST, index generation). Filter-only "browse" queries and the global facet counts are cached and reused until the next commit that affects them.
 - **Cancellation:** cold file-clause compilation checks the request token before work, between segments and every 4,096 scanned documents, with checks before/after sorting; cancellation and budget expiry propagate through leases and facet recompilation. The server also checks a cancel token between segments, and the client aborts stale requests while you type (debounced ~120 ms), so fast typing never queues work.

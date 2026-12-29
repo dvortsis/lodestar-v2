@@ -777,7 +777,7 @@ pub(crate) fn sort_param(s: Option<&str>) -> ApiResult<Sort> {
         ("tz" = Option<i32>, Query, description = "The user's zone for `time:`, in minutes east of UTC (−840 to 840); 0 by default."),
         ("cursor" = Option<String>, Query, description = "The previous page's `next_cursor`; send the same `q`, `sort` and `hidden` with it. An expired one is a 410 `cursor_expired`, a tampered one a 400 `bad_cursor`."),
         ("collapse" = inline(Option<CollapseMode>), Query, description = "`group`: one row per group of versions, the best under `sort`, with `others` on each hit and `groups` counted; `none` (the default). While group data isn't ready the results come ungrouped and `collapse_unavailable` says why. Send the same value with a `cursor`."),
-        ("exact" = Option<bool>, Query, description = "`1` or `true`: count every match exactly, within a time budget."),
+        ("exact" = Option<bool>, Query, description = "`1` or `true`: with `collapse=group`, count the groups exactly, up to about a million of them and within a time budget. `total` is exact without it."),
         ("explain" = Option<bool>, Query, description = "`1` or `true`: explain each hit's score (`explain` in the response). First page only, at most 100 hits."),
     ),
     responses(
