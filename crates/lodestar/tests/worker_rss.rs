@@ -21,7 +21,9 @@
 //!
 //! **The DHT stays off** (no live network in tests), so its memory is
 //! added: 55 MB, what `lodestar-dht`'s `dht_memory` test holds the same node
-//! to with its tables full, on a scripted network. The gate: peak + 55 MB
+//! to with its tables full, on a scripted network and with a worker's
+//! settings (`lodestar_dht::node::Config::worker`, which the binary builds a
+//! worker's node from: `config.rs`'s tests hold it to that). The gate: peak + 55 MB
 //! ≤ 256 MB, read as 256,000,000 bytes (the architecture says MB; the
 //! decimal reading is the stricter one).
 //!
