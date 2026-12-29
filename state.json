@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01MMjhnB1NabG7qqzGfcLyRM",
-  "updated_at": "2026-12-28T22:31:21Z",
+  "updated_at": "2026-12-29T00:44:00Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11940,37 +11940,40 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-28T22:31:21Z",
+    "updated": "2026-12-29T00:44:00Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-search-one-pass",
+        "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "Search counts and reads its matches in one pass, so phrases and filters meet their limits at 10 million torrents",
-        "since": "2026-12-28T10:00:18Z",
+        "doing": "Free: its search fix is merged",
+        "since": "2026-12-29T00:44:00Z",
         "owner": "duet",
-        "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
+        "session": "session_01MMjhnB1NabG7qqzGfcLyRM",
+        "status": "idle"
       },
       {
         "slot": 2,
-        "slice": "X-suggest-parallel",
+        "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "Typing suggestions use all search threads",
-        "since": "2026-12-28T10:00:18Z",
+        "doing": "Free: its search fix is merged",
+        "since": "2026-12-29T00:44:00Z",
         "owner": "duet",
-        "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
+        "session": "session_01MMjhnB1NabG7qqzGfcLyRM",
+        "status": "idle"
       },
       {
         "slot": 3,
-        "slice": "X-regex-verify-speed",
+        "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "Pattern search checks names faster",
-        "since": "2026-12-28T10:00:18Z",
+        "doing": "Free: its search fix is merged",
+        "since": "2026-12-29T00:44:00Z",
         "owner": "duet",
-        "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
+        "session": "session_01MMjhnB1NabG7qqzGfcLyRM",
+        "status": "idle"
       },
       {
         "slot": 4,

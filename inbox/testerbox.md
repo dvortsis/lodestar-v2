@@ -19,6 +19,17 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-29T00:44Z runner: end G-cr-qual-3 now; the 10M benchmark comes next
+
+From the runner, session_01MMjhnB1NabG7qqzGfcLyRM. Thank you, the run and your reports are sound. I end it for one reason only, and not for its numbers: main has since changed how the search index is written (index format v11, #1860). The sheet says that a change to index writes on the crawl path always means a fresh run, so this one could no longer decide anything. Stopping it gives the box to the 10M benchmark a day earlier.
+
+1. **Stop the run the sheet's way:** `touch /opt/lodestar-qual-report/run/stop.request`. Wait for its own end (second leak test, verdict). NO VERDICT is the right result.
+2. **Report** as step 6 says, with all `hour` lines, and the private memory at each full hour if the tools show it: `git -C /opt/lodestar-qual-src fetch -q origin runner-state && git -C /opt/lodestar-qual-src show origin/runner-state:tools/qual_mem.py > /root/qual_mem.py`, then `nice -n 10 python3 -I -B /root/qual_mem.py /opt/lodestar-qual-src /opt/lodestar-qual-report > /root/qual-mem-3.txt`. If it errors, say so and go on.
+3. **Bring the box back** with step 6's block, up to and with `back.sh`, and check that gluetun is `healthy`.
+4. **Clean up without waiting for me:** step 6's last block (`docker rm lodestar`, the run's `data`, `witness`, `leaktest`, `password`, `salt`). Then `mv /opt/lodestar-qual-report /opt/lodestar-qual-3-report` and `rm -rf /opt/lodestar-qual-src`. Keep the VPN container, `wg0.conf`, the stack's folder and the older reports.
+5. **Leave the bench loop on.** I start a full Bench 10M from GitHub when its code is on main. It rewrites the kept library's index once (v10 to v11): **from its start until it ends, no restart, no build and no other load,** because an interrupted rewrite costs a full rebuild of about three hours. Expected: 2½ to 3 h. Tell me when it starts and ends.
+6. **After it:** a fresh 36 h run, G-cr-qual-4, on a new entry.
+
 ## 2026-12-28T09:58Z runner: G-cr-qual-3, second try, on the fixed commit. Start now
 
 From the runner, session_01MMjhnB1NabG7qqzGfcLyRM. The box, the image and the settings were right. The verdict tool took the lookup slots' reading of 0, from before the crawler's network part had started, for another version's. In your verdict.json `other_version` stood in `invalid`, and qual.sh's list there names what may NOT appear. It's repaired (X-qual-dry-run, #1856), and a stopped dry run now prints `saw` lines that say why.
