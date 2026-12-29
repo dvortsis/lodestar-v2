@@ -3458,6 +3458,7 @@ One Lodestar instance is the **coordinator**: it owns the database, the search i
 - **Budgets** (added to §3):
   - **Coordinator ingest** of at least **1,000 new verified torrents/s sustained** (commit + index), benchmark-gated.
   - Worker steady-state **RSS ≤ 256 MB** at defaults.
+    - A worker's crawler switches have defaults of their own, all off: a change of the main process's defaults doesn't reach a worker (`docs/decisions/2026-12-29-X-worker-switches.md`).
   - Results ≤ 3 KB per torrent on the wire (median).
   - Grant latency p95 < 50 ms on a LAN.
 - **Tests:**

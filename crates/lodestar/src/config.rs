@@ -117,6 +117,18 @@ pub const ENV_VARS: &[&str] = &[
     "LODESTAR_INTENSITY",
     "LODESTAR_DHT_ENABLED",
     "LODESTAR_DHT_SAFE_RESTART",
+    "LODESTAR_DHT_COORDINATED_ADMISSION",
+    "LODESTAR_DHT_RESPONDER_HINTS",
+    "LODESTAR_DHT_HINT_FIRST",
+    "LODESTAR_DHT_LOOKUP_END",
+    "LODESTAR_DHT_SOFT_TIMEOUT",
+    "LODESTAR_DHT_PRESET_SLOTS",
+    "LODESTAR_DHT_STREAMING_PEERS",
+    "LODESTAR_DHT_TARGET_PREFIXES",
+    "LODESTAR_DHT_SAMPLER_COOLDOWN_SPLIT",
+    "LODESTAR_DHT_SAMPLE_BACKOFF_ESCALATE",
+    "LODESTAR_DHT_UTP",
+    "LODESTAR_DHT_ROUTE_BACKOFF",
     "LODESTAR_DHT_WITNESS_DIR",
     "LODESTAR_SECURE_COOKIES",
     "LODESTAR_SHOW_ADULT",
@@ -1462,30 +1474,90 @@ impl Config {
         }
     }
 
+    /// The main process's DHT node. A remote worker's is
+    /// [`worker_dht_config`](Self::worker_dht_config).
     pub fn dht_config(&self) -> dht::Config {
+        self.node_config(&self.dht)
+    }
+
+    /// A remote worker's DHT node (X-worker-switches): [`worker_dht`]'s
+    /// settings, never [`dht_config`]'s. The shard and the intensity come
+    /// from `Assign`, and the worker puts the state in its own folder.
+    ///
+    /// [`worker_dht`]: Self::worker_dht
+    /// [`dht_config`]: Self::dht_config
+    pub fn worker_dht_config(&self) -> dht::Config {
+        self.node_config(&self.worker_dht())
+    }
+
+    /// The `[dht]` settings of a remote worker (X-worker-switches). A
+    /// crawler switch that this worker's own `config.toml` or environment
+    /// sets keeps that value; any other has a worker's default, whatever
+    /// [`Dht`]'s is: a change of the main process's defaults is qualified
+    /// for the main process, and may not fit a worker's 256 MB (§19.8).
+    ///
+    /// The node's defaults are [`dht::Config::worker`]'s, which
+    /// `lodestar-dht`'s `dht_memory` test measures.
+    fn worker_dht(&self) -> Dht {
+        let own = |name: &str, value: bool, default: bool| {
+            let set = self.layers.in_file(&format!("dht.{name}"))
+                || self
+                    .layers
+                    .in_env(&format!("LODESTAR_DHT_{}", name.to_uppercase()));
+            if set { value } else { default }
+        };
+        let d = &self.dht;
+        let node = dht::Config::worker();
+        Dht {
+            responder_hints: own("responder_hints", d.responder_hints, node.responder_hints),
+            hint_first: own("hint_first", d.hint_first, node.hint_first),
+            lookup_end: own("lookup_end", d.lookup_end, node.lookup_end),
+            soft_timeout: own("soft_timeout", d.soft_timeout, node.soft_timeout),
+            preset_slots: own("preset_slots", d.preset_slots, node.preset_slots),
+            target_prefixes: own("target_prefixes", d.target_prefixes, node.target_prefixes),
+            sampler_cooldown_split: own(
+                "sampler_cooldown_split",
+                d.sampler_cooldown_split,
+                node.sampler_cooldown_split,
+            ),
+            sample_backoff_escalate: own(
+                "sample_backoff_escalate",
+                d.sample_backoff_escalate,
+                node.sample_backoff_escalate,
+            ),
+            safe_restart: own("safe_restart", d.safe_restart, true),
+            // A worker's pool and fetches don't read these four yet.
+            coordinated_admission: own("coordinated_admission", d.coordinated_admission, false),
+            streaming_peers: own("streaming_peers", d.streaming_peers, false),
+            utp: own("utp", d.utp, false),
+            route_backoff: own("route_backoff", d.route_backoff, false),
+            ..d.clone()
+        }
+    }
+
+    fn node_config(&self, d: &Dht) -> dht::Config {
         dht::Config {
-            bind: self.dht.bind.clone(),
-            virtual_ids: self.dht.virtual_ids,
-            intensity: self.dht.intensity.into(),
-            bootstrap: self.dht.bootstrap.clone(),
+            bind: d.bind.clone(),
+            virtual_ids: d.virtual_ids,
+            intensity: d.intensity.into(),
+            bootstrap: d.bootstrap.clone(),
             state_path: Some(self.data_dir.join("dht-state.bin")),
-            read_only: self.dht.read_only,
+            read_only: d.read_only,
             harvest: HarvestConfig {
-                sample: self.dht.sample,
-                passive: self.dht.passive,
+                sample: d.sample,
+                passive: d.passive,
             },
-            restart: self
-                .dht
+            restart: d
                 .safe_restart
-                .then(|| dht::RestartConfig::new(self.dht.restart_witness_dir.clone())),
-            responder_hints: self.dht.responder_hints,
-            hint_first: self.dht.hint_first,
-            lookup_end: self.dht.lookup_end,
-            soft_timeout: self.dht.soft_timeout,
-            preset_slots: self.dht.preset_slots,
-            target_prefixes: self.dht.target_prefixes,
-            sampler_cooldown_split: self.dht.sampler_cooldown_split,
-            sample_backoff_escalate: self.dht.sample_backoff_escalate,
+                .then(|| dht::RestartConfig::new(d.restart_witness_dir.clone())),
+            responder_hints: d.responder_hints,
+            hint_first: d.hint_first,
+            lookup_end: d.lookup_end,
+            soft_timeout: d.soft_timeout,
+            preset_slots: d.preset_slots,
+            target_prefixes: d.target_prefixes,
+            sampler_cooldown_split: d.sampler_cooldown_split,
+            sample_backoff_escalate: d.sample_backoff_escalate,
             allow_private: dht_test::allow_private(),
             ..dht::Config::default()
         }
@@ -2761,6 +2833,93 @@ mod tests {
         let env = |k: &str| (k == "LODESTAR_DHT_UTP").then(|| "false".to_string());
         let c = Config::load(Some(&path), env).unwrap();
         assert!(!switch(&c, "utp") && !switch(&c, "safe_restart"));
+    }
+
+    /// What a worker's node is built with, by switch name.
+    fn node_switches(d: &dht::Config) -> [(&'static str, bool); 9] {
+        [
+            ("responder_hints", d.responder_hints),
+            ("target_prefixes", d.target_prefixes),
+            ("lookup_end", d.lookup_end),
+            ("preset_slots", d.preset_slots),
+            ("hint_first", d.hint_first),
+            ("sampler_cooldown_split", d.sampler_cooldown_split),
+            ("sample_backoff_escalate", d.sample_backoff_escalate),
+            ("soft_timeout", d.soft_timeout),
+            ("safe_restart", d.restart.is_some()),
+        ]
+    }
+
+    /// X-worker-switches: a worker's defaults are its own. `safe_restart`
+    /// is on and every other switch off, whatever `Dht`'s defaults are:
+    /// here each of those is the opposite.
+    #[test]
+    fn the_main_defaults_never_reach_a_worker() {
+        let opposite = |k: &str| {
+            let name = k.strip_prefix("LODESTAR_DHT_")?.to_lowercase();
+            let known = Dht::default().switches().iter().any(|(n, _)| *n == name);
+            known.then(|| (name != "safe_restart").to_string())
+        };
+        let mut c = Config::load(None, opposite).unwrap();
+        // As if the defaults had put the values there.
+        c.layers = Layers::default();
+        for (name, on) in c.dht.switches() {
+            assert_eq!(on, name != "safe_restart", "{name}: the main process's");
+        }
+        for (name, on) in c.worker_dht().switches() {
+            assert_eq!(on, name == "safe_restart", "{name}: a worker's");
+        }
+        let node = c.worker_dht_config();
+        for (name, on) in node_switches(&node) {
+            assert_eq!(on, name == "safe_restart", "{name}: a worker's node");
+        }
+        // The node `dht_memory` measures.
+        let measured = dht::Config::worker();
+        assert_eq!(node_switches(&node)[..8], node_switches(&measured)[..8]);
+    }
+
+    /// X-worker-switches: with the defaults as they are, a worker's node
+    /// is the one this pins. The keys that aren't switches still come from
+    /// `Dht`'s defaults: one that changes stops here, to be decided (and
+    /// measured) for a worker too.
+    #[test]
+    fn a_workers_node_is_pinned() {
+        let d = Config::load(None, no_env).unwrap().worker_dht_config();
+        assert_eq!(d.virtual_ids, 4);
+        assert!(d.harvest.sample && d.harvest.passive && !d.read_only);
+        assert_eq!(d.bind, dht::Config::default().bind);
+        assert_eq!(d.bootstrap, dht::DEFAULT_BOOTSTRAP);
+        assert!(d.utp.is_none() && !d.allow_private && !d.paused);
+    }
+
+    /// X-worker-switches: a switch set for the worker itself, in its file
+    /// or its environment, is the worker's, and moves no other.
+    #[test]
+    fn a_worker_keeps_the_switches_set_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let defaults = Config::load(None, no_env).unwrap().worker_dht().switches();
+        for (name, default) in defaults {
+            for want in [default, !default] {
+                let var = format!("LODESTAR_DHT_{}", name.to_uppercase());
+                let env = |k: &str| (k == var).then(|| want.to_string());
+                let by_env = Config::load(None, env).unwrap();
+                std::fs::write(&path, format!("[dht]\n{name} = {want}\n")).unwrap();
+                let by_file = Config::load(Some(&path), no_env).unwrap();
+                for (how, mut c) in [("environment", by_env), ("file", by_file)] {
+                    let expect = defaults.map(|(n, d)| (n, if n == name { want } else { d }));
+                    assert_eq!(c.worker_dht().switches(), expect, "{name} set by {how}");
+                    let node = c.worker_dht_config();
+                    for (n, on) in node_switches(&node) {
+                        assert!(expect.contains(&(n, on)), "{n} with {name} set by {how}");
+                    }
+                    // The other switches' main defaults still don't show.
+                    c.dht.lookup_end |= name != "lookup_end";
+                    c.dht.soft_timeout |= name != "soft_timeout";
+                    assert_eq!(c.worker_dht().switches(), expect, "{name} set by {how}");
+                }
+            }
+        }
     }
 
     #[test]

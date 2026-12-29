@@ -736,12 +736,7 @@ fn run_with(
         )));
         let mut runtime_config = crate::worker::runtime::Config::new(creds.worker(), fetcher);
         runtime_config.vpn = vpn;
-        // The worker's DHT (WK-10c): the `[dht]` settings, its state in
-        // the worker's own folder; the shard and intensity come from Assign.
-        runtime_config.dht = config.dht.enabled.then(|| lodestar_dht::node::Config {
-            state_path: Some(layout.data.join("dht-state.bin")),
-            ..config.dht_config()
-        });
+        runtime_config.dht = node_config(config, &layout);
         // The spool (WK-11): `<data>/spool`, sealed with the worker's key.
         runtime_config.spool = Some(
             crate::worker::spool::SpoolConfig::for_layout(&layout)
@@ -894,6 +889,17 @@ fn block_on(f: impl Future<Output = Outcome>) -> Outcome {
     // exit, or a service's stop, without limit: `serve` does the same.
     runtime.shutdown_timeout(crate::services::RUNTIME_GRACE);
     out
+}
+
+/// The worker's DHT (WK-10c): the `[dht]` settings with a worker's own
+/// switch defaults (X-worker-switches), its state in the worker's own
+/// folder; the shard and intensity come from Assign. `None` with the DHT
+/// turned off.
+fn node_config(config: &Config, layout: &Layout) -> Option<lodestar_dht::node::Config> {
+    config.dht.enabled.then(|| lodestar_dht::node::Config {
+        state_path: Some(layout.data.join("dht-state.bin")),
+        ..config.worker_dht_config()
+    })
 }
 
 /// The worker's fetch options (WK-10b's budget: dicts up to
@@ -1318,6 +1324,27 @@ mod tests {
 
     /// The worker's dials carry the crawl interface's guard, and its
     /// metadata budget either way.
+    /// X-worker-switches: the node this command starts has a worker's
+    /// switches, not the main process's defaults, and its own state file.
+    #[test]
+    fn the_node_has_a_workers_switches() {
+        let layout = Layout::new("worker-data");
+        let mut config = Config::load(None, |_| None).unwrap();
+        // As if the main process's defaults had it on.
+        config.dht.sampler_cooldown_split = true;
+        config.dht.preset_slots = true;
+        let node = node_config(&config, &layout).unwrap();
+        assert!(!node.sampler_cooldown_split && !node.preset_slots);
+        assert_eq!(node.state_path, Some(layout.data.join("dht-state.bin")));
+        // Set for the worker itself.
+        let env = |k: &str| (k == "LODESTAR_DHT_PRESET_SLOTS").then(|| "true".to_owned());
+        let config = Config::load(None, env).unwrap();
+        assert!(node_config(&config, &layout).unwrap().preset_slots);
+        let mut config = Config::default();
+        config.dht.enabled = false;
+        assert!(node_config(&config, &layout).is_none());
+    }
+
     #[test]
     fn the_fetcher_dials_through_the_crawl_interface() {
         let plain = fetch_options(None);
