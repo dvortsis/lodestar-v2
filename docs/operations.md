@@ -304,8 +304,9 @@ bridge mode on Docker/Unraid IPv6 needs host networking or a v6-enabled
 network.
 
 ### 4.5 Home routers and connection tracking
-The crawler opens hundreds of short outbound TCP connections at once
-(about 400 at `balanced`, about 1000 at `aggressive`). It also asks other
+The crawler opens hundreds of short outbound connections at once
+(about 400 at `balanced`, about 1000 at `aggressive`), over TCP and, newer
+than v0.6.1, over UDP from the DHT's port (uTP). It also asks other
 BitTorrent users questions over UDP: up to 50 a second at `low`, 250 at
 `balanced` (200 up to v0.6.1) and 1000 at `aggressive`, most of them to a
 different address. A router often remembers each address for 30 seconds or

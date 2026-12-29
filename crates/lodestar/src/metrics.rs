@@ -3002,8 +3002,8 @@ mod tests {
 
     #[test]
     fn the_switch_gauge_renders_each_effective_value() {
-        // Defaults, with `utp` turned on by the environment.
-        let env = |k: &str| (k == "LODESTAR_DHT_UTP").then(|| "true".to_string());
+        // Defaults, with `utp` turned off by the environment.
+        let env = |k: &str| (k == "LODESTAR_DHT_UTP").then(|| "false".to_string());
         let c = crate::config::Config::load(None, env).unwrap();
         let mut body = String::new();
         render_switches(&mut body, &c.dht.switches());
@@ -3012,10 +3012,10 @@ mod tests {
              # TYPE lodestar_dht_switch gauge\n"
         ));
         for line in [
-            "lodestar_dht_switch{switch=\"utp\"} 1",
+            "lodestar_dht_switch{switch=\"utp\"} 0",
             "lodestar_dht_switch{switch=\"safe_restart\"} 1",
             "lodestar_dht_switch{switch=\"route_backoff\"} 0",
-            "lodestar_dht_switch{switch=\"coordinated_admission\"} 0",
+            "lodestar_dht_switch{switch=\"coordinated_admission\"} 1",
         ] {
             assert!(
                 body.lines().any(|l| l == line),
