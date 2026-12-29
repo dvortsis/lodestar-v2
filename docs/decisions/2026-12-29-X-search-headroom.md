@@ -1,5 +1,7 @@
 # X-search-headroom decisions
 
+**Refined the same day** by `2026-12-29-X-search-plain-scan.md`: words are scanned whole again, so what's below about cutting them and the fence no longer holds. The other changes stand.
+
 The second 10M benchmark on `main` (2026-12-29, `4d19b0749`) had word + filter (32.5 ms p95 direct, 31.3 as `/search`), word + OR'd swarm (29.6 and 32.4) and the cold broad file clause (151.4) at or over their limits of 30 and 150 ms, and phrase (29.1 and 29.2) just under. These searches now do less work for each match. Only the query side changes: no index field, schema, tokenizer, merge or ingest code, and no index has to be rebuilt.
 
 ## Where the time went
@@ -47,7 +49,9 @@ The slow 5% of each class are the searches with the most matches, and one step a
 - **Slower: one common word without a lease,** by 0.2 ms (about 15%). `main` read it through Tantivy's own loop, which can't be stopped partway, and the one scan both paths now share can. `/search` always takes a lease, and is level. Left as it is.
 - **`file:(size:>100MB)`, cold:** 3.6 to 3.8 on `main`, 3.9 to 4.8 here (5.8 to 6.6 before ids were written one by one again). The limit is 150.
 
-**Before that rule,** at 10 million. Not repeated since: the benchmark's searches are cut as they were, and the only other change is to size ranges in the file scan.
+**After it, at 10 million,** from this slice's second review, on such a clone as below (p95 in ms, `main` to this branch): word + filter 21.5 to 14.5 direct, word + OR'd swarm 23.3 to 10.0, word + swarm filter 19.0 to 9.6, phrase 24.5 to 16.8, broad file cold 107.3 to 83.8, and one common word direct 5.6 to 8.1, slower.
+
+**Before that rule,** at 10 million:
 
 p95 in ms, direct / as `/search` runs them. "Clone" is an index of 10,000,000 torrents and 290 million files with the 10M run's layout (six segments of 1.6 million and two of 200,000), made of hard links to the segments of a 2-million-torrent synthetic library, so each big one is there six times. On `main` it gives the 10M run's hit counts and 0.6 to 0.83 of its times. The projection scales this branch's time on the clone by `main`'s own ratio, row by row.
 

@@ -108,7 +108,7 @@ fn add(index: &SearchIndex, hot: &HotColumns, from: u64, docs: &[Doc], per: usiz
 }
 
 /// A clause that finds, and one that narrows: every kind the lease's paths
-/// tell apart (a lone phrase and words are scanned in pieces, others whole).
+/// tell apart (a lone phrase is scanned in pieces, others whole).
 fn clause() -> impl Strategy<Value = String> {
     let word = || (0..WORDS.len()).prop_map(|i| WORDS[i]);
     prop_oneof![
@@ -372,8 +372,7 @@ fn long_index() -> &'static SearchIndex {
     &INDEX
 }
 
-/// What a scan in pieces may have beside words or a phrase, and what it
-/// may not.
+/// What a scan in pieces may have beside a phrase, and what it may not.
 fn beside() -> impl Strategy<Value = String> {
     let n = || 1u64..100;
     let swarm = |n: u64| format!("seeders:>={n}");
@@ -397,23 +396,15 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(400))]
 
     /// Every match has the score, to the bit, that a scan of whole
-    /// segments gives it, however the segments are cut: joined words, the
-    /// stem tier, alternatives of ranges, and three and more clauses that
-    /// score. Then the order is the same too.
+    /// segments gives it, however the segments are cut: phrases, one of a
+    /// single word too, alternatives of ranges, and three and more clauses
+    /// that score. Then the order is the same too.
     #[test]
     fn a_score_does_not_depend_on_where_a_piece_starts(
-        words in prop_oneof![
-            9 => proptest::collection::vec(
-                proptest::sample::select(vec![
-                    "the", "x264", "golfs", "golf", "runs", "web-dl", "blu-ray", "web",
-                ]),
-                1..4,
-            ).prop_map(|w| w.join(" ")),
-            1 => Just("\"web dl\"".to_owned()),
-            1 => Just("\"the x264\"".to_owned()),
-        ],
+        phrase in proptest::sample::select(vec![
+            "web dl", "the x264", "x264 golfs", "web-dl", "blu ray", "the",
+        ]),
         beside in proptest::collection::vec(beside(), 0..4),
-        stems in any::<bool>(),
         // Down to one document each, seldom: that's a scorer a document.
         piece in prop_oneof![
             1 => 1u32..4,
@@ -422,13 +413,10 @@ proptest! {
             1 => Just(4_096u32),
         ],
     ) {
-        let text = format!("{words} {}", beside.join(" "));
+        let text = format!("\"{phrase}\" {}", beside.join(" "));
         let index = long_index().clone().with_sort_pieces(piece);
         let node = crate::parse(&text).unwrap();
-        let mut compiled = match index.query_stemmed(&node, NOW, 0) {
-            Some(c) if stems => c,
-            _ => index.query(&node, NOW),
-        };
+        let mut compiled = index.query(&node, NOW);
         let searcher = index.searcher();
         let cancel = CancelToken::new();
         let mut scan = |pieces: Option<Pieces>| {
@@ -445,66 +433,28 @@ proptest! {
     }
 }
 
-/// Pieces of 1,000 documents a segment of 20,000 is scanned in, for `q`.
-fn cut(q: &str, stems: bool) -> usize {
-    let index = SearchIndex::in_memory().unwrap().with_sort_pieces(1_000);
-    let node = crate::parse(q).unwrap();
-    let compiled = if stems {
-        index.query_stemmed(&node, NOW, 0).unwrap()
-    } else {
-        index.query(&node, NOW)
-    };
-    compiled.pieces.ranges(20_000).count()
-}
-
-/// The API's visibility clauses are among those a phrase, or words, are
-/// split beside.
+/// The API's visibility clauses are among those a phrase is split beside.
 #[test]
-fn a_phrase_or_words_beside_cheap_clauses_are_scanned_in_pieces() {
-    for beside in [
-        "size:>1GB",
-        "hidden:false -type:adult size:>1GB seeders:>3",
-        "(seeders:>=5 | trackers:>=3)",
-        "-ext:mkv,avi,mp4,ts size:>1GB",
-    ] {
-        for q in ["\"alpha bravo\"", "alpha", "alpha bravo carol", "web-dl"] {
-            assert_eq!(cut(&format!("{q} {beside}"), false), 20, "{q} {beside}");
-        }
-    }
-    // As the benchmark's searches are, hidden torrents left out.
+fn only_one_phrase_beside_cheap_clauses_is_scanned_in_pieces() {
+    let index = SearchIndex::in_memory().unwrap().with_sort_pieces(1_000);
+    let cut = |q: &str| {
+        let compiled = index.query(&crate::parse(q).unwrap(), NOW);
+        compiled.pieces != Pieces::WHOLE
+    };
     for q in [
-        "264 files:>=10 size:<500MB hidden:false",
-        "264 private:no size:1GB..8GB hidden:false",
-        "264 -seeders:0 hidden:false",
-        "264 (dht:>100 | leechers:>=10) hidden:false",
-        "264 codec:h265 res:2160p junk:<20 hidden:false",
-        "\"1080p web\" hidden:false",
+        "\"alpha bravo\"",
+        "\"alpha bravo\" type:movie",
+        "\"alpha bravo\" hidden:false -type:adult size:>1GB seeders:>3",
+        "\"alpha bravo\" -ext:mkv,avi,mp4,ts",
+        // Two clauses add alike in either order, whatever they cost.
+        "\"alpha bravo\" seeders:>3 (size:>1GB | seeders:>5)",
     ] {
-        assert_eq!(cut(q, false), 20, "{q}");
+        assert!(cut(q), "{q}");
     }
-    // Two clauses add alike in either order, whatever they cost.
-    let either = "seeders:>3 (size:>1GB | seeders:>5)";
-    for q in ["alpha", "web-dl", "\"alpha bravo\""] {
-        assert_eq!(cut(&format!("{q} {either}"), false), 20, "{q}");
-    }
-    assert_eq!(cut("runs golfs size:>1GB", true), 20);
-    // Three don't, where one is a union.
-    for q in [
-        "alpha bravo seeders:>3 (size:>1GB | seeders:>5)",
-        "alpha seeders:>3 type:movie,tv (size:>1GB | seeders:>5)",
-        "\"alpha bravo\" type:movie,tv verified:yes,imported (size:>1GB | seeders:>5)",
-        "the web-dl x264 seeders:6..8",
-        "264 ext:flac,mp3 size:>1GB hidden:false",
-    ] {
-        assert_eq!(cut(q, false), 1, "{q}");
-    }
-    assert_eq!(cut("runs golfs the size:>1GB", true), 1);
-    // Without a column to check, only a phrase is.
-    assert_eq!(cut("\"alpha bravo\" type:movie", false), 20);
-    assert_eq!(cut("alpha type:movie", false), 1);
     for q in [
         "",
-        "size:>1GB",
+        "alpha",
+        "alpha size:>1GB",
         "\"alpha bravo\" carol",
         "\"alpha bravo\" \"bravo carol\"",
         "\"alpha bravo\" al*",
@@ -513,12 +463,10 @@ fn a_phrase_or_words_beside_cheap_clauses_are_scanned_in_pieces() {
         "\"alpha bravo\" OR carol",
         "\"alpha bravo\" -carol",
         "\"alpha bravo\" type:movie,tv,music",
-        "alpha file:(carol)",
-        "alpha OR bravo",
-        "alpha name:bravo size:>1GB",
-        "alpha type:movie,tv,music size:>1GB",
+        // Three don't, where one is a union.
+        "\"alpha bravo\" type:movie,tv verified:yes,imported (size:>1GB | seeders:>5)",
     ] {
-        assert_eq!(cut(q, false), 1, "{q}");
+        assert!(!cut(q), "{q}");
     }
 }
 
@@ -527,7 +475,7 @@ fn a_phrase_or_words_beside_cheap_clauses_are_scanned_in_pieces() {
 #[test]
 fn pieces_cover_a_segment() {
     let index = SearchIndex::in_memory().unwrap();
-    for q in ["\"alpha bravo\"", "alpha size:>1GB", "al*"] {
+    for q in ["\"alpha bravo\"", "al*"] {
         let node = crate::parse(q).unwrap();
         for docs in [1, 7, 100, u32::MAX] {
             let pieces = index

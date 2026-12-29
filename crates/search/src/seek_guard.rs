@@ -163,129 +163,6 @@ impl GuardWeight {
     }
 }
 
-/// A clause that, within a range ([`Within`]), holds only its matches
-/// there: before the range its scorer stands on the first one in it, and
-/// past the range it has ended.
-///
-/// One such clause bounds the conjunction it's in. Tantivy looks for the
-/// next document all clauses share however far it is, and two common words
-/// that never meet again would have each piece of a segment read on to the
-/// segment's end. Without a range, or with one that is the whole segment,
-/// the clause's own scorer is used as it is.
-#[derive(Debug)]
-pub(crate) struct Fence(Box<dyn Query>);
-
-impl Fence {
-    pub(crate) fn new(clause: Box<dyn Query>) -> Fence {
-        Fence(clause)
-    }
-
-    /// The clause it holds.
-    pub(crate) fn clause(&self) -> &dyn Query {
-        self.0.as_ref()
-    }
-}
-
-impl Clone for Fence {
-    fn clone(&self) -> Fence {
-        Fence(self.0.box_clone())
-    }
-}
-
-impl Query for Fence {
-    fn weight(&self, scoring: EnableScoring<'_>) -> tantivy::Result<Box<dyn Weight>> {
-        Ok(Box::new(FenceWeight(self.0.weight(scoring)?)))
-    }
-
-    fn query_terms<'a>(&'a self, visitor: &mut dyn FnMut(&'a Term, bool)) {
-        self.0.query_terms(visitor);
-    }
-}
-
-struct FenceWeight(Box<dyn Weight>);
-
-impl Weight for FenceWeight {
-    fn scorer(&self, reader: &SegmentReader, boost: Score) -> tantivy::Result<Box<dyn Scorer>> {
-        let inner = self.0.scorer(reader, boost)?;
-        let whole = 0..reader.max_doc();
-        match within() {
-            Some(bounds) if bounds.docs != whole && !inner.is::<EmptyScorer>() => {
-                let mut s = Fenced {
-                    doc: 0,
-                    end: bounds.docs.end,
-                    inner,
-                };
-                s.seek(bounds.docs.start);
-                Ok(Box::new(s))
-            }
-            _ => Ok(inner),
-        }
-    }
-
-    fn explain(&self, reader: &SegmentReader, doc: DocId) -> tantivy::Result<Explanation> {
-        self.0.explain(reader, doc)
-    }
-}
-
-/// A scorer that ends at `end`. It stands where `inner` does, or on
-/// `TERMINATED`.
-struct Fenced {
-    inner: Box<dyn Scorer>,
-    doc: DocId,
-    end: DocId,
-}
-
-impl Fenced {
-    #[inline(always)]
-    fn at(&mut self, doc: DocId) -> DocId {
-        self.doc = if doc < self.end { doc } else { TERMINATED };
-        self.doc
-    }
-}
-
-impl DocSet for Fenced {
-    fn advance(&mut self) -> DocId {
-        if self.doc == TERMINATED {
-            return TERMINATED;
-        }
-        let doc = self.inner.advance();
-        self.at(doc)
-    }
-
-    fn seek(&mut self, target: DocId) -> DocId {
-        if target >= self.end || self.doc == TERMINATED {
-            return self.at(TERMINATED);
-        }
-        // Behind it, or on it: `inner` needn't take that.
-        let doc = self.inner.doc();
-        let doc = if doc < target {
-            self.inner.seek(target)
-        } else {
-            doc
-        };
-        self.at(doc)
-    }
-
-    fn doc(&self) -> DocId {
-        self.doc
-    }
-
-    /// The whole segment's, as [`Ranged::size_hint`].
-    fn size_hint(&self) -> u32 {
-        self.inner.size_hint()
-    }
-
-    fn cost(&self) -> u64 {
-        self.inner.cost()
-    }
-}
-
-impl Scorer for Fenced {
-    fn score(&mut self) -> Score {
-        self.inner.score()
-    }
-}
-
 /// What [`GuardWeight::ranged`] builds: nothing in the segment (its
 /// `EmptyScorer`, which `BooleanWeight` recognises), or a scorer.
 enum Phrase {
@@ -316,9 +193,9 @@ fn within() -> Option<Bounds> {
     WITHIN.with(|w| w.borrow().clone())
 }
 
-/// Until dropped, a phrase scorer or a [`Fence`]'s built on this thread
-/// holds only the matches in a range, never looks past its end, and a phrase's ends early
-/// once a token stops. So **a pass that uses this checks its token after its
+/// Until dropped, a phrase scorer built on this thread holds only the
+/// matches in a range, never looks past its end, and ends early once a
+/// token stops. So **a pass that uses this checks its token after its
 /// last document**: one that ended early must not pass for a whole one.
 /// Like [`crate::prefix::Stop`], it's per thread because a compiled query
 /// outlives the pass, and it must be dropped on the thread that made it.
@@ -756,78 +633,6 @@ mod tests {
                     .filter(|d| !excluded.contains(d))
                     .collect();
                 assert_eq!(matches(&index, &both), expected, "{word} -\"{words}\"");
-            }
-        }
-    }
-
-    /// Two words that share no document from the third on: a piece past it
-    /// reads nothing past its own end, so it ends there. What a range holds is what the conjunction
-    /// matches there, scored alike.
-    #[test]
-    fn a_fenced_conjunction_stays_in_its_range() {
-        let mut schema = Schema::builder();
-        let body = schema.add_text_field("body", TEXT);
-        let index = Index::create_in_ram(schema.build());
-        let mut w: IndexWriter<TantivyDocument> =
-            index.writer_with_num_threads(1, 15 << 20).unwrap();
-        for i in 0..2_000 {
-            let text = match i {
-                0..3 | 1_500 => "a b",
-                i if i % 2 == 0 => "a",
-                _ => "b b",
-            };
-            w.add_document(doc!(body => text)).unwrap();
-        }
-        w.commit().unwrap();
-        let searcher = index.reader().unwrap().searcher();
-        let reader = searcher.segment_reader(0);
-        let term = |w| -> Box<dyn Query> {
-            let term = Term::from_field_text(body, w);
-            Box::new(TermQuery::new(term, IndexRecordOption::WithFreqs))
-        };
-        let both = |a, b| {
-            BooleanQuery::intersection(vec![a, b])
-                .weight(EnableScoring::enabled_from_searcher(&searcher))
-                .unwrap()
-        };
-        let walk = |mut s: Box<dyn Scorer>, from| {
-            let mut out = Vec::new();
-            if s.doc() < from {
-                s.seek(from);
-            }
-            while s.doc() != TERMINATED {
-                out.push((s.doc(), s.score().to_bits()));
-                s.advance();
-            }
-            out
-        };
-        let all = walk(both(term("a"), term("b")).scorer(reader, 1.0).unwrap(), 0);
-        assert_eq!(all.len(), 4);
-        let token = CancelToken::new();
-        for (a, b) in [("a", "b"), ("b", "a")] {
-            let fenced = both(Box::new(Fence::new(term(a))), term(b));
-            for docs in [
-                0..2_000,
-                0..1,
-                1..3,
-                3..1_500,
-                2..1_501,
-                1_500..2_000,
-                1_501..2_000,
-            ] {
-                let _within = Within::on_this_thread(docs.clone(), &token);
-                let got = walk(fenced.scorer(reader, 1.0).unwrap(), docs.start);
-                let want: Vec<_> = all.iter().filter(|(d, _)| docs.contains(d)).collect();
-                assert_eq!(got.iter().collect::<Vec<_>>(), want, "{a} {docs:?}");
-                // By itself, it never stands outside.
-                let alone = Fence::new(term(a));
-                let alone = alone
-                    .weight(EnableScoring::enabled_from_searcher(&searcher))
-                    .unwrap();
-                let mut s = alone.scorer(reader, 1.0).unwrap();
-                assert!(docs.contains(&s.doc()), "{a} {docs:?}: {}", s.doc());
-                assert_eq!(s.seek(docs.end), TERMINATED);
-                assert_eq!((s.doc(), s.advance()), (TERMINATED, TERMINATED));
             }
         }
     }

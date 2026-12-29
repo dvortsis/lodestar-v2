@@ -1470,6 +1470,7 @@ placement:
   - X-search-one-pass
   - X-total-one-rule
   - X-search-headroom
+  - X-search-plain-scan
 unplaced_workstream: ws-small
 pinned:
   X-required-web-checks: ws-small

@@ -27,7 +27,7 @@ use crate::query::{
 };
 use crate::regex_verify::{Kept, ScopeItem, holds_regex};
 use crate::schema::{Fields, NAME_BOOST, PATH_BOOST, STEM_SCORE, TITLE_BOOST, share_field};
-use crate::seek_guard::{Fence, SeekGuard};
+use crate::seek_guard::SeekGuard;
 use crate::tokenizer::{self, Tok, TokKind};
 
 type Q = Box<dyn Query>;
@@ -621,7 +621,7 @@ pub(crate) fn compile(node: &Node, f: &Cx<'_>, now: i64) -> Parts {
     };
     let keep = usize::from(!rest.iter().any(drives)).min(ranges.len());
     rest.extend(&ranges[..keep]);
-    let filters: Vec<FastRange> = ranges[keep..]
+    let filters = ranges[keep..]
         .iter()
         .chain(&checked)
         .map(|n| fast_range(n, f, now).expect("liftable"))
@@ -650,18 +650,7 @@ pub(crate) fn compile(node: &Node, f: &Cx<'_>, now: i64) -> Parts {
                 word,
             } => {
                 if let Some((m, boost)) = any_word(word, f) {
-                    let at = clauses.len();
                     push_must(&mut clauses, m);
-                    // The first word keeps a scan of part of a segment
-                    // there, which only words with a check beside them
-                    // have (`Pieces::of`, `lease/scan.rs`).
-                    if !filters.is_empty()
-                        && boosts.is_empty()
-                        && let Some((Occur::Must, q)) = clauses.get_mut(at)
-                    {
-                        let clause = std::mem::replace(q, Box::new(EmptyQuery));
-                        *q = Box::new(Fence::new(clause));
-                    }
                     boosts.push((Occur::Should, boost));
                 }
             }

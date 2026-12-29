@@ -2056,7 +2056,7 @@ impl SearchIndex {
             key.push_str(&format!("={ids:?}"));
         }
         cancel.check()?;
-        let pieces = Pieces::of(node, query.as_ref(), self.sort_piece, !filters.is_empty());
+        let pieces = Pieces::of(node, query.as_ref(), self.sort_piece);
         Ok(Compiled {
             query,
             filters,
