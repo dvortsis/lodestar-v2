@@ -69,6 +69,10 @@ use std::time::{Duration, Instant, SystemTime};
 #[path = "watch_index.rs"]
 mod index;
 
+#[cfg(test)]
+#[path = "watch_floor_tests.rs"]
+mod floor_tests;
+
 use lodestar_log::{Count, log_event};
 use lodestar_pipeline::local_torrent::{Closed, MAX_BYTES, Outcome, Uploads};
 use tokio::sync::watch;
