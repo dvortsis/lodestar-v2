@@ -728,6 +728,7 @@ placement:
   - X-vs-bitmagnet-inputs
   - X-run-sheet-guard
   - X-cmp-ready
+  - X-cut-ready
   - X-update-notice-guide
   - X-update-failure-words
   - X-update-outcomes
@@ -1746,7 +1747,7 @@ conditions:
   owner-m6-manual:
     met: false
     who: you
-    label: 'You install the 1.0 release candidate from the Windows MSI by hand and approve its signing; the Root session does the Unraid install (M6 Q14; on the 1.0 RC by your D1, §2.93; §2.113)'
+    label: 'You install the 1.0 release candidate from the Windows MSI by hand and approve its signing, and install it on Unraid from the app template (M6 Q14; on the 1.0 RC by your D1, §2.93; docs/operations/release-day.md)'
   owner-pk-nightly-host:
     met: true
     who: you
@@ -2581,7 +2582,7 @@ owner_queue:
   when: Any time; the advisories before the fixes ship
 - n: 47
   type: action
-  action: 'On Windows, install the 1.0 release candidate from the MSI by hand and say whether its signing looks right (M6 Q14). The Root session does the Unraid install from the app template (the runner''s call, §2.113). The runner gives you the steps when the candidate is tagged'
+  action: 'On Windows, install the 1.0 release candidate from the MSI by hand and say whether its signing looks right (M6 Q14). Install it on Unraid from the app template too, with the steps in docs/operations/release-day.md: no session of the present runner can reach that server (the runner''s call of 2026-12-29, in place of its earlier one in §2.113). The runner tells you when the candidate is out'
   unblocks: The M6 exit gate (G-m6), and with it the 1.0 tag
   when: After you tag v1.0.0-rc.1
 - n: 52

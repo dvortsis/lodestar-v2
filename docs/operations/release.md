@@ -26,6 +26,41 @@ The times are v0.6.1's. Approval 1 can be given about 2 minutes after the tag, a
 
 **The nightly** has no draft. Its images wait until the package jobs have ended, 5 to 30 minutes later than before (measured on three nightlies; it depends on how busy the runners are), and go out whatever the packages came to. The smoke test and the arm64 build must still pass. It uses the `nightly` environment.
 
+## Cutting the release line
+
+From `main` to the first candidate, in this order. It's written for 1.0; for another version, change the numbers. Which tests then run on the candidate, and in what order, is in [v1-gates.md](v1-gates.md).
+
+| | Who | What |
+|---|---|---|
+| 1 | runner | Checks that everything R-v1-cut waits for is merged, and names **the cut commit:** a commit of `main` whose four checks and heavy jobs passed, still at version 1.0.0. Lists what changed on the crawl's path since the qualified commit ([how](crawler-qual/README.md#after-a-pass-the-runner)). |
+| 2 | runner | Has testerbox's session pause the bench loop by hand. Step 3 queues a benchmark, which the runner cancels: G-v1-10m counts only on the candidate. |
+| 3 | **owner** | **Creates `release/v1.0` at that commit,** with the block in [release-day.md](release-day.md#before-the-candidate-create-the-release-line). |
+| 4 | runner | Takes `main` to 1.1.0 on the same day (step 1 of "Before the tag"). Not before 3: the cut commit has to say 1.0.0. |
+| 5 | a session | Opens **the release pull request** against `release/v1.0`, with everything in the list below, on a branch named `slice/…`. |
+| 6 | runner | Reviews it. On its head, starts the long checks that need no candidate ([which](v1-gates.md#the-order-of-the-days)): a fault found now doesn't cost a version number. |
+| 7 | a session | Runs `release_ready.py v1.0.0-rc.1 <head>` until it says **READY, once the line is moved**. |
+| 8 | **owner** | Runs the script for `v1.0.0-rc.1`, gives approvals 1 to 3 and rejects the fourth ([the rehearsal](release-day.md#the-rehearsal-v100-rc1)). |
+
+**One pull request, not several.** Nobody merges into the line: the owner's script moves it to the pull request's head. Two pull requests would need the owner twice.
+
+**What it holds:**
+- **The pins:** `python3 .github/scripts/set_version.py 1.0.0 --release`. The version is 1.0.0 already, so only the Unraid templates change.
+- **`docs/releases/v1.0.0.update.json`,** from [the draft](v1-gates.md#the-update-metadata). Without it `v1.0.0-rc.1` is refused.
+- **The Legal Notice's "Applies to" line,** [in the runner's wording](v1-gates.md#the-legal-notices-line), in both copies, with the notice's new fingerprint in `crates/api/src/legal.rs`, and the status line of `docs/legal/operator-guidance.md`. The notice is compiled in, so a candidate without it isn't what 1.0.0 will be.
+- **M8-DOC-3b-5,** the guide's and the README's version text. `set_version.py` lists the places.
+- **M8-DOC-4,** the README's lockups and `docs/releases/v1.0.0.md`. A candidate isn't refused without the release text, but the final version is.
+
+**With all of it in the candidate, `v1.0.0` can go on the candidate's own commit:** what was tested is what's released, and the check says plain READY. Any later change, even to a text, needs one more pull request and another move of the line.
+
+**What a session can't do here.** GitHub's ruleset "release branches" lets only the repository's admin role create, move or delete a line. Sessions use the owner's login, so GitHub wouldn't stop one: `.claude/hooks/merge-guard.sh` does, for the runner too. A session can open pull requests against the line and start workflows on it, except `release.yml`.
+
+**What a push to the line starts,** its creation included:
+- **Bench 10M,** on testerbox. It waits at most 24 hours for the machine, then GitHub drops it. The run of a newer push waits behind it, so the runner cancels the one from the older commit. The one that counts, on the candidate, the runner starts by hand when testerbox is free.
+- **Soak screen,** up to 90 minutes on GitHub: an early warning, not a gate. Any branch under `release/` starts it, which is why the pull request's branch isn't named that.
+- **Runner guard.**
+
+`CI`, `Web` and `E2E` don't run on a push to the line. They run on the pull request, or by hand.
+
 ## Before the tag
 
 An agent session does steps 1 to 3. The owner does step 4, only after the check says READY.
