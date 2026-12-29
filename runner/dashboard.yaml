@@ -728,6 +728,7 @@ placement:
   - X-vs-bitmagnet-inputs
   - X-run-sheet-guard
   - X-cmp-ready
+  - X-cut-ready
   - X-update-notice-guide
   - X-update-failure-words
   - X-update-outcomes

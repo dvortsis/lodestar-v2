@@ -7,6 +7,27 @@ One page to follow on the day of a release, and for its rehearsal. What each ste
 - **You can stop at any point before approval 3.** Until then nothing is released. But the tag uses up the version number: **after the script, stopping means that the next try needs a new number.**
 - **You can also wait.** All four approvals have to be given within 14 days of the tag.
 
+## Before the candidate: create the release line
+
+Once for 1.0, some hours or a day before the rehearsal. It takes two minutes. It makes the branch `release/v1.0` from one commit of `main`. It releases nothing and uses up no version number.
+
+The runner tells you when, and sends this block with the commit filled in. Paste it into PowerShell:
+
+```powershell
+$commit = '<the commit from the runner>'
+$folder = Join-Path $env:TEMP "lodestar-line-$(Get-Random)"
+git clone --quiet --no-checkout https://github.com/dvortsis/lodestar-v2 $folder
+git -C $folder merge-base --is-ancestor $commit origin/main
+if ($LASTEXITCODE -ne 0) { 'STOP: that commit is not on main. Nothing was changed.' }
+else { git -C $folder push '--force-with-lease=refs/heads/release/v1.0:' origin "${commit}:refs/heads/release/v1.0" }
+```
+
+**What you should see:** a line with `[new branch]` that ends in `release/v1.0`. Tell the runner.
+
+**If it says `STOP`, `rejected` or `stale info`,** nothing has changed. Send the runner that line. `stale info` means that the branch exists already with another commit.
+
+Don't delete or move the branch afterwards. The rest of this page does that part.
+
 ## The values for the day
 
 A session fills these in and sends them to you. Its check (`release_ready.py`) prints them, and must end with **READY** or **READY, once the line is moved**. The *release line* is the branch a version is released from, such as `release/v1.0`.
@@ -111,11 +132,11 @@ These tests need the candidate and run on testerbox, the PC that only runs tests
 | Test | Takes about |
 |---|---|
 | The 24-hour Linux test and the crawl, measured again: one run for both, with an hour of warm-up and a leak test before and after | About 26 hours |
-| The comparison with bitmagnet, the program Lodestar has to beat | 1 day |
-| The 10M benchmark and the search-quality run | 1 day together (an estimate, to be measured in the rehearsal) |
+| The comparison with bitmagnet, the program Lodestar has to beat, with the search-quality figures | 3 to 15 hours |
+| The 10M benchmark | Under 1½ hours, or 4 to 6 if its library has to be built again |
 | Reserve, for one run that has to be repeated | 1 day |
 
-- **Together:** about 3 days, or 4 with the reserve.
+- **Together:** about 1½ to 2 days, or 3 with the reserve. The whole plan is in [v1-gates.md](v1-gates.md#the-order-of-the-days).
 - **At the same time, on other machines:** the Windows test (about 26 hours, [its page](../soak/v1-windows.md)), a first-time installation by someone who follows only the guide, and the installation on Unraid. They add no days.
 - **Yours:** on Windows, installing the candidate from its MSI by hand, and saying which PC the Windows test runs on. On testerbox, only a new VPN login, if the connection was lost for long. A session does the installation on Unraid.
 - **If a test finds something that must be fixed,** there's a second candidate, `v1.0.0-rc.2`, and the tests it affects run again.
