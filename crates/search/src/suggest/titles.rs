@@ -371,7 +371,10 @@ impl TitleSet {
                 })
                 .collect();
         }
-        let mut found: Vec<(u32, Vec<u8>)> = Vec::new();
+        // The best so far, best first. Titles come in key order, so one
+        // that ties goes after those it ties with, and has to beat the
+        // last once the list is full.
+        let mut best: Vec<(u32, Vec<u8>)> = Vec::with_capacity(limit.min(SCAN_CAP) + 1);
         let mut stream = self.fst.range().ge(prefix.as_bytes()).into_stream();
         let mut scanned = 0;
         while let Some((key, packed)) = stream.next() {
@@ -380,14 +383,17 @@ impl TitleSet {
             }
             scanned += 1;
             let n = visible(packed, combo);
-            if n > 0 {
-                found.push((n, key.to_vec()));
+            let full = best.len() >= limit;
+            if n == 0 || full && best.last().is_some_and(|w| w.0 >= n) {
+                continue;
             }
+            if full {
+                best.pop();
+            }
+            let at = best.partition_point(|b| b.0 >= n);
+            best.insert(at, (n, key.to_vec()));
         }
-        found.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        found
-            .into_iter()
-            .take(limit)
+        best.into_iter()
             .filter_map(|(count, key)| {
                 let at = key.iter().position(|b| *b == 0)?;
                 Some(Title {
@@ -1703,6 +1709,7 @@ mod tests {
         );
         assert!(got("the darkest ", PLAIN).is_empty());
         assert!(s.lookup("", PLAIN, 10).is_empty());
+        assert!(s.lookup("the dar", PLAIN, 0).is_empty());
     }
 
     #[test]
@@ -1742,6 +1749,7 @@ mod tests {
         assert!(s.memory_bytes() > s.fst.as_fst().size());
         // A narrow prefix scans.
         assert_eq!(s.lookup("beta 4", PLAIN, 20).len(), 11);
+        assert!(s.lookup("alpha", PLAIN, 0).is_empty());
         s.big.clear();
         assert_eq!(s.lookup("beta 4", PLAIN, 20).len(), 11);
     }
