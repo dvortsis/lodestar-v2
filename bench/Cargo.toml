@@ -29,6 +29,10 @@ lodestar-sources.workspace = true
 lodestar-store.workspace = true
 # The scrape soak runs against the in-process fake trackers.
 lodestar-tracker-scrape = { workspace = true, features = ["testing"] }
+# `search-bench` allocates as the server does (X-bench-10m-honest), and the
+# memory examples measure it. `extended`: `stats_json`, for
+# `examples/mem-cheap.rs`'s committed bytes.
+mimalloc = { version = "0.1", default-features = false, features = ["extended"] }
 rand = "0.10.3"
 rand_chacha = "0.10.0"
 # The 10M dataset manifest and JSON report (M8-PERF-1).
@@ -55,8 +59,6 @@ lodestar-peer-wire.workspace = true
 # real ingest path.
 lodestar-sources-plugins = { workspace = true, features = ["testing"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "test-util"] }
-# `extended`: `stats_json`, for `examples/mem-cheap.rs`'s committed bytes.
-mimalloc = { version = "0.1", default-features = false, features = ["extended"] }
 # `examples/mem-merge.rs` (X-merge-policy) builds the search writers itself
 # to set their merge policy; the same version and features as the search
 # crate, so nothing new is compiled.

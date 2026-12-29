@@ -370,15 +370,35 @@ pub fn open_or_build(
 /// writes one: for a run as root (`--drop-caches`), so it can't leave
 /// root-owned files that later runs without root can't replace.
 pub fn open_built(dir: &Path, key: Key) -> Result<Dataset, Box<dyn std::error::Error>> {
-    let first = "build it first without root (the same command without --drop-caches)";
+    open_finished(
+        dir,
+        key,
+        "build it first without root (the same command without --drop-caches)",
+    )
+}
+
+/// [`open_built`] for any run that must not build (`search-bench
+/// --built-only`): `first` ends the error, and says what to do instead.
+pub fn open_finished(
+    dir: &Path,
+    key: Key,
+    first: &str,
+) -> Result<Dataset, Box<dyn std::error::Error>> {
     let (phase, totals) = match check(dir, key) {
         Ok(Some(found)) => found,
         Ok(None) => return Err(format!("no dataset at {}: {first}", dir.display()).into()),
         Err(e) => return Err(format!("{e}: {first}").into()),
     };
-    let index_path = lodestar_search::index_dir(&dir.join("index"));
-    if phase != "complete" || !index_path.is_dir() {
+    if phase != "complete" {
         return Err(format!("the dataset at {} isn't finished: {first}", dir.display()).into());
+    }
+    let index_path = lodestar_search::index_dir(&dir.join("index"));
+    if !index_path.is_dir() {
+        return Err(format!(
+            "the dataset at {} has no index in this build's format: {first}",
+            dir.display()
+        )
+        .into());
     }
     verify_index(&index_path, key)?;
     Ok(Dataset {
@@ -488,6 +508,8 @@ pub fn build_until(
     }
     store.checkpoint()?;
     if !done(&phase, "indexed") {
+        // Here, so that a removal a crash cut short is taken up again.
+        remove_other_indexes(&dir.join("index"), &index_path)?;
         let index = lodestar_search::SearchIndex::open(&index_path)?;
         index_all(&mut store, &index, log)?;
         if step(&mut phase, "indexed", &totals)? {
@@ -512,6 +534,57 @@ pub fn build_until(
         totals,
         built_now: true,
     })
+}
+
+/// Removes the index folders of other search schemas and tokenizers
+/// (`v<n>-t<n>`) under `root`, all but `keep`: nothing opens them again, yet
+/// they'd take their gigabytes of the disk, be copied with every
+/// [`scratch`], and count in the digest line. Anything else is left alone.
+fn remove_other_indexes(root: &Path, keep: &Path) -> std::io::Result<()> {
+    let entries = match std::fs::read_dir(root) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        other => other?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        let ours = entry.file_name().to_str().is_some_and(is_index_dir);
+        if ours && entry.file_type()?.is_dir() && entry.path() != keep {
+            std::fs::remove_dir_all(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes the title lists under `root`'s index folders. A run builds one
+/// beside the index it suggests from and removes it when it ends; one that
+/// was killed leaves it, until the index is next opened. It's no part of the
+/// dataset, and left there it would count in the digest line, so an intact
+/// library would seem to be another one.
+fn remove_title_sets(root: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(root)? {
+        let entry = entry?;
+        if entry.file_name().to_str().is_some_and(is_index_dir) && entry.file_type()?.is_dir() {
+            let titles = entry.path().join(TITLES);
+            // Never through a link: that isn't one of ours, and the digest
+            // refuses it.
+            if std::fs::symlink_metadata(&titles).is_ok_and(|m| m.is_dir()) {
+                std::fs::remove_dir_all(titles)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The folder a search index keeps its title list in (`TITLES_DIR` of
+/// `lodestar_search`).
+pub(crate) const TITLES: &str = "titles";
+
+/// Whether `name` is one [`lodestar_search::index_dir`] gives: `v10-t2`.
+fn is_index_dir(name: &str) -> bool {
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    name.strip_prefix('v')
+        .and_then(|rest| rest.split_once("-t"))
+        .is_some_and(|(schema, tokenizer)| number(schema) && number(tokenizer))
 }
 
 /// Fails unless the index at `path` holds every torrent of `key`.
@@ -995,7 +1068,8 @@ impl fmt::Display for NoDigest {
 /// The line `bench/datasets/10m.digest` holds for the finished dataset in
 /// `dir`: its key, the store schema and [`content_sha256`] (X-sec-S5-08-09).
 /// Bench 10M reuses a dataset only when this line equals the committed one.
-/// It opens the store read-only and writes nothing of the dataset's.
+/// It opens the store read-only and changes nothing of the dataset's. It
+/// removes only title lists a killed run left ([`remove_title_sets`]).
 pub fn digest_line(dir: &Path, key: Key) -> Result<String, NoDigest> {
     let phase = match check(dir, key) {
         Ok(Some((phase, _))) => phase,
@@ -1016,6 +1090,12 @@ pub fn digest_line(dir: &Path, key: Key) -> Result<String, NoDigest> {
             dir.display()
         )));
     }
+    remove_title_sets(&dir.join("index")).map_err(|e| {
+        NoDigest::Unusable(format!(
+            "a title list left in the dataset at {} can't be removed: {e}",
+            dir.display()
+        ))
+    })?;
     let sha = content_sha256(dir).map_err(|e| {
         NoDigest::Unusable(format!(
             "the dataset at {} can't be read: {e}",
@@ -1333,8 +1413,22 @@ pub struct Row {
     pub unit: &'static str,
     /// Passes when `value <= budget`.
     pub budget: Option<f64>,
+    /// Who set `budget`: [`SPEC`], [`RUNNER`] or a plan's name. `None`
+    /// where the tool doesn't say.
+    pub limit_from: Option<&'static str>,
+    /// A tighter figure to read the value against. Never gated.
+    pub wanted: Option<f64>,
+    /// What else a reader must know of the figure, a passing one too: the
+    /// queries that were cut short.
+    pub note: Option<String>,
     pub status: Status,
 }
+
+/// [`Row::limit_from`]: architecture §3 sets the limit.
+pub const SPEC: &str = "§3";
+/// [`Row::limit_from`]: the build runner set it, against regressions; §3
+/// has no figure for the row.
+pub const RUNNER: &str = "runner";
 
 impl Row {
     /// A value against an upper bound (`None`: reported only).
@@ -1359,6 +1453,9 @@ impl Row {
             value: Some(value),
             unit,
             budget,
+            limit_from: None,
+            wanted: None,
+            note: None,
             status,
         }
     }
@@ -1377,8 +1474,25 @@ impl Row {
             value: None,
             unit,
             budget,
+            limit_from: None,
+            wanted: None,
+            note: None,
             status,
         }
+    }
+
+    /// The row with who set its limit, and the figure wanted, if any.
+    pub fn limited(self, from: &'static str, wanted: Option<f64>) -> Row {
+        Row {
+            limit_from: Some(from),
+            wanted,
+            ..self
+        }
+    }
+
+    /// The row with a note.
+    pub fn noted(self, note: Option<String>) -> Row {
+        Row { note, ..self }
     }
 
     fn to_json(&self) -> Value {
@@ -1396,6 +1510,9 @@ impl Row {
             "value": self.value,
             "unit": self.unit,
             "budget": self.budget,
+            "limit_from": self.limit_from,
+            "wanted": self.wanted,
+            "note": self.note,
             "status": status,
             "reason": reason,
         })
@@ -1543,35 +1660,9 @@ pub fn git() -> Value {
     json!({ "rev": rev, "dirty": dirty })
 }
 
-/// The process's resident set (Linux; `None` elsewhere), including
-/// memory-mapped file pages such as the index's.
-pub fn rss() -> Option<u64> {
-    status_bytes("VmRSS:")
-}
-
-/// The process's resident anonymous memory (Linux; `None` elsewhere):
-/// the heap and stacks without file-backed pages. What steady-state RSS
-/// gates, as CR-0's acceptance does.
-pub fn rss_anon() -> Option<u64> {
-    status_bytes("RssAnon:")
-}
-
-fn status_bytes(field: &str) -> Option<u64> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    let kb: u64 = status
-        .lines()
-        .find_map(|l| l.strip_prefix(field))?
-        .trim()
-        .trim_end_matches("kB")
-        .trim()
-        .parse()
-        .ok()?;
-    Some(kb * 1024)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::inside;
+    use super::{inside, is_index_dir};
     use std::path::Path;
 
     #[test]
@@ -1600,6 +1691,25 @@ mod tests {
             "a `..` that leaves it"
         );
         assert!(!inside(root.path(), &data), "its parent");
+    }
+
+    #[test]
+    fn only_an_index_folders_name_is_one() {
+        let ours = lodestar_search::index_dir(Path::new("index"));
+        assert!(is_index_dir(ours.file_name().unwrap().to_str().unwrap()));
+        assert!(is_index_dir("v9-t12"));
+        for other in [
+            "",
+            "v",
+            "v10",
+            "v10-t",
+            "v-t3",
+            "v10-t2.bak",
+            "vx-t3",
+            "10-t3",
+        ] {
+            assert!(!is_index_dir(other), "{other}");
+        }
     }
 
     #[test]

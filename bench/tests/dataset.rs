@@ -299,6 +299,69 @@ fn an_index_rebuild_cut_short_resumes() {
     assert_eq!(docs, N);
 }
 
+/// Another search schema or tokenizer names another index folder. A run
+/// that may build indexes the kept store again, removes the old folder and
+/// nothing else, and so changes the digest line: once that line is
+/// committed, the next run finds a match and reuses the library as it is. A
+/// run that may not build (`--built-only`) refuses it untouched.
+#[test]
+fn an_index_format_change_reindexes_once_then_is_reused() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("d");
+    let key = Key::new(7, N);
+    let ds = build(&dir, key);
+    let index = lodestar_search::index_dir(&ds.index_root());
+    // The library as a build with another format left it.
+    let old = ds.index_root().join("v1-t1");
+    std::fs::rename(&index, &old).unwrap();
+    let notes = ds.index_root().join("notes");
+    std::fs::create_dir(&notes).unwrap();
+    let store = dataset::digest(&ds.db()).unwrap();
+    let committed = root.path().join("10m.digest");
+    let expect = ["--expect", committed.to_str().unwrap()];
+    let commit = || {
+        let line = dataset::digest_line(&dir, key).unwrap();
+        std::fs::write(&committed, format!("{line}\n")).unwrap();
+        line
+    };
+    let before = commit();
+    assert_eq!(digest_tool(&dir, &expect).status.code(), Some(0));
+
+    // Never built where it may not be, and nothing changed.
+    let why = dataset::open_finished(&dir, key, "build it").unwrap_err();
+    assert!(
+        why.to_string().contains("no index in this build's"),
+        "{why}"
+    );
+    let json = root.path().join("search.json");
+    let run = search_bench(&dir, &json, &["--built-only"]);
+    assert_eq!(run.status.code(), Some(1));
+    let r = report(&json);
+    let reason = row(&r, "run")["reason"].as_str().unwrap();
+    assert!(reason.contains("run size-report on it first"), "{reason}");
+    assert_eq!(dataset::digest_line(&dir, key).unwrap(), before);
+
+    // Indexed again from the kept store, without the old folder.
+    let again = build(&dir, key);
+    assert!(again.built_now);
+    assert!(index.is_dir() && !old.exists(), "one index folder is left");
+    assert!(notes.is_dir(), "only index folders are removed");
+    assert_eq!(
+        dataset::digest(&ds.db()).unwrap(),
+        store,
+        "the store is kept"
+    );
+    assert_eq!(digest_tool(&dir, &expect).status.code(), Some(1));
+    let after = commit();
+    assert_ne!(after, before);
+
+    // The run after the commit reuses it as it is.
+    assert_eq!(digest_tool(&dir, &expect).status.code(), Some(0));
+    assert!(!build(&dir, key).built_now);
+    assert!(!dataset::open_finished(&dir, key, "").unwrap().built_now);
+    assert_eq!(dataset::digest_line(&dir, key).unwrap(), after);
+}
+
 /// A run as root never builds: no dataset, or an unfinished one, is an
 /// error naming the fix, and nothing is written.
 #[test]
@@ -500,6 +563,31 @@ fn the_digest_line_names_a_finished_datasets_content() {
         "measuring writes nothing"
     );
 
+    // A run killed while it had a title list open leaves it in the index's
+    // folder. It isn't the dataset's: the line stays, and the list goes.
+    let index_path = lodestar_search::index_dir(&dir.join("index"));
+    {
+        let index = lodestar_search::SearchIndex::open(&index_path).unwrap();
+        let store =
+            lodestar_store::Store::open_reader(dir.join(dataset::DB), Default::default()).unwrap();
+        index.titles().rebuild_from(&store).unwrap();
+        // Copied aside while it exists, and put back as a kill would leave it.
+        let titles = index_path.join("titles");
+        let set = std::fs::read_dir(&titles)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.is_file())
+            .expect("a title list in the index's folder");
+        let bytes = std::fs::read(&set).unwrap();
+        drop((index, store));
+        assert!(!set.exists(), "a run that ends removes its own");
+        std::fs::create_dir_all(&titles).unwrap();
+        std::fs::write(&set, bytes).unwrap();
+        assert_eq!(digest_tool(&dir, &expect).status.code(), Some(0));
+        assert!(!set.exists());
+        assert_eq!(dataset::digest_line(&dir, key).unwrap(), line);
+    }
+
     // A file under the index, or a changed manifest, is another line.
     std::fs::write(dir.join("index/extra.bin"), b"x").unwrap();
     assert_ne!(dataset::digest_line(&dir, key).unwrap(), line);
@@ -638,6 +726,19 @@ fn row<'a>(report: &'a Value, id: &str) -> &'a Value {
         .iter()
         .find(|r| r["id"] == id)
         .unwrap_or_else(|| panic!("no row {id} in {report}"))
+}
+
+/// The one memory row that's held to a limit: which one is `RSS_HELD` of
+/// `search-bench`.
+fn memory_limit(r: &Value) -> &Value {
+    let rows = r["rows"].as_array().unwrap().iter();
+    let mut held = rows.filter(|row| {
+        let id = row["id"].as_str().unwrap();
+        id.starts_with("rss.steady.") && !row["budget"].is_null()
+    });
+    let one = held.next().expect("a memory row with a limit");
+    assert!(held.next().is_none(), "one figure is held to the limit");
+    one
 }
 
 fn ids_starting(report: &Value, prefix: &str) -> usize {
@@ -787,6 +888,7 @@ fn search_bench_reports_every_row_and_leaves_the_dataset_as_built() {
         &["--nrt-rounds", "50"],
         &["--steady-secs", "60"],
         &["--drop-caches"],
+        &["--built-only"],
         &["--dataset", d, "--no-hot"],
         &["--dataset", d, "--only", "regex"],
         &["--dataset", d, "--dir", d],
@@ -800,7 +902,8 @@ fn search_bench_reports_every_row_and_leaves_the_dataset_as_built() {
     }
 
     let json = out.path().join("search.json");
-    let run = search_bench(dir.path(), &json, &[]);
+    // `--built-only` changes nothing on a finished dataset.
+    let run = search_bench(dir.path(), &json, &["--built-only"]);
     assert!(
         run.status.success(),
         "{}",
@@ -841,15 +944,58 @@ fn search_bench_reports_every_row_and_leaves_the_dataset_as_built() {
     for id in ["insights.overview.all.p95", "facets.broad-word.p95"] {
         assert!(row(&r, id)["value"].as_f64().unwrap() > 0.0, "{id}");
     }
+    // Every gated row says whose limit it is held to, and no other does.
+    for row in r["rows"].as_array().unwrap() {
+        let from = row["limit_from"].as_str();
+        assert_eq!(from.is_some(), row["budget"].is_f64(), "{row}");
+        assert!(matches!(from, None | Some("§3" | "runner")), "{row}");
+    }
+    for (id, budget, from, wanted) in [
+        ("search.word-filter.p95", 30.0, "§3", None),
+        ("search.word-file-clause.p95", 150.0, "§3", Some(30.0)),
+        ("search.api.word-file-clause.p95", 150.0, "§3", Some(30.0)),
+        ("search.broad-file-warm.p95", 150.0, "§3", None),
+        ("search.by-seeders-cold.p95", 75.0, "runner", Some(50.0)),
+        (
+            "search.api.by-trackers-cold.p95",
+            75.0,
+            "runner",
+            Some(50.0),
+        ),
+        ("search.recovery.2-words.p95", 30.0, "runner", None),
+    ] {
+        let row = row(&r, id);
+        assert_eq!(row["budget"], budget, "{id}");
+        assert_eq!(row["limit_from"], from, "{id}");
+        assert_eq!(row["wanted"].as_f64(), wanted, "{id}");
+    }
+    // The server's allocator, set up as `serve` sets it up (Linux).
+    if cfg!(target_os = "linux") {
+        let text = String::from_utf8_lossy(&run.stdout);
+        assert!(text.contains("given back after 100 ms"), "{text}");
+    }
     // Decimal: "< 1 GB" is a byte under 10⁹, in MB.
-    let budget = row(&r, "rss.steady.max")["budget"].as_f64().unwrap();
+    let held = memory_limit(&r);
+    let budget = held["budget"].as_f64().unwrap();
     assert!((999.9..1000.0).contains(&budget), "{budget}");
     // Not built by the bench's process, so measured (pass or fail).
-    let rss = row(&r, "rss.steady.max")["status"].as_str().unwrap();
+    let rss = held["status"].as_str().unwrap();
     assert!(["pass", "fail", "unavailable"].contains(&rss), "{rss}");
     if rss != "unavailable" {
-        // Mapped index pages are reported beside the gated figure.
+        // What the gated figure consists of is reported beside it.
         assert_eq!(row(&r, "rss.steady.anon")["status"], "reported");
+        let value = |id: &str| row(&r, id)["value"].as_f64().unwrap();
+        assert!(value("rss.steady.own-and-shared") >= value("rss.steady.max.own"));
+        assert!(value("rss.steady.own-and-shared") <= value("rss.steady.max"));
+        for which in ["median", "max"] {
+            let of = |part: &str| {
+                let row = row(&r, &format!("rss.steady.{which}{part}"));
+                row["value"].as_f64().unwrap()
+            };
+            let sum = of(".own") + of(".shared") + of(".files");
+            assert!((sum - of("")).abs() < 2.0, "{which}: {sum} of {}", of(""));
+            assert!(of(".files.torrent-index") > 0.0, "{which}");
+        }
     }
     // The trickle is measured, or named as starved; never a silent pass.
     let ingest = row(&r, "nrt.ingest.max")["status"].as_str().unwrap();
@@ -891,7 +1037,7 @@ fn search_bench_reports_every_row_and_leaves_the_dataset_as_built() {
         row(&r, "low_resource.switch.file_index_off")["status"],
         "unavailable"
     );
-    let budget = row(&r, "rss.steady.max")["budget"].as_f64().unwrap();
+    let budget = memory_limit(&r)["budget"].as_f64().unwrap();
     assert!((511.9..512.0).contains(&budget), "{budget}");
     assert_ne!(r["verdict"], "pass");
     assert_eq!(dataset::digest(&ds.db()).unwrap(), digest);
@@ -911,8 +1057,8 @@ fn a_run_that_builds_the_dataset_leaves_cold_start_and_rss_unmeasured() {
         String::from_utf8_lossy(&run.stderr)
     );
     let r = report(&json);
-    for id in ["cold_start.first_query", "rss.steady.max"] {
-        assert_eq!(row(&r, id)["status"], "unmeasured", "{id}");
+    for row in [row(&r, "cold_start.first_query"), memory_limit(&r)] {
+        assert_eq!(row["status"], "unmeasured", "{row}");
     }
     assert_ne!(r["verdict"], "pass");
 }

@@ -6,7 +6,7 @@ This page is for the owner. It sets up the machine that runs the 10M benchmark (
 
 ## Why a separate machine, and the risk
 
-GitHub's own runners are too small for 10M (the dataset is about 25 GB, and a build takes hours), and cloud containers varied by about ±50 % between runs. So the benchmark runs on a machine you own, registered as a **self-hosted runner**: a program on your machine that takes jobs from GitHub and runs them.
+GitHub's own runners are too small for 10M (the dataset is about 25 GB, and building it took 2 h 45 min on testerbox), and cloud containers varied by about ±50 % between runs. So the benchmark runs on a machine you own, registered as a **self-hosted runner**: a program on your machine that takes jobs from GitHub and runs them.
 
 The risk: **this repository is public, and on a personal (non-organisation) repository GitHub can't restrict a runner to one workflow.** Any workflow file that names the runner's label can send a job to your machine, and that job runs whatever code its branch contains. Four safeguards cover this (your choice, `docs/owner-decisions.md` §2.47):
 
@@ -341,13 +341,30 @@ The benchmark runs on pushes to release lines: branches named like `release/v1.0
 1. Start a runner (step 2, points 4 and 5), or let the automatic restarts start one.
 2. Open **Actions → Bench 10M → Run workflow**, keep **Branch: main**, tick **Run only the smoke step**, and select **Run workflow**.
 3. Wait a few minutes. The smoke step builds a 20,000-torrent dataset in the job's own folder, runs both tools on it, and starts the ingest benchmark once in its short form.
-4. Then start a new runner and run it again **without** the tick. A full run builds the 10M dataset on `/srv/bench`, which takes many hours (allow a day). A later run reuses it only when it matches the digest line committed in `bench/datasets/10m.digest`, and then takes a few hours. Until that file exists, every full run builds a fresh dataset. The run's summary shows the digest line of the dataset it measured; the runner commits it in a later pull request.
+4. Then start a new runner and run it again **without** the tick. This is the full run. It builds the 10M dataset on `/srv/bench` when it can't use the one that's there.
+
+**Which run to start, and how long it takes** (testerbox, a SATA disk; the first full run there was on 2026-12-28):
+
+| Run | Boxes to tick | What it does | Time |
+|---|---|---|---|
+| Smoke | **Run only the smoke step** | Proves the machine and the tools work, on 20,000 torrents | About 10 min |
+| Full, on a new dataset | none | Builds the dataset, then measures everything | 3 h 57 min (measured) |
+| Full, on the kept dataset | none | Measures everything | Under 1½ h, by the same run's figures |
+| Search only | **Run only the search speeds…** | Repeats the search part, as shipped, on the kept dataset | Under 1 h, by the same run's figures |
+
+- **A full run uses the kept dataset only when it matches the line in `bench/datasets/10m.digest`.** Otherwise it builds a new one.
+- **When the line has to change, the run's summary says so:** it has a heading **Commit this line as `bench/datasets/10m.digest`** with the exact line. The runner commits it in a pull request. Until then, every full run builds the dataset again.
+- **A new search index format changes the line too.** The run then keeps the dataset and builds only its search index again (about an hour). If the run is stopped before its step **dataset digest** has ended, the next full run builds the whole dataset again. Once the new line is committed, the next run uses it as it is.
+- **Search only never builds or deletes the dataset.** If the kept dataset doesn't match the line, or its index has another format, it stops with an error and leaves the dataset alone. Start a full run then. Don't tick both boxes: the job refuses that.
 
 **What a pass looks like:**
-- The job **bench 10M (dedicated runner)** is green.
-- The run's summary has a table with one row per report. For the full run, each verdict is **pass** or **incomplete**. Incomplete is expected for now: some rows stay unavailable until their features land. Only `ingest.json` has to say **pass**: all its limits can be judged on this machine.
+- The job **bench 10M (dedicated runner)** is green, and the summary's first line says **the rows that gate 1.0 all passed**. If some rows have no figure, the line says how many, and they're listed below it. The runner reads those.
+- The summary's table has one row per report. `size.json` and `search.json` say **pass** or **incomplete** (some rows have no figure). `ingest.json` has to say **pass**: all its limits can be judged on this machine.
+- `size-low.json` and `search-low.json` say **(reported only)**: low-resource mode doesn't gate 1.0, so any verdict there is fine.
 - The three smoke rows say **(not gated)**. The smoke `size-report` row shows **fail (not gated)** for the per-torrent size rows: 20,000 torrents are too few for those budgets. That's expected; the smoke step only proves the tools run.
-- The artifact **bench-10m-‹commit›** holds the JSON reports (`smoke-size.json`, `smoke-search.json`, `smoke-ingest.json`, and after a full run `size.json`, `size-low.json`, `search.json`, `search-low.json`, `ingest.json`). They're kept 90 days.
+- **Queries cut short,** if the summary lists any, are searches the server would have stopped at its time limit. They count at least as slow as that limit, so a row that passes with some of them still passes. The runner reads them before calling the search part done.
+- **Memory while searching** is explained in [the benchmark's sheet](v1-testerbox/bench.md#the-memory-rows).
+- The artifact **bench-10m-‹commit›** holds the JSON reports (after a search-only run just `search.json`; otherwise `smoke-size.json`, `smoke-search.json`, `smoke-ingest.json`, and after a full run `size.json`, `size-low.json`, `search.json`, `search-low.json`, `ingest.json`). They're kept 90 days.
 
 Tell the runner when the smoke run passes: that's the `bench-runner` condition the 1.0 10M gate waits for.
 
@@ -363,8 +380,10 @@ Only the dataset disk persists. A hostile job could tamper with the dataset ther
 | In the job network's check, `curl` can't resolve `github.com` | The machine's name server may be at a private address the drop rules block. Set `"dns"` in `/etc/docker/daemon.json` to a public resolver, then restart Docker. |
 | The loop's journal repeats `token fetch failed` | The key has expired or been revoked. Make a new one and run `sudo lodestar-bench-save-key`. |
 | `/bench isn't mounted` | Run the container with `-v /srv/bench:/bench`, and check `/srv/bench` is owned by uid 1001, the container's user (`sudo chown 1001:1001 /srv/bench`). |
-| `The dataset doesn't match bench/datasets/10m.digest: building a fresh one` | Expected after a generator or schema change, once the committed digest line changes, and after any rebuild until the runner commits the new dataset's line (each build has its own). The run takes many hours. |
-| `No bench/datasets/10m.digest yet: building a fresh dataset` | Expected until the runner commits the digest line. Every full run takes many hours until then. |
+| `The dataset doesn't match bench/datasets/10m.digest: building a fresh one` | Expected after a generator or schema change, once the committed digest line changes, and after any rebuild until the runner commits the new dataset's line (each build has its own). The run takes about four hours. |
+| `The kept library doesn't match bench/datasets/10m.digest. Nothing was measured, and the library is as it was` | A search-only run found another dataset than the committed one. Start a full run with both boxes unticked, and have the runner commit the line its summary shows. |
+| `has no index in this build's format` | A search-only run after the search index format changed. Start a full run: it builds the index again and shows the new line to commit. |
+| `No bench/datasets/10m.digest yet: building a fresh dataset` | Expected until the runner commits the digest line. Every full run takes about four hours until then. |
 | The build stops at `curl` with `404` | The version was typed with its leading `v`, or doesn't exist. Use the number alone, for example `2.330.0`. |
 | `config.sh` stops with `Couldn't find a valid ICU package` | The image was built without `installdependencies.sh`. Rebuild it from the Dockerfile above. |
 | `is not empty and has no dataset.json`, or `holds something other than a bench dataset; it's never deleted` | Something else is in `/srv/bench/dataset-10m`, or a machine crash interrupted a build's first step. The job never deletes what it didn't build: check the folder, then delete or move it yourself. |
