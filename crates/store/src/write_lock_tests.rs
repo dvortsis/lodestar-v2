@@ -87,8 +87,18 @@ fn removing_a_list_waits_for_another_writer() {
     assert!(while_locked(|s, _, list| s.remove_subscription(list)));
 }
 
-/// The functions that may begin without the write lock: they only read.
-const READERS: [&str; 3] = ["cs_sigs_for", "payload_for", "settle_remote"];
+/// The functions that may begin without the write lock. They only read, or
+/// write no more than the connection's own temporary tables.
+const READERS: [&str; 8] = [
+    "cs_sigs_for",
+    "held_among",
+    "held_any",
+    "held_partners",
+    "held_with_partners",
+    "payload_for",
+    "settle_remote",
+    "sync_floor_lists",
+];
 
 /// A new writer that forgets [`crate::begin_write`] fails here, not once in
 /// a while on a busy node.
@@ -113,7 +123,8 @@ fn only_readers_begin_without_the_write_lock() {
                 let end = rest.find(|c: char| !c.is_alphanumeric() && c != '_');
                 function = &rest[..end.unwrap_or(rest.len())];
             }
-            if line.contains(".transaction()") {
+            // `transaction()` and `unchecked_transaction()`.
+            if line.contains("transaction()") {
                 found.push(function.to_owned());
                 if !READERS.contains(&function) {
                     writers.push(format!("{name}: {function}"));
