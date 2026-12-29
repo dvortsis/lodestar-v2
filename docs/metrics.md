@@ -747,7 +747,7 @@ history. All absent measurements remain unknown.
 
 ## Coordinated admission (CR-ADM, 2026-10-30)
 
-These series count only with `dht.coordinated_admission` on ([the decision](decisions/2026-10-30-CR-ADM.md)); with it off they're exported and stay 0. A permit is one logical peer request's slot at one finder, covering every address family; the DHT has 32. These are event counts, not unique hashes, network attempts or cohort conversion. The existing admission counters keep their meaning.
+These series count only with `dht.coordinated_admission` on ([the decision](decisions/2026-10-30-CR-ADM.md)); with it off they're exported and stay 0. A permit is one logical peer request's slot at one finder, covering every address family; the DHT has as many as `dht_lookup_slots_capacity` says. These are event counts, not unique hashes, network attempts or cohort conversion. The existing admission counters keep their meaning.
 
 | Series | Meaning |
 |---|---|
