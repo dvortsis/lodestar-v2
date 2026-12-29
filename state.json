@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01MMjhnB1NabG7qqzGfcLyRM",
-  "updated_at": "2026-12-29T12:03:37Z",
+  "updated_at": "2026-12-29T14:02:46Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11940,7 +11940,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-29T12:03:37Z",
+    "updated": "2026-12-29T14:02:46Z",
     "items": [
       {
         "slot": 1,
@@ -11957,29 +11957,28 @@
         "slice": "CR-COMB",
         "role": "build",
         "agent": "claude",
-        "doing": "The new crawl defaults, ready to merge after the crawl test passes: last checks",
-        "since": "2026-12-29T12:03:37Z",
+        "doing": "The new crawl defaults: one fix from an early review, then waits for the crawl test",
+        "since": "2026-12-29T14:02:46Z",
         "owner": "duet",
         "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
       },
       {
         "slot": 3,
-        "slice": "",
+        "slice": "X-win-soak-limits",
         "role": "build",
         "agent": "claude",
-        "doing": "Free: the test fix is merged",
-        "since": "2026-12-29T06:45:12Z",
+        "doing": "The Windows 24 h test accepts the new crawl settings",
+        "since": "2026-12-29T14:02:46Z",
         "owner": "duet",
-        "session": "session_01MMjhnB1NabG7qqzGfcLyRM",
-        "status": "idle"
+        "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
       },
       {
         "slot": 4,
-        "slice": "",
+        "slice": "X-cut-ready",
         "role": "build",
         "agent": "claude",
-        "doing": "Trying the steps of the cut and the release ahead of time",
-        "since": "2026-12-29T12:03:37Z",
+        "doing": "The steps from the cut to the candidate: #1868, in review",
+        "since": "2026-12-29T14:02:46Z",
         "owner": "duet",
         "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
       },
