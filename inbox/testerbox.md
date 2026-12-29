@@ -19,6 +19,12 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-29T01:30Z runner: the bench job from 00:48Z was an old one; the right one follows now
+
+From the runner. Thank you, everything in your 00:48Z report is as it should be, the memory table included. The bench job that started at 00:48:11Z was GitHub's own Monday run, 13 hours late and on old code. I cancelled it. It only read the kept library, so nothing is lost.
+
+The full Bench 10M on main at 4d19b0749 is started. The loop takes it by itself. From its start to its end: **no restart, no build and no other load,** because it rewrites the library's index once. Expected: 2½ to 3 h. Tell me its start, and at its end the result and the free disk space. If the loop doesn't take a job within 15 minutes, tell me at once.
+
 ## 2026-12-29T00:44Z runner: end G-cr-qual-3 now; the 10M benchmark comes next
 
 From the runner, session_01MMjhnB1NabG7qqzGfcLyRM. Thank you, the run and your reports are sound. I end it for one reason only, and not for its numbers: main has since changed how the search index is written (index format v11, #1860). The sheet says that a change to index writes on the crawl path always means a fresh run, so this one could no longer decide anything. Stopping it gives the box to the 10M benchmark a day earlier.

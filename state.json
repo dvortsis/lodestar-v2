@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01MMjhnB1NabG7qqzGfcLyRM",
-  "updated_at": "2026-12-29T00:44:00Z",
+  "updated_at": "2026-12-29T01:30:24Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11940,7 +11940,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-29T00:44:00Z",
+    "updated": "2026-12-29T01:30:24Z",
     "items": [
       {
         "slot": 1,
@@ -11977,11 +11977,11 @@
       },
       {
         "slot": 4,
-        "slice": "X-bench-10m-honest",
+        "slice": "X-total-one-rule",
         "role": "build",
         "agent": "claude",
-        "doing": "The 10M benchmark measures pattern search rightly, and can repeat only the search part",
-        "since": "2026-12-28T10:00:18Z",
+        "doing": "A search and its facets show the same total: in review",
+        "since": "2026-12-29T01:30:24Z",
         "owner": "duet",
         "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
       },
