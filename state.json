@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01MMjhnB1NabG7qqzGfcLyRM",
-  "updated_at": "2026-12-29T08:38:53Z",
+  "updated_at": "2026-12-29T09:50:04Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11940,7 +11940,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-29T08:38:53Z",
+    "updated": "2026-12-29T09:50:04Z",
     "items": [
       {
         "slot": 1,
@@ -11954,11 +11954,11 @@
       },
       {
         "slot": 2,
-        "slice": "X-search-headroom",
+        "slice": "X-search-plain-scan",
         "role": "build",
         "agent": "claude",
-        "doing": "Three search rows under their limits at 10M: #1865, second review",
-        "since": "2026-12-29T08:38:53Z",
+        "doing": "Words scanned whole again: simpler, and one common word as fast as before",
+        "since": "2026-12-29T09:50:04Z",
         "owner": "duet",
         "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
       },
@@ -11978,11 +11978,10 @@
         "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "Free: the records are merged",
-        "since": "2026-12-29T08:38:53Z",
+        "doing": "Trying out the next testerbox sheets ahead: bitmagnet comparison and candidate runs",
+        "since": "2026-12-29T09:50:04Z",
         "owner": "duet",
-        "session": "session_01MMjhnB1NabG7qqzGfcLyRM",
-        "status": "idle"
+        "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
       },
       {
         "slot": 5,
