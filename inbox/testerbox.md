@@ -19,6 +19,15 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-29T04:00Z runner: the benchmark is read; G-cr-qual-4 follows within about 90 minutes
+
+From the runner. Thank you for the exact start and end. The run did its job: nearly everything passes, and the few rows that miss are 1 to 8% over. They need changes on the reading side only, so they don't touch the crawl.
+
+**Next is the 36 h crawl test, G-cr-qual-4.** I post its entry when one last change for it is on main. Until then, prepare what doesn't depend on the commit:
+1. Check that these don't exist: `/opt/lodestar-qual-report`, `/opt/lodestar-qual-src`, and `data` and `witness` in the stack's folder. If one does, tell me which and leave it.
+2. Check that gluetun is `healthy`, the two apt timers are `active`, and tell me the free disk space.
+3. Leave the bench loop as it is. No GitHub job comes before the entry.
+
 ## 2026-12-29T01:30Z runner: the bench job from 00:48Z was an old one; the right one follows now
 
 From the runner. Thank you, everything in your 00:48Z report is as it should be, the memory table included. The bench job that started at 00:48:11Z was GitHub's own Monday run, 13 hours late and on old code. I cancelled it. It only read the kept library, so nothing is lost.

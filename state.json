@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01MMjhnB1NabG7qqzGfcLyRM",
-  "updated_at": "2026-12-29T01:30:24Z",
+  "updated_at": "2026-12-29T04:00:32Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11940,48 +11940,45 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-29T01:30:24Z",
+    "updated": "2026-12-29T04:00:32Z",
     "items": [
       {
         "slot": 1,
-        "slice": "",
+        "slice": "X-worker-switches",
         "role": "build",
         "agent": "claude",
-        "doing": "Free: its search fix is merged",
-        "since": "2026-12-29T00:44:00Z",
+        "doing": "Remote workers keep today's crawl settings: in review",
+        "since": "2026-12-29T04:00:32Z",
         "owner": "duet",
-        "session": "session_01MMjhnB1NabG7qqzGfcLyRM",
-        "status": "idle"
+        "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
       },
       {
         "slot": 2,
-        "slice": "",
+        "slice": "X-search-headroom",
         "role": "build",
         "agent": "claude",
-        "doing": "Free: its search fix is merged",
-        "since": "2026-12-29T00:44:00Z",
+        "doing": "The last search rows 1 to 8% over their limit at 10M",
+        "since": "2026-12-29T04:00:32Z",
         "owner": "duet",
-        "session": "session_01MMjhnB1NabG7qqzGfcLyRM",
-        "status": "idle"
+        "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
       },
       {
         "slot": 3,
-        "slice": "",
+        "slice": "X-test-hold-keys",
         "role": "build",
         "agent": "claude",
-        "doing": "Free: its search fix is merged",
-        "since": "2026-12-29T00:44:00Z",
+        "doing": "A test that failed once on main because two tests share a key",
+        "since": "2026-12-29T04:00:32Z",
         "owner": "duet",
-        "session": "session_01MMjhnB1NabG7qqzGfcLyRM",
-        "status": "idle"
+        "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
       },
       {
         "slot": 4,
-        "slice": "X-total-one-rule",
+        "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "A search and its facets show the same total: in review",
-        "since": "2026-12-29T01:30:24Z",
+        "doing": "The day's records, the memory limit Ben decided and the new library digest",
+        "since": "2026-12-29T04:00:32Z",
         "owner": "duet",
         "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
       },
