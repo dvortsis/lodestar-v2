@@ -4356,7 +4356,7 @@ fn judge_corrected(
         },
     };
     #[cfg(test)]
-    tests::panic_on_correcting(c.results.key);
+    crate::inject::hit(crate::inject::At::Correcting, c.results.key);
     let (at, now) = (c.at, unix_now());
     let discovered = c.lease.discovered_at;
     let r = &mut c.results;
@@ -4702,7 +4702,7 @@ fn judge_results(
     now: i64,
 ) -> (Verdict, Option<bool>, lodestar_filter::Trail) {
     #[cfg(test)]
-    crate::torrent_cache::panic_on(r.key);
+    crate::inject::hit(crate::inject::At::Judging, r.key);
     let mut trail = lodestar_filter::Trail::default();
     let other = Other::of(&r.torrent.name, &r.files, r.torrent.legacy_encoding());
     let (verdict, fix) = with_item(r, discovered_at, now, |item, facts| {
@@ -5062,7 +5062,7 @@ fn quarantine_sig(held: Held, r: &Results) -> Option<Payload> {
     let sig = kept.then(|| {
         crate::caught::judged("commit", || {
             #[cfg(test)]
-            tests::panic_on_sig(r.key);
+            crate::inject::hit(crate::inject::At::Signing, r.key);
             let p = lodestar_filter::payload_sig(&r.files).filter(|s| s.specific)?;
             let content = || r.files.iter().filter(|f| !f.padding);
             Some(Payload {
@@ -5586,6 +5586,7 @@ mod tests {
     use lodestar_store::{Store, StoreConfig};
 
     use crate::gate::GateStats;
+    use crate::inject::{self, At};
 
     /// A child-role and a sexual stand-in ten words apart: only the
     /// Adult-only CS-5a (window 12) can catch it, not CS-4a (window 8).
@@ -5598,24 +5599,6 @@ mod tests {
             codes: TermSet::of(&["codex"]),
         };
         Engine::new(Core::new(lists, CsList::default(), Switches::default()))
-    }
-
-    /// The keys whose payload signature panics, and those whose judging
-    /// with a correction does, beside what [`read_with`] catches.
-    static SIG_PANICS: std::sync::Mutex<Vec<InfoHash>> = std::sync::Mutex::new(Vec::new());
-    static CORRECTING_PANICS: std::sync::Mutex<Vec<InfoHash>> = std::sync::Mutex::new(Vec::new());
-
-    fn panics_on(on: &std::sync::Mutex<Vec<InfoHash>>, key: InfoHash) {
-        let on = on.lock().unwrap_or_else(|e| e.into_inner()).contains(&key);
-        assert!(!on, "injected");
-    }
-
-    pub(super) fn panic_on_sig(key: InfoHash) {
-        panics_on(&SIG_PANICS, key);
-    }
-
-    pub(super) fn panic_on_correcting(key: InfoHash) {
-        panics_on(&CORRECTING_PANICS, key);
     }
 
     fn results() -> Results {
@@ -5683,20 +5666,17 @@ mod tests {
     }
 
     fn results_named(name: &str) -> Results {
-        let raw = to_vec(&OwnedValue::Dict(
-            [
-                (b"length".to_vec(), OwnedValue::Int(900 << 20)),
-                (
-                    b"name".to_vec(),
-                    OwnedValue::Bytes(format!("{name}.mp4").into_bytes()),
-                ),
-                (b"piece length".to_vec(), OwnedValue::Int(1 << 20)),
-                (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 20])),
-            ]
-            .into_iter()
-            .collect(),
-        ));
-        let info = Info::parse(&raw).unwrap();
+        results_of(&info_named(name))
+    }
+
+    /// The same torrent under a hash no other test has, for a panic
+    /// injected on its key.
+    fn results_own(name: &str) -> Results {
+        results_of(&inject::own_info(&info_named(name)))
+    }
+
+    fn results_of(raw: &[u8]) -> Results {
+        let info = Info::parse(raw).unwrap();
         let store = Store::open_in_memory(StoreConfig::default()).unwrap();
         let mut torrent = store.preparer().prepare(&info, None).unwrap();
         let files = crate::enrich::file_infos(
@@ -9746,7 +9726,6 @@ mod tests {
         use super::promotion::claimed;
         use super::*;
         use crate::caught::tests::{crash_after, crash_on, left};
-        use crate::torrent_cache::PANICS_ON;
         use lodestar_store::claims::Claims;
         use lodestar_store::unverified::{NewUnverified, Put};
 
@@ -9880,7 +9859,7 @@ mod tests {
         #[tokio::test]
         async fn a_torrent_the_commit_cannot_judge_is_held() {
             let (mut w, c, retry) = in_memory();
-            let of = |name: &str| leased(&c, results_named(name));
+            let of = |name: &str| leased(&c, results_own(name));
             let bad = of("Pond Panics Once");
             let mut core = of("Pond Panics Twice");
             let fine = of("Pond Is Fine");
@@ -9893,10 +9872,9 @@ mod tests {
                 shadow: Vec::new(),
             };
             let keys = [bad.key, core.key, fine.key];
-            PANICS_ON.lock().unwrap().extend(&keys[..2]);
+            let _panics = [bad.key, core.key].map(|k| inject::always(At::Judging, k));
             w.commit(vec![bad, core, fine], vec![], vec![], vec![], &retry)
                 .await;
-            PANICS_ON.lock().unwrap().retain(|k| !keys.contains(k));
             let found = |w: &Writer, k| w.store.as_ref().unwrap().find(&k).unwrap().is_some();
             assert_eq!(keys.map(|k| found(&w, k)), [false, false, true]);
             assert_eq!(hold(&w, &keys[0].0).as_deref(), Some("CS-0a"));
@@ -10259,11 +10237,11 @@ mod tests {
                 let dir = tempfile::tempdir().unwrap();
                 let path = dir.path().join("t.db");
                 let (mut w, c, retry) = on(Store::open(&path, StoreConfig::default()).unwrap());
-                let mut r = results_named(&format!("{CORE} Sig {lost}"));
+                let mut r = results_own(&format!("{CORE} Sig {lost}"));
                 r.worker = WorkerId::LOCAL;
                 let r = leased(&c, r);
                 let key = r.key;
-                SIG_PANICS.lock().unwrap().push(key);
+                let _panics = inject::always(At::Signing, key);
                 if lost {
                     crash_on(&path, "commit", 1);
                 }
@@ -14679,8 +14657,17 @@ mod tests {
         fn rig(name: &str, length: i64, own: Option<ClassCorrection>) -> Rig {
             rig_on(
                 Store::open_in_memory(StoreConfig::default()).unwrap(),
-                name,
-                length,
+                raw_of(name, length),
+                own,
+            )
+        }
+
+        /// The same under a hash no other test has, for a panic injected
+        /// on its key.
+        fn rig_own(name: &str, length: i64, own: Option<ClassCorrection>) -> Rig {
+            rig_on(
+                Store::open_in_memory(StoreConfig::default()).unwrap(),
+                inject::own_info(&raw_of(name, length)),
                 own,
             )
         }
@@ -14701,8 +14688,7 @@ mod tests {
             ))
         }
 
-        fn rig_on(mut store: Store, name: &str, length: i64, own: Option<ClassCorrection>) -> Rig {
-            let raw = raw_of(name, length);
+        fn rig_on(mut store: Store, raw: Vec<u8>, own: Option<ClassCorrection>) -> Rig {
             let key = Info::parse(&raw).unwrap().primary_hash();
             let other = raw_of("Imported Text", 900 << 20);
             let mut info = Info::parse(&other).unwrap();
@@ -15027,7 +15013,7 @@ mod tests {
                         at: 1,
                     }])
                     .unwrap();
-                let mut r = rig_on(store, name, TINY, own_first.then_some(IS_ADULT));
+                let mut r = rig_on(store, raw_of(name, TINY), own_first.then_some(IS_ADULT));
                 let id = r.id;
                 r.w.fail_writes = Some(Arc::new(move |s: &mut Store| {
                     assert!(s.set_correction(id, IS_ADULT).unwrap());
@@ -15071,7 +15057,7 @@ mod tests {
                         at: 1,
                     }])
                     .unwrap();
-                let mut r = rig_on(store, "Garden Tour", 900 << 20, own);
+                let mut r = rig_on(store, raw_of("Garden Tour", 900 << 20), own);
                 r.commit().await;
                 assert_eq!(r.w.stats.unverified.merged.load(Ordering::Relaxed), 1);
                 assert_eq!(r.stored().1 > 0, junk, "{own:?}");
@@ -15556,11 +15542,10 @@ mod tests {
         /// it couldn't be judged again.
         #[tokio::test]
         async fn a_held_file_not_judged_again_stays_held() {
-            use crate::torrent_cache::{Judged, PANICS_ONCE};
+            use crate::torrent_cache::Judged;
             for drop in [None, Some("junk:>0")] {
                 for own in [None, Some(NOT_JUNK), Some(NOT_ADULT)] {
-                    // A key no other test judges.
-                    let mut r = rig(&format!("{NAME} 1080p Held"), TINY, own);
+                    let mut r = rig_own(&format!("{NAME} 1080p Held"), TINY, own);
                     r.w.filter.update_engine(|e| reads_junk(e, 0, drop));
                     let file = r.file(false);
                     assert!(matches!(file.judged, Judged::Held { .. }));
@@ -15568,7 +15553,7 @@ mod tests {
                         e.load_class_rules(&[]);
                         reads_junk(e, 3, None);
                     });
-                    PANICS_ONCE.lock().unwrap().push((r.key, 0));
+                    let _panics = inject::once(At::Judging, r.key, 0);
                     let retry = r.retry.clone();
                     r.w.commit_cache(vec![file], &retry).await;
                     let held = r.held();
@@ -15598,13 +15583,12 @@ mod tests {
         /// hold that rule made stands.
         #[test]
         fn a_panic_looking_beneath_keeps_the_hold() {
-            use crate::torrent_cache::PANICS_ONCE;
             let mut e = sp3_engine();
             reads_junk(&mut e, 3, Some("junk:>0"));
             let mut c = to_commit("Garden Tour 1080p", TINY, false, false);
-            c.results.key = InfoHash([0xb3; 20]);
+            c.results.key = inject::own_key();
             // Judged without the correction, with it, then beneath the rule.
-            PANICS_ONCE.lock().unwrap().push((c.results.key, 2));
+            let _panics = inject::once(At::Judging, c.results.key, 2);
             let own = crate::enrich::correction(NOT_JUNK);
             let j = judge_all(&e, &mut c, &[(own, &e)]);
             assert_eq!(j.1, Some((RuleRef::User(1), Action::Drop)));
@@ -15614,13 +15598,12 @@ mod tests {
         /// can only loosen, a torrent nothing holds is judged as any other.
         #[test]
         fn a_panic_with_your_correction_falls_back() {
-            use crate::torrent_cache::PANICS_ONCE;
             let e = sp3_engine();
             let mut c = to_commit("Garden Tour 1080p", TINY, false, false);
-            c.results.key = InfoHash([0xb4; 20]);
+            c.results.key = inject::own_key();
             let own = crate::enrich::correction(NOT_ADULT);
             judge_all(&e, &mut c, &[(own, &e)]);
-            PANICS_ONCE.lock().unwrap().push((c.results.key, 1));
+            let _panics = inject::once(At::Judging, c.results.key, 1);
             judge_again(&e, None, std::slice::from_mut(&mut c));
             assert!(c.corrected.is_none());
             let plain = judged(
@@ -15640,17 +15623,16 @@ mod tests {
         /// later one.
         #[test]
         fn a_panic_judging_as_adult_holds() {
-            use crate::torrent_cache::PANICS_ONCE;
             let e = sp3_engine();
             let own = crate::enrich::correction(IS_ADULT);
-            for (at, later) in [(0xb6, false), (0xb7, true)] {
+            for later in [false, true] {
                 let mut c = to_commit("Garden Tour 1080p", TINY, false, false);
-                c.results.key = InfoHash([at; 20]);
+                c.results.key = inject::own_key();
                 if later {
                     assert!(!judge_all(&e, &mut c, &[(own, &e)]).0);
                 }
                 // Without your correction, then with it.
-                PANICS_ONCE.lock().unwrap().push((c.results.key, 1));
+                let _panics = inject::once(At::Judging, c.results.key, 1);
                 if later {
                     judge_again(&e, None, std::slice::from_mut(&mut c));
                 } else {
@@ -15687,23 +15669,21 @@ mod tests {
         /// correction included.
         #[test]
         fn a_panic_judging_again_holds() {
-            use crate::torrent_cache::PANICS_ON;
             let e = sp3_engine();
             let flagged = format!("{NAME} 1080p");
-            for (at, name, own, held, by) in [
-                (0xb1, "Rolea Lexa", NOT_ADULT, true, CoreRule::Cs4a),
-                (0xb2, "Garden Tour", NOT_ADULT, false, CoreRule::Cs0a),
-                (0xb5, &flagged, IS_ADULT, true, CoreRule::Cs0a),
+            for (name, own, held, by) in [
+                ("Rolea Lexa", NOT_ADULT, true, CoreRule::Cs4a),
+                ("Garden Tour", NOT_ADULT, false, CoreRule::Cs0a),
+                (&flagged, IS_ADULT, true, CoreRule::Cs0a),
             ] {
                 let own = crate::enrich::correction(own);
-                // A key no other test judges.
-                let key = InfoHash([at; 20]);
+                let key = inject::own_key();
                 let mut c = to_commit(name, TINY, false, false);
                 c.results.key = key;
                 assert_eq!(judge_all(&e, &mut c, &[(own, &e)]).0, held);
-                PANICS_ON.lock().unwrap().push(key);
+                let panics = inject::always(At::Judging, key);
                 judge_again(&e, None, std::slice::from_mut(&mut c));
-                PANICS_ON.lock().unwrap().retain(|k| *k != key);
+                drop(panics);
                 let rule = c.verdict.as_ref().map(|d| d.rule);
                 assert_eq!(rule, Some(RuleRef::Core(by)), "{name}");
                 // Your correction doesn't lift it at a later try.
@@ -15719,16 +15699,15 @@ mod tests {
         /// panics, whether or not the core held it before.
         #[test]
         fn a_panic_judging_again_without_a_correction_holds() {
-            use crate::torrent_cache::PANICS_ON;
             let e = sp3_engine();
-            for (at, name) in [(0xba, "Garden Tour"), (0xbb, "Rolea Lexa")] {
-                let key = InfoHash([at; 20]);
+            for name in ["Garden Tour", "Rolea Lexa"] {
+                let key = inject::own_key();
                 let mut c = to_commit(name, TINY, false, false);
                 c.results.key = key;
                 judge_all(&e, &mut c, &[]);
-                PANICS_ON.lock().unwrap().push(key);
+                let panics = inject::always(At::Judging, key);
                 judge_again(&e, None, std::slice::from_mut(&mut c));
-                PANICS_ON.lock().unwrap().retain(|k| *k != key);
+                drop(panics);
                 let rule = c.verdict.as_ref().map(|d| d.rule);
                 assert_eq!(rule, Some(RuleRef::Core(CoreRule::Cs0a)), "{name}");
             }
@@ -15741,13 +15720,12 @@ mod tests {
             for name in ["Garden Tour", "Rolea Lexa"] {
                 let mut r = rig(name, TINY, Some(NOT_JUNK));
                 let mut c = to_commit(name, TINY, false, false);
-                let key = c.results.key;
+                c.results.key = inject::own_key();
                 let e = r.w.filter.current();
                 judge_all(&e, &mut c, &[]);
-                CORRECTING_PANICS.lock().unwrap().push(key);
+                let _panics = inject::always(At::Correcting, c.results.key);
                 let all = std::slice::from_mut(&mut c);
                 refresh_corrections(r.store(), &e, None, all, true, false).unwrap();
-                CORRECTING_PANICS.lock().unwrap().retain(|k| *k != key);
                 let rule = c.verdict.as_ref().map(|d| d.rule.id());
                 assert_eq!(rule.as_deref(), Some("CS-0a"), "{name}");
             }
@@ -15996,18 +15974,15 @@ mod tests {
         /// stays held as it was, with a torrent stored under its hash too.
         #[tokio::test]
         async fn a_held_file_that_panics_stays_held_over_a_stored_torrent() {
-            use crate::torrent_cache::PANICS_ON;
             for own in [None, Some(NOT_ADULT), Some(NOT_JUNK)] {
-                // A key no other test judges.
-                let mut r = rig("Panic Garden 1080p", TINY, own);
+                let mut r = rig_own("Panic Garden 1080p", TINY, own);
                 drop_rule(&r.w.filter, "junk:>0");
                 let file = r.file(false);
                 // The rule goes: judged again, it would be stored.
                 drop_rule(&r.w.filter, "\"no such words\"");
-                PANICS_ON.lock().unwrap().push(r.key);
+                let _panics = inject::always(At::Judging, r.key);
                 let retry = r.retry.clone();
                 r.w.commit_cache(vec![file], &retry).await;
-                PANICS_ON.lock().unwrap().retain(|k| *k != r.key);
                 assert_eq!(r.w.stats.torrent_cache.errors.load(Ordering::Relaxed), 1);
                 assert!(r.held().is_some());
             }
@@ -16286,7 +16261,9 @@ mod tests {
         /// as the store has them then: each hold's rule and whether it's an
         /// adult hold, and whether the torrent is still stored.
         async fn play(s: &Script, corrects: bool) -> (Option<(String, bool)>, bool) {
-            let mut r = rig(s.name, TINY, corrects.then_some(s.own));
+            let mut r = rig_own(s.name, TINY, corrects.then_some(s.own));
+            // Armed until the script ends.
+            let mut _panics = None;
             let first = Moves {
                 rules: Some(s.rules),
                 own: None,
@@ -16320,13 +16297,13 @@ mod tests {
                 if begun {
                     r.w.retry_retained(&retry).await;
                 } else if let Some(file) = file.take() {
-                    use crate::torrent_cache::{Judged, PANICS_ONCE};
+                    use crate::torrent_cache::Judged;
                     let stale = matches!(
                         &file.judged,
                         Judged::Held { version, .. } if *version != r.w.filter.current().version
                     );
                     if s.panics && stale {
-                        PANICS_ONCE.lock().unwrap().push((r.key, 0));
+                        _panics = Some(inject::once(At::Judging, r.key, 0));
                     }
                     r.w.commit_cache(vec![file], &retry).await;
                 } else {
