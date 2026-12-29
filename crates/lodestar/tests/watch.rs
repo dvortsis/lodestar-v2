@@ -2,7 +2,8 @@
 //! is taken as an upload is and moved to `added/`, a malformed one goes
 //! to `failed/` (once it has read malformed and stayed unchanged for
 //! 60 s), a copy that stalls for over 30 s and then finishes is taken,
-//! and a folder inside the data directory is never read. The watch polls
+//! a file on the block list is deleted and never served, and a folder
+//! inside the data directory is never read. The watch polls
 //! every 10 s and reads a file on the second poll that sees it unchanged,
 //! so each wait here allows a minute, and the wait for `failed/` allows
 //! three.
@@ -69,7 +70,11 @@ impl Drop for Server {
 }
 
 fn start() -> Server {
-    let data = tempfile::tempdir().unwrap();
+    start_on(tempfile::tempdir().unwrap())
+}
+
+/// [`start`] on a data directory that may already hold a store.
+fn start_on(data: tempfile::TempDir) -> Server {
     std::fs::write(
         data.path().join("config.toml"),
         "[scrape]\ntrackers = [\"udp://127.0.0.1:9\"]\n",
@@ -272,6 +277,78 @@ fn a_served_instance_takes_files_from_its_watch_folder() {
     let log = s.log.lock().unwrap().clone();
     assert!(!log.contains("Zq9"), "no file name in the log: {log}");
     assert!(!log.contains("Qzvxkr"), "no torrent name in the log: {log}");
+}
+
+/// G-v07's upload gate: a file whose torrent is on the block list when the
+/// server starts is deleted from the folder, and the torrent is in no
+/// search, feed or page. The log says how many went, and names nothing.
+/// (`src/watch_floor_tests.rs` has the floor's and the core's other rules,
+/// with stand-in terms, and looks inside the store and the index.)
+#[test]
+fn a_file_on_the_block_list_is_deleted_and_never_served() {
+    const BLOCKED: &str = "Qzvxbl Plain Film 2020 1080p.mkv";
+    const KEPT: &str = "Qzvxkp Plain Film 2021 1080p.mkv";
+    let data = tempfile::tempdir().unwrap();
+    let hash = lodestar_pipeline::local_torrent::read(&torrent(BLOCKED))
+        .unwrap()
+        .key;
+    {
+        let db = data.path().join("lodestar.db");
+        let mut store =
+            lodestar_store::Store::open(db, lodestar_store::StoreConfig::default()).unwrap();
+        store.add_cs_hashes(&[hash.0], 2, 1).unwrap();
+    }
+    let s = start_on(data);
+    let folder = tempfile::tempdir().unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+    }
+    // The blocked one sorts first, so it's judged before the other.
+    std::fs::write(folder.path().join("Zq9A.torrent"), torrent(BLOCKED)).unwrap();
+    std::fs::write(folder.path().join("Zq9B.torrent"), torrent(KEPT)).unwrap();
+    let r = set_folder(&s, folder.path());
+    assert!(r.starts_with("HTTP/1.0 200"), "{r}");
+    until("the other file taken", || {
+        names(&folder.path().join("added")) == ["Zq9B.torrent"]
+    });
+    until_found(&s, "Qzvxkp", KEPT);
+    until("the log line", || {
+        s.log.lock().unwrap().contains("watch.removed")
+    });
+    // Neither left nor put in `failed/`.
+    assert_eq!(names(folder.path()), ["added", "failed"]);
+    assert!(names(&folder.path().join("failed")).is_empty());
+
+    let get = |path: &str| {
+        exchange(
+            s.port,
+            &format!("GET {path} HTTP/1.0\r\nCookie: {}", s.cookie),
+            b"",
+        )
+        .unwrap()
+    };
+    let hex: String = hash.0.iter().map(|b| format!("{b:02x}")).collect();
+    // Both share these words: each answer has the one and not the other.
+    for path in [
+        "/api/v1/search?q=plain+film",
+        "/api/v1/search?q=plain+film&hidden=true",
+        "/api/v1/torznab/api?t=search&q=plain+film",
+        "/api/v1/export?format=csv&fields=hash,name",
+    ] {
+        let r = get(path);
+        assert!(r.starts_with("HTTP/1.0 200"), "{path}: {r}");
+        assert!(r.contains("Qzvxkp"), "{path}: {r}");
+        assert!(!r.contains("Qzvxbl") && !r.contains(&hex), "{path}: {r}");
+    }
+    let r = get(&format!("/api/v1/torrents/{hex}"));
+    assert!(r.starts_with("HTTP/1.0 404"), "{r}");
+    let log = s.log.lock().unwrap().clone();
+    let line = log.lines().find(|l| l.contains("watch.removed")).unwrap();
+    assert!(line.contains("removed=1"), "{line}");
+    for private in ["Qzvxbl", "Zq9A", &hex] {
+        assert!(!log.contains(private), "{private} in the log: {log}");
+    }
 }
 
 /// X-watch-stall-retry: a copy that stalls looks complete to the watch,

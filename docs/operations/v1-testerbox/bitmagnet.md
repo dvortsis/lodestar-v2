@@ -27,7 +27,7 @@
 | Step 5: the four turns | the same day | 1 to 10 h: every set has a time limit, and 10 h is all of them used up |
 | Step 5: search quality | the same day | 10 min; up to 3½ h if bitmagnet takes the full minute it has for each of the 200 searches |
 
-**The time limit is 24 h for every part,** set again before each. Step 5 needs about 15 h if every limit in it is used up.
+**The time limit is 24 h for every part,** set again before each. Step 5 needs a few hours. If every limit inside it were used up, it could reach 24 h and be stopped, which isn't expected.
 
 **Disk,** with 159 GiB free at the start (testerbox, 2026-12-26, with the crawl's two copies of about 93 GiB each still there):
 
@@ -244,6 +244,7 @@ sh "$C/stop.sh" "by hand"
 docker ps --format '{{.Names}}' | grep '^cmp-' || echo "nothing runs"              # nothing runs
 ```
 
+- **After a restart of the machine** no `fail` line appears, because the time limit and the disk check went with it, but the bench loop and the update timers stay paused. Do the same three lines, then tell the runner.
 - `$C/errors.log` often says why. A line that starts with `STOP:` may be told in your own words, without paths or names.
 - **Nothing is retried** without the runner's word. A stopped `turns` step can't go on: all four turns run again, on another day, after `clean-lodestar`.
 

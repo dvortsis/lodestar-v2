@@ -1048,6 +1048,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
        - **5 and 37:** closed. The Backups share change isn't needed. Debrid cache status stays out until after 1.0.
        - **26:** the owner's own walk-through is no longer a gate. A fresh session with no project context walks the release candidate cold, from first run to a copied magnet, and reports where it got stuck (X-coldstart-walk). The owner's own walk is still welcome.
        - **47:** the Root session installs the release candidate on Unraid from the app template. The Windows MSI install and its signing check stay with the owner.
+         - *Replaced by the runner on 2026-12-29: the owner does the Unraid install too, because no session of the present runner can reach that server (`docs/decisions/2026-12-29-runner-records-r69.md`). Open to the owner's veto (§2.19).*
        - **52:** the Root session builds the benchmark runner on a new, dedicated VM on the Unraid box. It must not be lodestar-host, and it never runs while a crawler run is on. Its network reaches the internet only, enforced on the Unraid side.
      - **Still the owner's own steps, which no session can take:** 20, 62, 64 and 71 (GitHub settings, branch deletions, advisories); bench-runner step 4 (approval for all outside contributors); typing the runner's registration token each time a runner starts; and 47's Windows half.
 
@@ -1101,7 +1102,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - **Slots** (2026-12-20, through the Duet session): "As build slices finish, go ahead and take control of them here. Duet can run up to 6 sessions." Each slot went to Duet as the runner's slice in it finished.
      - **Back to the runner** (2026-12-22, in the runner session): "Start transferring control of the 6 sessions back to agent runner from duet, as the existing slices wrap up". It was done at 2026-12-22T01:49Z, when Duet handed back the queue, all six slots and three open PRs (#1628, #1632 and #1633).
      - **Duet's merge permission ended with the hand-back.** Only the runner merges again, as §2.22 says.
-       - *Replaced on 2026-12-28: Duet's session is the runner, so it merges (§2.143).*
+       - *Duet's session was the runner, and so merged, from 2026-12-28T05:19Z to 2026-12-29T15:52Z (§2.143, §2.147).*
 
 122. **New slices use the newest model versions** (owner, 2026-12-22, in the runner session: "Automatically upgrade new slices to the most recent versions.").
      - **What changes:** new slices, and the reviewers the runner starts, launch by family name (Opus, Sonnet or Haiku), never by a pinned version. Each gets the newest release in its family. The version numbers in §1.4 are history.
@@ -1220,6 +1221,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
     - The plan, the kit and what the first look taught are on the branch `runner/ui-new-design` until `release/v1.0` is cut (UI-0).
 
 143. **Claude Duet is the runner, with at most six build sessions** (owner, 2026-12-28; five messages in two chats).
+    - *The role went back to Agent Runner on 2026-12-29 (§2.147). The limit of six stands.*
     - About 05:00Z, in the runner session: "Start moving dev sessions to claude duet. Up to 6 concurrent sessions." and "Duet will take over as runner".
     - 05:15Z, in the owner's main chat, Claude Duet: "Start taking over up to 6 build sessions from runner as existing sessions finish." and "Take over as runner".
     - 05:18Z, in the same chat: "Can you take over interfacing with testerbox and planning tests on the box?"
@@ -1250,6 +1252,15 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
     - **What changes:** §1.6.3's "under 1 GB at 10M torrents" is held to the memory the system can't take back (`RssAnon` and `RssShmem`). The rest is still measured and reported.
     - **The runner's reading** (§2.19): the low-resource mode's proposed 512 MB (plan RQ8) is counted the same way.
     - **Unchanged:** the figure itself, and a worker's 256 MB (§1.6.5), which its test holds to all of the worker's memory.
+
+147. **Agent Runner is the runner again** (owner, 2026-12-29; three messages in two chats).
+    - About 15:08Z, in Agent Runner's session: "Take back your role as agent runner. Like before, as slices wrap up, transfer the slots back from duet."
+    - 15:09:04Z, in the owner's main chat, Claude Duet: "Pass back control to agent runner. When slices finish, give the slots to agent runner for control."
+    - 15:09:23Z, in the same chat: "Once all slots are migrated, pause duet"
+    - **What changes:**
+      - The role passed at 2026-12-29T15:52Z. Agent Runner's session is "the runner" wherever `CLAUDE.md`, `runner/README.md`, `runner/standards.md` and this file say so: it merges, and keeps the records, `runner-state` and testerbox. This replaces §2.143's first point.
+      - Duet's session finishes the four slices it had open: X-cut-ready (#1868), X-win-soak-limits (#1869), X-v07-gates (#1870) and CR-COMB. Each slot goes to the runner when its slice merges. After the last one, Duet pauses.
+    - **Unchanged:** at most six build sessions (§2.143), tests at any hour (§2.144), fail early (§2.145), and only the runner merges (§2.22).
 
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.

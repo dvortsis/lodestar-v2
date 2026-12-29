@@ -507,7 +507,7 @@ pub(crate) fn verify(conn: &Connection, access: Access, key: Option<&PairKey>) -
 /// a store, so the caller opens it with the replacing open a rollback uses
 /// ([`crate::open::open_to_replace`]).
 pub fn reset(conn: &Connection, key: &PairKey) -> Result<usize> {
-    let tx = conn.unchecked_transaction()?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     if !keyed(&tx)? {
         return Ok(0);
     }
