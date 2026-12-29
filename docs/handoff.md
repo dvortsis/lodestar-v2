@@ -2,7 +2,7 @@
 
 This page is for whoever continues the build when the current sessions stop: a restarted Claude runner, a single Claude session, or an agent from another vendor. It tells you what to read, where the truth lives, how to find the next piece of work and the rules you can't break. It doesn't repeat the plan; it points to it.
 
-Written 2026-11-02; last brought up to date 2026-12-22 (runner records r64), and its lines on the runner and the slots 2026-12-28 (r67). The runner is Claude Duet's runner session since 2026-12-28T05:19Z ([owner §2.143](owner-decisions.md)). The plan it points to is [`docs/build-plan.md` §0](build-plan.md#0-status-and-plan); its §0.0, §0.1 and §0.9 are the newest parts.
+Written 2026-11-02; last brought up to date 2026-12-22 (runner records r64), and its lines on the runner and the slots 2026-12-29 (r69). The runner is Agent Runner's session again since 2026-12-29T15:52Z ([owner §2.147](owner-decisions.md)). The plan it points to is [`docs/build-plan.md` §0](build-plan.md#0-status-and-plan); its §0.0, §0.1 and §0.9 are the newest parts.
 
 ## 1. Start here
 Read these in order before changing anything:

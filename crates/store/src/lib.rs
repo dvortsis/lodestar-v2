@@ -65,6 +65,8 @@ mod user_data;
 mod user_items;
 pub mod wanted;
 pub mod workers;
+#[cfg(test)]
+mod write_lock_tests;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -2252,7 +2254,7 @@ impl Store {
             return Ok(None);
         }
         let dict = compress::train(&samples, dict_size)?;
-        let tx = self.conn.transaction()?;
+        let tx = begin_write(&mut self.conn)?;
         let id: i64 = tx.query_row(
             "INSERT INTO zstd_dicts (kind, created_at, samples, data)
              VALUES ('file_tree', unixepoch(), ?1, ?2) RETURNING id",
@@ -2292,7 +2294,7 @@ impl Store {
                 return Ok(changed);
             };
             last_id = last;
-            let tx = self.conn.transaction()?;
+            let tx = begin_write(&mut self.conn)?;
             for (id, codec, dict_id, data) in rows {
                 // A blob this build won't read is left as it is: its reads
                 // refuse it ([`Error::FileListRefused`]).

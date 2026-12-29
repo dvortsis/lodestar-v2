@@ -22,6 +22,8 @@ COUNTERS = tuple("dht_" + name + "_total" for name in (
     "fetch_finder_full", "fetch_finder_closed", "fetch_lookup_unaccepted", "fetch_retry_unaccepted", "fetch_evicted_service",
     "writer_stored", "writer_errors", "writer_transactions", "search_errors",
 ))
+# peer_requests and sample_frontier are the limits of a build older than the gauges; any other
+# is held to its preset's and its switches' (`sample_limits`).
 BOUNDS = {
     "peer_requests": (("dht_peer_active", "dht_peer_queued"), 32),
     "sampler_states": (("dht_sample_cooling", "dht_sample_inflight"), 200000),
@@ -31,6 +33,11 @@ BOUNDS = {
 }
 # The actor's outstanding-RPC cap per intensity preset (`Intensity::max_outstanding`).
 OUTSTANDING_RPCS = {"low": 256, "balanced": 1024, "aggressive": 4096}
+# Lookup slots per preset with dht.preset_slots on (`Intensity::peer_slots`), and one of the
+# sampler's two queues (MAX_FRONTIER). As in linux/collect.py and cr0-common.ps1.
+PRESET_SLOTS = {"low": 32, "balanced": 128, "aggressive": 256}
+BASE_SLOTS = 32  # dht.preset_slots off
+MAX_FRONTIER = 20000
 GAUGES = ("working_set_bytes", "private_bytes", "handles", "threads", "cpu_seconds")
 CORE_COUNTERS = ("writer_stored_total", "writer_errors_total", "fetch_attempts_total",
                  "fetch_success_total", "dht_peer_admitted_total", "dht_peer_rejected_total",
@@ -42,7 +49,7 @@ STOP_REASONS = {
     "overall_deadline_without_complete_baseline", "three_consecutive_health_failures",
     "three_consecutive_metrics_failures", "three_consecutive_capacity_violations",
     "rss_over_1GiB_for_five_samples", "process_memory_over_1GiB_for_five_samples",
-    "active_peer_requests_without_completion_for_five_minutes",
+    "active_peer_requests_without_completion_for_five_minutes", "sampling_gap_voids_memory_window",
 }
 # The binding memory gate (owner, 2026-10-30, #189; docs/decisions/2026-10-30-CR-0-acceptance.md):
 # the OLS slope of anonymous private memory over baseline hours 12-24, judged by
@@ -386,6 +393,50 @@ SCREEN_PREFIXES = ("lodestar_search_mmap_cache_entries", "lodestar_search_segmen
                    "lodestar_fetch_held_bytes")
 
 
+BUILD_SERIES = re.compile(
+    r'^lodestar_(?:(dht_lookup_slots_capacity)|dht_switch\{switch="(preset_slots|sample_backoff_escalate)"\})'
+    r' ([0-9]+(?:\.[0-9]+)?)\r?$')
+
+
+def parse_build(text):
+    """What a snapshot says of the build's own limits: the lookup slots, and two switches."""
+    out = {}
+    for line in text.splitlines():
+        match = BUILD_SERIES.fullmatch(line)
+        if match:
+            out.setdefault(match[1] or match[2], float(match[3]))
+    return out
+
+
+def preset_slots(build, intensity):
+    """The lookup slots a build has by its preset and its switch, whatever its gauge says."""
+    return BASE_SLOTS if build.get("preset_slots") == 0 else PRESET_SLOTS[intensity]
+
+
+def sample_limits(row, intensity):
+    """The two limits one sample is held to, from what its build says; {} for a build that says
+    nothing (older than the gauges: `BOUNDS`). The preset is the ceiling, so a wrong slots gauge
+    can't raise the limit that has to catch it. A gauge that is missing, or 0 until the DHT has
+    started, is no limit: the preset counts then. As Get-SoakLimits in cr0-common.ps1."""
+    build = row.get("build")
+    if not build:
+        return {}
+    most = preset_slots(build, intensity)
+    return {"peer_requests": int(min(build.get("dht_lookup_slots_capacity") or most, most)),
+            "sample_frontier": MAX_FRONTIER * (1 if build.get("sample_backoff_escalate") == 0 else 2)}
+
+
+def other_slots(rows, intensity):
+    """Slots gauges that aren't the preset's number: [[said, preset's, samples], ...]."""
+    seen = Counter()
+    for row in rows:
+        build = row.get("build") or {}
+        said = build.get("dht_lookup_slots_capacity")
+        if usable(row) and said and said != preset_slots(build, intensity):
+            seen[said, preset_slots(build, intensity)] += 1
+    return [[said, most, count] for (said, most), count in sorted(seen.items())]
+
+
 def load_rows(root, issues, screen=False):
     # One read captures a bounded snapshot even while the collector appends.
     lines = (root / "samples.jsonl").read_bytes().decode("utf-8-sig").splitlines(True)
@@ -424,6 +475,7 @@ def load_rows(root, issues, screen=False):
                     text = prom.read_text(encoding="utf-8-sig")
                     row["search"] = parse_search(text)
                     row["memory"] = parse_memory(text)
+                    row["build"] = parse_build(text)
                     if screen:  # only its own lines, and nothing at all with the screen off
                         screen_text = "\n".join(line for line in text.splitlines()
                                                 if line.startswith(SCREEN_PREFIXES))
@@ -504,11 +556,14 @@ def summarize(rows, max_gap, intensity="balanced"):
             suppression = row["values"].get("dht_sample_suppression_seconds")
             if phase == "baseline" and number(suppression) and suppression > 0:
                 issues["baseline_during_suppression"] += 1
+            own = sample_limits(row, intensity)
             for name, (fields, _) in BOUNDS.items():
-                limit = limits[name]
+                limit = own.get(name, limits[name])
                 if all(number(row["values"].get(f)) for f in fields):
                     total = sum(row["values"][f] for f in fields)
                     bound = p["bounds"][name]
+                    # One process has one limit; the highest is shown if that ever changes.
+                    bound["limit"] = max(bound["limit"], limit) if bound["observed_samples"] else limit
                     bound["observed_samples"] += 1
                     bound["max"] = max(bound["max"] or 0, total)
                     bound["at_capacity_samples"] += total == limit
@@ -1289,6 +1344,7 @@ def analyze(root, max_gap=90, now=None, intensity=None, allocator=None, screen=T
     report = {
         "run": run_info,
         "schema_version": 2, "provenance": provenance, "intensity": intensity,
+        "other_lookup_slots": other_slots(rows, intensity),
         "run_state": result_state(result),
         "observation_state": freshness(rows, now or datetime.now(timezone.utc)),
         "disk": disk_summary(root, issues),
@@ -1410,6 +1466,9 @@ def markdown(report):
            f"Binary SHA-256: `{report['provenance'].get('sha256', 'unknown')}`.", "",
            f"Run: {report['run_state']}. Baseline: {report['baseline_status']}.", "",
            f"Intensity: {report['intensity']}.", "",
+           *(line for said, most, count in report["other_lookup_slots"] for line in (
+               f"**Lookup slots: the build says {said:g}, and its preset has {most}** ({count} samples). "
+               f"The run is held to {min(said, most):g}.", "")),
            f"Stop reason: {report['stop_reason'] or 'not recorded'}. Clean shutdown: {shutdown}.", "",
            ("| Phase | Samples | Span (h) | Covered (h) | Health failures | Metrics failures "
             "| Peak working set (MiB) | Peak private (MiB) | RSS change (MiB/h) |"),
@@ -1492,6 +1551,74 @@ def markdown(report):
     return "\n".join(out) + "\n"
 
 
+def dry_run_checks(root):
+    """X-win-soak-limits: whether a Windows dry run shows that the 24 hours would give a verdict,
+    as (name, passed, what was seen). It judges the tools and the setup, never Lodestar:
+    memory growth and the uninstall can only come from the real run."""
+    run = read_json(root / "run.json")
+    settings = run.get("settings") if isinstance(run.get("settings"), dict) else {}
+    if settings.get("rehearsal") is not True:
+        raise ValueError("This isn't a dry run: cr0-soak.ps1 records one started with -DryRun")
+    report, issues = analyze(root, screen=False), Counter()
+    rows = load_rows(root, issues)
+    measured = [r for r in rows if r["phase"] == "baseline"]
+    good = [r for r in rows if usable(r)]
+    found = report["issues"]
+    out = []
+
+    def add(name, passed, seen):
+        out.append((name, bool(passed), seen))
+
+    # The whole path was walked: startup, warm-up, the measured window, a published result.
+    add("window", report["collector_completed_window"] and len(measured) >= 10
+        and not found.get("finalization_incomplete") and not found.get("result_sample_count_mismatch"),
+        f"{len(rows)} samples, {len(measured)} of them measured; stop reason {report['stop_reason'] or 'not recorded'}")
+    unread = sum(1 for r in measured if not usable(r))
+    bad_files = found.get("invalid_prom_snapshots", 0) + found.get("missing_prom_snapshots", 0)
+    add("metrics", measured and not unread and not bad_files,
+        f"{unread} measured samples without metrics, {bad_files} unreadable snapshots")
+    # The limits: said by the build, those of Balanced, and never passed.
+    last = (good[-1].get("build") or {}) if good else {}
+    slots, by_preset = last.get("dht_lookup_slots_capacity"), last.get("preset_slots")
+    if not slots or by_preset is None or "sample_backoff_escalate" not in last:
+        add("limits_known", False, "the build doesn't say its lookup slots or its switches")
+    else:
+        limits = sample_limits(good[-1], report["intensity"])
+        add("limits_known", True, f"{limits['peer_requests']} lookups, {limits['sample_frontier']} waiting nodes")
+        # With the switch off every preset has the same slots, so only a wrong number shows.
+        want = preset_slots(last, "balanced")
+        add("balanced", slots == want, f"{slots:g} lookup slots; Balanced has {want}" if by_preset or slots != want else
+            "can't be told from this build's metrics")
+    over = {name: max(p["bounds"][name]["over_capacity_samples"] for p in report["phases"].values()) for name in BOUNDS}
+    unseen = [name for name in BOUNDS if report["phases"]["baseline"]["bounds"][name]["max"] is None]
+    add("under_limits", good and not any(over.values()) and not unseen,
+        ", ".join([f"{n} over its limit" for n, c in over.items() if c] + [f"{n} not read" for n in unseen]) or "all five")
+    # It crawls: a 24-hour run beside a crawler that does nothing would show flat memory.
+    def rise(name):
+        seen = [r["values"][name] for r in good if number(r["values"].get(name))]
+        return seen[-1] - seen[0] if len(seen) > 1 else 0
+    lookups, stored = rise("dht_lookups_completed_total"), rise("torrents")
+    add("crawling", lookups > 0, f"{lookups:g} lookups ended, {stored:g} more torrents")
+    own = [r for r in measured if number(r.get("private_bytes"))]
+    peak = max((r["private_bytes"] for r in own), default=0) / 2**20
+    add("memory_recorded", own and len(own) == len(measured), f"in {len(own)} of {len(measured)} measured samples, at most {peak:,.0f} MiB")
+    disk = report["disk"]
+    add("disk_recorded", disk and disk["minimum_free_bytes"] is not None and not disk["read_failure_observations"],
+        "no disk readings" if not disk or disk["minimum_free_bytes"] is None else f"at least {disk['minimum_free_bytes'] / 2**30:,.0f} GiB free")
+    for name in ("service_restart", "build_binding", "upgrade"):
+        check = report["windows_checks"][name]
+        add(name, check["status"] == "pass", check["evidence"])
+    return out
+
+
+def dry_run_text(checks):
+    failed = [name for name, passed, _ in checks if not passed]
+    out = [f"{'ok  ' if passed else 'FAIL'} {name}: {seen}" for name, passed, seen in checks]
+    out += ["", "DRY RUN FAILED: " + ", ".join(failed) + ". Don't start the 24 hours." if failed else
+            "DRY RUN PASSED. The 24 hours can start. This says nothing about Lodestar's memory yet."]
+    return "\n".join(out) + "\n"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, help="Collector evidence directory (read only)")
@@ -1507,12 +1634,19 @@ def main():
                         help="Leave out the early-warning screen (it never changes the gate)")
     parser.add_argument("--screen-thresholds", type=Path, default=SCREEN_THRESHOLDS,
                         help="The checked-in thresholds, for runs without a frozen copy")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="Judge a run started with cr0-soak.ps1 -DryRun: one line per check, "
+                             "exit status 1 if one failed")
     args = parser.parse_args()
     if not math.isfinite(args.max_gap_seconds) or args.max_gap_seconds <= 0:
         parser.error("--max-gap-seconds must be positive and finite")
     if args.output and args.output.resolve().is_relative_to(args.root.resolve()):
         parser.error("Report output must be outside the evidence directory")
     try:
+        if args.dry_run:
+            checks = dry_run_checks(args.root)
+            print(dry_run_text(checks), end="")
+            return 0 if all(passed for _, passed, _ in checks) else 1
         report = analyze(args.root, args.max_gap_seconds, intensity=args.intensity,
                          allocator=args.c_allocator, screen=not args.no_screen,
                          screen_current=args.screen_thresholds)

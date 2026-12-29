@@ -62,6 +62,13 @@ torrents, or peer addresses. Keep original process logs private.
   `run.json`'s `build_target`), SQLite is already inside mimalloc's bytes.
   Without a recorded target the C allocator is unknown; `--c-allocator
   mimalloc|libc` states it (`linux/README.md`, "Memory attribution").
+- The caps for peer lookups and for the sample queue come from the preset and each
+  sample's own snapshot (`dht_switch`). `dht_lookup_slots_capacity` can lower the
+  lookup cap but never raise it above the preset's slots, and the report names a
+  gauge that differs from them. A build older than those gauges is held to 32 and 20,000.
+- `--dry-run` judges a run started with `cr0-soak.ps1 -DryRun`: one line per check,
+  then `DRY RUN PASSED` or `DRY RUN FAILED`, and exit status 1 if one failed. It
+  shows that the 24 hours would give a verdict, never what that verdict would be.
 - Capacity equality is reported separately from exceeding a cap. These are
   sampled observations; they cannot prove that between-sample ownership was bounded.
 - `writer_stored_total` measures newly stored torrents. It does not prove

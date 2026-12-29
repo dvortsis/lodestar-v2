@@ -797,7 +797,7 @@ impl Store {
     }
 
     fn replace_fetch_queue(&mut self, keys: &[QueuedKey]) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        let tx = crate::begin_write(&mut self.conn)?;
         tx.execute("DELETE FROM fetch_queue", [])?;
         queue_log::clear(&tx)?;
         // A disabled or purged source's keys aren't saved (SRC-14b): a
