@@ -123,7 +123,7 @@ illustrative; the outputs above are the contract.
 | **Result count** | Matches for the AST | `formatCount` ("1,284 results"); `formatCompact` when approximate ("≈ 2.4M results") | ≈ when `total_approx`. 0 → zero-result state | Snapshot (last commit) |
 | **Facet count** | Disjunctive: each facet ignores its own selection (§10.4) | `formatCount`; ≈ + note when sampled | Sampled above 1M matches | Snapshot |
 | **Hidden count** | Junk hidden ("N hidden · Show") and filter-hidden ("N hidden by filters · Show") | `formatCount` | 0 → the control isn't shown | Snapshot |
-| **Per-clause recovery count** | Results if a clause were removed ("Removing `trackers:>=3` gives 1,240") | `formatCount` | ≈ under the same rule as result count | Snapshot |
+| **Per-clause recovery count** | Results if a clause were removed ("Removing `trackers:>=3` gives 1,240") | `formatCount` | Exact up to 10,000 matches, may be ≈ above ([X-search-one-pass](decisions/2026-12-28-X-search-one-pass.md)) | Snapshot |
 | **Took** | Server time for the request | `formatLatency` | — | — |
 | **Headline stats** | Total searchable torrents, + new in the last hour (empty state) | `formatCompact`, `formatCount` | — | Snapshot / event time |
 
@@ -315,7 +315,7 @@ and no DHT estimate. The six nullable swarm fields (`seeders`,
 | Field | Type | Nullable | Metric | Status |
 |---|---|---|---|---|
 | `total` | integer | no | Result count | main |
-| `total_approx` | boolean | no | ≈ on the result count: set only when `total` was estimated (above 100,000 matches, architecture §16 "B5a"); `exact=1` asks for the exact count | main (B5a) |
+| `total_approx` | boolean | no | ≈ on the result count. A search counts every match, however many ([X-search-one-pass](decisions/2026-12-28-X-search-one-pass.md)), so it's set only when the page left out rows the index still had and more matches lie past it. `exact=1` asks for the exact `groups` count of a grouped search | main (B5a) |
 | `took_ms` | number | no | Took | main |
 | `hidden_junk` | integer | no | Hidden count (junk) | planned (needs the default junk threshold, §16 "B5a") |
 | `hidden_count` | integer | no | Hidden count (filters); distinct from the per-torrent `hidden_by_filter` | planned |
@@ -330,7 +330,7 @@ Counts are over exactly what `/search` returns for the same parameters.
 
 | Field | Type | Nullable | Notes |
 |---|---|---|---|
-| `total`, `total_approx` | integer, boolean | no | The search's result count, as `/search` reports it |
+| `total`, `total_approx` | integer, boolean | no | The search's result count. With `lease`, the number that search counted, always (before `/search` takes off rows its page left out). Without `lease` it's the same number too, unless `total_approx` is set: above 200,000 matches, where the counts are sampled, it can be an estimate ([X-total-one-rule](decisions/2026-12-29-X-total-one-rule.md)) |
 | `sampled` | boolean | no | True when any group was computed on a sample (a pass above 1M matches) |
 | `sample_rate` | number 0–1 | yes: null when not sampled | Share of the documents a sampled pass visited, for the "≈" note (`sampled_note`) |
 | `facets.<name>` | `{approx: boolean, distinct: integer, other: integer, values: {value: string, count: integer, selected: boolean, excluded: boolean}[]}` | no | Term facets; **disjunctive** (each ignores the query's own clauses on it, architecture §16 "B6"). `values`: the top 8 (or `limit.<name>`) by count, ties by value, then any selected or excluded value outside them (count may be 0). `other`: the unlisted values' counts summed. `approx`: sampled, show "≈". Flags (`private`, `v2`, `ambiguous`, `imported`, `backfill`) list `yes` and `no`. Names: `type`, `ext`, `res`, `category`, `lang`, `group`, `codec`, `audio`, `hdr`, `private`, `v2`, `has`, `ambiguous`, `imported`, `backfill`, and `adult` only when it has values |

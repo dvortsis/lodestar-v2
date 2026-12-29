@@ -1465,6 +1465,7 @@ placement:
   - X-search-load-10m-b
   - X-suggest-parallel
   - X-search-one-pass
+  - X-total-one-rule
 unplaced_workstream: ws-small
 pinned:
   X-required-web-checks: ws-small

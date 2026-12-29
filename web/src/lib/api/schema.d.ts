@@ -4320,8 +4320,9 @@ export interface components {
              */
             total?: number;
             /**
-             * @description `total` is an estimate, by the same rule as `/search`'s
-             *     `total_approx`: shown with "≈".
+             * @description `total` is an estimate (shown with "≈"): exact up to 10,000
+             *     matches, and may be an estimate above that. The search without the
+             *     clause then gives its exact count.
              */
             total_approx: boolean;
             /** @description The query without the clause: search with it to remove it. */
@@ -6427,8 +6428,17 @@ export interface components {
             stopped: boolean;
             /** Format: double */
             took_ms: number;
-            /** @description The search's result count, as `/search` reports it. */
+            /**
+             * @description The search's result count. With `lease`, the number that search
+             *     counted, always (before `/search` takes off rows its page left
+             *     out).
+             */
             total: number;
+            /**
+             * @description `total` is an estimate (shown with "≈"). Without `lease`, that can
+             *     be above 200,000 matches, and only where the counts are sampled
+             *     too (`sampled`).
+             */
             total_approx: boolean;
             /**
              * @description Groups this index can't serve: fields an older index lacks while
@@ -10123,8 +10133,9 @@ export interface components {
              */
             cursor: string | null;
             /**
-             * @description Count every match exactly, even above 100,000 (within a time
-             *     budget; `total_approx` says whether it made it). `1` or `true`.
+             * @description With `collapse=group`, count the groups exactly, up to about a
+             *     million of them and within a time budget (`groups_approx` says
+             *     whether it made it). `total` is exact without it. `1` or `true`.
              * @default null
              */
             exact: boolean | null;
@@ -10189,8 +10200,9 @@ export interface components {
             /** @description Present only when asked for with `explain`. */
             explain?: components["schemas"]["SearchExplain"];
             /**
-             * @description Groups among all the matches, when `collapsed`: exact while
-             *     `total` is, else an estimate (`groups_approx`).
+             * @description Groups among all the matches, when `collapsed`: exact up to at
+             *     least 100,000 matches, and may be an estimate above that
+             *     (`groups_approx`); `exact` asks for the exact count.
              */
             groups?: number;
             /** @description `groups` is an estimate (shown with "≈"); sent with `groups`. */
@@ -10252,10 +10264,10 @@ export interface components {
             /** @description Matches in all, not just this page. */
             total: number;
             /**
-             * @description `total` is an estimate (above 100,000 matches; shown with "≈");
-             *     ask with `exact` for the exact count. `total` is corrected by the
-             *     rows this page left out; with more matches past the page, it's an
-             *     estimate.
+             * @description `total` is an estimate (shown with "≈"). A search counts every
+             *     match, however many, so it's exact but for one case: `total` is
+             *     corrected by the rows this page left out, and with more matches
+             *     past the page, that makes it an estimate.
              */
             total_approx: boolean;
         };
@@ -17918,7 +17930,7 @@ export interface operations {
                 cursor?: string;
                 /** @description `group`: one row per group of versions, the best under `sort`, with `others` on each hit and `groups` counted; `none` (the default). While group data isn't ready the results come ungrouped and `collapse_unavailable` says why. Send the same value with a `cursor`. */
                 collapse?: "group" | "none";
-                /** @description `1` or `true`: count every match exactly, within a time budget. */
+                /** @description `1` or `true`: with `collapse=group`, count the groups exactly, up to about a million of them and within a time budget. `total` is exact without it. */
                 exact?: boolean;
                 /** @description `1` or `true`: explain each hit's score (`explain` in the response). First page only, at most 100 hits. */
                 explain?: boolean;

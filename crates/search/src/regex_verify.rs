@@ -845,6 +845,13 @@ impl RegexQuery {
 
     /// This segment's matches, verified now (under `cancel`, when the
     /// pass gives one) or by an earlier pass.
+    ///
+    /// What's kept stands for the whole segment. The candidates can hold a
+    /// phrase beside the clause (its scope), and a phrase scorer built
+    /// under a [`crate::seek_guard::Within`] finds only its range's
+    /// matches. So a pass over a piece of a segment must never verify
+    /// here: the piece's matches would be kept as the segment's. A search
+    /// seals its clauses before it scans any piece ([`seal`]).
     fn matches(
         &self,
         prepared: Option<&Prepared>,
@@ -863,10 +870,9 @@ impl RegexQuery {
     }
 
     /// Verifies `readers`, none of them done yet, and keeps their matches.
-    /// Two passes may race on one segment, such as an unsealed sorted
-    /// search's parallel pieces of it: both verify (accepted: it only
-    /// happens outside a lease, within one budget), and the first kept
-    /// wins, so every pass sees one answer.
+    /// Two passes over whole segments may race on one: both verify
+    /// (accepted: it only happens outside a lease, within one budget), and
+    /// the first kept wins, so every pass sees one answer.
     fn verify(
         &self,
         prepared: Option<&Prepared>,

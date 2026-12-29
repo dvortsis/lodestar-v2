@@ -490,6 +490,7 @@ mod tests {
             sample_rate: None,
             unavailable: Vec::new(),
             matches: 10,
+            matches_approx: false,
             stopped: false,
         }
     }
