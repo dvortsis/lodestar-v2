@@ -43,7 +43,7 @@ use crate::query::Node;
 use crate::seek_guard::Within;
 use crate::sorted::{self, By, Order};
 
-mod scan;
+pub(crate) mod scan;
 
 use scan::score_top;
 
@@ -96,10 +96,6 @@ pub struct Lease {
     groups: Mutex<Option<Total>>,
     /// What the first page needs, until any page is read ([`FirstRead`]).
     first: Mutex<Option<First>>,
-    /// Documents a piece of a relevance scan covers ([`scan::piece_of`]).
-    /// One value for every page, so a match's score is summed the same
-    /// way on each of them.
-    piece: u32,
     /// The time relative dates were resolved against.
     now: i64,
     /// The offset `time:` clauses were resolved in (seconds east of UTC).
@@ -227,7 +223,6 @@ impl Lease {
         } else {
             Sort::Relevance
         };
-        let piece = scan::piece_of(node, index.sort_piece());
         let read = |compiled: &Compiled| -> Result<(Total, Option<First>)> {
             match first {
                 FirstRead::Count => Ok((count::total(&searcher, compiled, cancel)?, None)),
@@ -236,7 +231,7 @@ impl Lease {
                     let k = candidates(mode, offset, limit.max(1));
                     let (first, value) = match mode {
                         Mode::Plain | Mode::TwoPhase => {
-                            let (top, n) = score_top(&searcher, compiled, None, k, piece, cancel)?;
+                            let (top, n) = score_top(&searcher, compiled, None, k, cancel)?;
                             (First::Scored { k, top }, n)
                         }
                         Mode::Field(order) => {
@@ -320,7 +315,6 @@ impl Lease {
             total: Mutex::new(total),
             groups: Mutex::new(None),
             first: Mutex::new(top),
-            piece,
             now,
             utc_offset,
             regex_bytes,
@@ -342,7 +336,6 @@ impl Lease {
             total: Mutex::new(total),
             groups: Mutex::new(None),
             first: Mutex::new(None),
-            piece: u32::MAX,
             now: 0,
             utc_offset: 0,
             regex_bytes: 0,
@@ -736,7 +729,7 @@ impl Lease {
         cancel: &CancelToken,
     ) -> Result<Vec<Scored>> {
         let (s, c) = (&self.searcher, &self.compiled);
-        Ok(score_top(s, c, after, k, self.piece, cancel)?.0)
+        Ok(score_top(s, c, after, k, cancel)?.0)
     }
 
     /// The best `k` matches by phase-1 score: from `first` when it holds
@@ -930,9 +923,9 @@ enum Windows {
 
 /// A hit in relevance order: higher scores first, then lower addresses.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Scored {
-    score: Score,
-    addr: DocAddress,
+pub(crate) struct Scored {
+    pub(crate) score: Score,
+    pub(crate) addr: DocAddress,
 }
 
 impl Scored {
