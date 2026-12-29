@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01MMjhnB1NabG7qqzGfcLyRM",
-  "updated_at": "2026-12-29T11:13:48Z",
+  "updated_at": "2026-12-29T12:03:37Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11940,7 +11940,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-29T11:13:48Z",
+    "updated": "2026-12-29T12:03:37Z",
     "items": [
       {
         "slot": 1,
@@ -11954,11 +11954,11 @@
       },
       {
         "slot": 2,
-        "slice": "X-search-plain-scan",
+        "slice": "CR-COMB",
         "role": "build",
         "agent": "claude",
-        "doing": "Simpler word scans: #1866, in review",
-        "since": "2026-12-29T11:13:48Z",
+        "doing": "The new crawl defaults, ready to merge after the crawl test passes: last checks",
+        "since": "2026-12-29T12:03:37Z",
         "owner": "duet",
         "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
       },
@@ -11975,11 +11975,11 @@
       },
       {
         "slot": 4,
-        "slice": "X-cmp-ready",
+        "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "Two faults in the bitmagnet comparison's steps, found by a dry run",
-        "since": "2026-12-29T11:13:48Z",
+        "doing": "Trying the steps of the cut and the release ahead of time",
+        "since": "2026-12-29T12:03:37Z",
         "owner": "duet",
         "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
       },
