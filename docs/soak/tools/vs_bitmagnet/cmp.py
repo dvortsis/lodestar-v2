@@ -54,6 +54,8 @@ PAIRS = 200       # pairs of words are drawn from this many of the most frequent
 MEM = ("anon", "shmem", "file", "file_mapped", "inactive_file")
 GAP = 0.10        # a class counts only if both systems' shares with hits are within 10 points
 MIN_CLASSES = 3   # fewer comparable classes in a set: that set's latency row goes to the owner
+MEMORY = {"pss": "all in use", "held": "own and shared only"}  # both are recorded and told, for both systems
+MEMORY_GATE = "pss"  # the one that gates; the other is reported. The owner's choice: change only this line
 REFUSED = ("http_401", "http_403")
 now = time.perf_counter
 # Straight to loopback, whatever proxy the shell's environment names.
@@ -551,10 +553,10 @@ def cmd_measure(a):
         raise SystemExit("STOP: a cgroup could no longer be read (%s); the turn is void"
                          % out["stopped"])
     m1, m4 = out["phases"]["m1"], out["phases"]["m4"]
-    print("%s turn %s: 1 client p95 %s ms, 4 clients p95 %s ms, errors %d, resident peak %d MiB"
+    print("%s turn %s: 1 client p95 %s ms, 4 clients p95 %s ms, errors %d, memory peak %s"
           % (a.system, a.turn, m1.get("p95_ms"), m4.get("p95_ms"),
              sum(m1["errors"].values()) + sum(m4["errors"].values()),
-             out["memory"]["peak"]["pss"] // 2**20))
+             ", ".join("%s %d MiB" % (k, out["memory"]["peak"][k] // 2**20) for k in MEMORY)))
 
 
 KNOWN = 200       # torrents asked for by name
@@ -643,7 +645,7 @@ def cmd_compare(a):
     if not all(by_sys.values()):
         raise SystemExit("STOP: compare needs at least one turn of each system")
     label = {id(t): "turn%s-%s" % (t["turn"], t["system"]) for t in turns}
-    out = {"schema": 1, "max_share_gap": GAP, "min_classes": MIN_CLASSES,
+    out = {"schema": 1, "max_share_gap": GAP, "min_classes": MIN_CLASSES, "memory_gate": MEMORY_GATE,
            "turns": sorted(label.values()), "sets": {}}
     for name in ("m1", "m4"):
         classes, keep = {}, []
@@ -674,7 +676,7 @@ def cmd_compare(a):
             row[p] = {"lodestar_worse": worst([per_turn[label[id(t)]].get(p) for t in by_sys["lodestar"]]),
                       "bitmagnet_better": best([per_turn[label[id(t)]].get(p) for t in by_sys["bitmagnet"]])}
         out["sets"][name] = row
-    for k in ("pss", "held"):
+    for k in MEMORY:
         out["memory_peak_" + k] = {
             "lodestar_higher": max(t["memory"]["peak"][k] for t in by_sys["lodestar"]),
             "bitmagnet_lower": min(t["memory"]["peak"][k] for t in by_sys["bitmagnet"])}
@@ -687,6 +689,11 @@ def cmd_compare(a):
               % (name, len(row["comparable_classes"]), len(CLASSES),
                  "" if row["enough_classes"] else " (too few: the owner decides)",
                  row["p95_ms"]["lodestar_worse"], row["p95_ms"]["bitmagnet_better"]))
+    for k, what in MEMORY.items():
+        peak = out["memory_peak_" + k]
+        print("memory %s (%s), %s: lodestar higher %.1f MiB, bitmagnet lower %.1f MiB"
+              % (k, what, "gates" if k == MEMORY_GATE else "reported only",
+                 peak["lodestar_higher"] / 2**20, peak["bitmagnet_lower"] / 2**20))
 
 
 # PostgreSQL needs these, and they're often empty: a zip can lack them.

@@ -106,10 +106,11 @@ class Verdict(unittest.TestCase):
         return {"queries_sha256": "a", "system": system, "turn": str(n), "phases": phases, "memory": {"peak": {"pss": pss, "held": pss}}}
 
     def compare(self, turns):
-        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as said:
             for i, t in enumerate(turns):
                 Path(d, f"{i}").write_text(json.dumps(t))
             c.main(["compare", *(f"{d}/{i}" for i in range(len(turns))), "--out", f"{d}/out"])
+            self.said = said.getvalue().splitlines()
             return json.loads(Path(d, "out").read_text())
 
     def test_lodestars_worse_turn_against_bitmagnets_better_one(self):
@@ -117,6 +118,35 @@ class Verdict(unittest.TestCase):
                             self.turn(3, "bitmagnet", 15, pss=400), self.turn(4, "lodestar", 7, pss=120)])
         self.assertEqual(out["sets"]["m1"]["p95_ms"], {"lodestar_worse": 7.0, "bitmagnet_better": 15.0})
         self.assertEqual(out["memory_peak_pss"], {"lodestar_higher": 120, "bitmagnet_lower": 300})
+
+    def test_both_memory_figures_are_told_and_one_line_says_which_gates(self):
+        mib = 2**20
+        turns = [self.turn(n, system, 5, pss=pss * mib) for n, system, pss in ((1, "lodestar", 900), (2, "bitmagnet", 700), (3, "bitmagnet", 800), (4, "lodestar", 950))]
+        for t, held in zip(turns, (400, 600, 650, 410)):
+            t["memory"]["peak"]["held"] = held * mib
+        for gate, words in (("pss", ("gates", "reported only")), ("held", ("reported only", "gates"))):
+            with self.subTest(gate=gate), mock.patch.object(c, "MEMORY_GATE", gate):
+                out = self.compare(turns)
+                self.assertEqual(out["memory_gate"], gate)
+                self.assertEqual(out["memory_peak_pss"], {"lodestar_higher": 950 * mib, "bitmagnet_lower": 700 * mib})
+                self.assertEqual(out["memory_peak_held"], {"lodestar_higher": 410 * mib, "bitmagnet_lower": 600 * mib})
+                self.assertEqual(self.said[-2:], [
+                    f"memory pss (all in use), {words[0]}: lodestar higher 950.0 MiB, bitmagnet lower 700.0 MiB",
+                    f"memory held (own and shared only), {words[1]}: lodestar higher 410.0 MiB, bitmagnet lower 600.0 MiB"])
+        self.assertIn(c.MEMORY_GATE, c.MEMORY)
+
+    def test_a_turn_tells_both_memory_peaks(self):
+        system = mock.Mock()
+        system.search.return_value = (0.01, 1, 1, False)
+        system.ready.return_value = {}
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(c.SYSTEMS, bitmagnet=lambda: system), \
+                mock.patch.object(c.Sampler, "read", lambda _: ({"pss": 300 * 2**20, "held": 200 * 2**20}, 1.0)), \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            Path(d, "queries").write_text(json.dumps({"sets": {k: [["mid", "a"], ["mid", "b"]] for k in c.SETS}}))
+            c.main(["measure", "--system", "bitmagnet", "--turn", "2", "--queries", f"{d}/queries", "--cgroup", d, "--out", f"{d}/out"])
+            peak = json.loads(Path(d, "out").read_text())["memory"]["peak"]
+        self.assertEqual(peak, {"pss": 300 * 2**20, "held": 200 * 2**20})
+        self.assertTrue(said.getvalue().endswith("errors 0, memory peak pss 300 MiB, held 200 MiB\n"), said.getvalue())
 
     def test_only_classes_both_match_alike_count(self):
         far = {"mid": 0.5, "rare": 0.89, "common": 0.4, "two_words": 0.2}
@@ -362,6 +392,15 @@ class Guards(unittest.TestCase):
             stub(self.tools, docker=f"""case "$*" in *hashtextextended*) printf '{rows}';; *-f\\ -*) grep -q bitmagnet_server && echo "bitmagnet_server is ready" || echo "bitmagnet_reader is ready";; esac""")
             self.assertEqual(self.step("serve"), want)
 
+    def test_postgresql_does_nothing_by_itself_from_its_first_start(self):
+        """Autovacuum moves the snapshot, and Lodestar's import refuses a source that changes."""
+        self.after("copy")
+        (self.work / "postgres").mkdir()
+        stub(self.tools, docker=f'echo "$*" >>{self.d}/calls')
+        self.step("serve")
+        made = [l for l in (self.d / "calls").read_text().splitlines() if l.startswith("create --name cmp-postgres ")]
+        self.assertEqual([l.split(" postgres:16-alpine ")[1] for l in made], ["-c listen_addresses= -c autovacuum=off"])
+
     def test_a_container_that_starts_between_two_turns_is_noticed(self):
         self.after("sizes")
         stub(self.tools, sync=f"touch {self.d}/turned", docker=f'''case "$*" in "ps --format"*) [[ ! -e {self.d}/turned ]] || echo other;; *State.Pid*) echo $$;; esac''',
@@ -543,6 +582,104 @@ exit 0""")
             self.assertEqual(len(guard), 2)
             for line in guard:
                 self.assertRegex(line, r"--on-active=30s --on-unit-active=30s --timer-property=AccuracySec=1s ")
+
+    def test_every_part_gets_its_24_hours_and_starts_only_once_testerbox_is_on_hold(self):
+        text = SHEET.read_text(encoding="utf-8")
+        self.assertEqual(set(re.findall(r'^sh "\$C/hold\.sh" (\d+)', text, re.M)), {"24"})
+        steps = re.findall(r'^(.*)sh "\$C/step\.sh" (\S+)', text, re.M)
+        self.assertEqual([name for _, name in steps], ["copy", "queries", "lodestar", "clean-lodestar", "lodestar", "clean-all"])
+        for before, name in steps:
+            self.assertEqual(before, "" if name.startswith("clean") else 'sh "$C/hold.sh" 24 && ', name)
+
+    def test_what_else_runs_is_looked_at_only_after_the_pause(self):
+        step = SHEET.read_text(encoding="utf-8").split("\n## Step 1:")[1].split("\n## ")[0]
+        places = [step.index(t) for t in ('\nsh "$C/hold.sh" 24', "\ndocker stop -t 120 bitmagnet-restore ", "\ndocker ps --format '{{.Names}}' ", "| docker build ")]
+        self.assertEqual(places, sorted(places))
+
+
+class BenchLoop(unittest.TestCase):
+    """The pause of the comparison's sheet and of the 24-hour run's, run as written. Only the loop's folder is another one."""
+
+    SHEETS = ((SHEET, "C", "hold.sh"), (SHEET.with_name("crawl.md"), "R", "pause.sh"))
+
+    def each(self):
+        for sheet, name, pause in self.SHEETS:
+            with self.subTest(sheet=sheet.name), tempfile.TemporaryDirectory() as d:
+                self.d, self.work, self.loop, self.pause = Path(d), Path(d, "work"), Path(d, "loop"), pause
+                self.work.mkdir()
+                self.block = next(b for b in re.findall(r"```sh\n(.*?)```", sheet.read_text(encoding="utf-8"), re.S) if pause in b and "cat >" in b)
+                self.assertIn("/etc/lodestar-bench/paused", self.block)
+                self.block = self.block.replace("/etc/lodestar-bench", str(self.loop))
+                self.env = {"PATH": f"{d}/bin:/usr/bin:/bin", name: str(self.work), "SRC": f"{d}/src",
+                            **dict.fromkeys(("ENTRY", "IMAGE", "COMMIT", "TOOLS", "NOTICE", "S", "QUALIFIED"), "x")}
+                stub(Path(d, "bin"), sleep="exit 0", systemd_run="exit 0", systemctl="exit 0", jq="echo balanced",
+                     install='[[ $1 != -d ]] || exit 0\nexec /usr/bin/install "$@"')
+                self.docker("")
+                yield
+
+    def docker(self, runners, top="Runner.Listener run"):
+        """`runners`: what `docker ps` lists for the bench image."""
+        stub(self.d / "bin", docker=f"""case "$1" in ps) [[ "$*" != *ancestor=lodestar-bench-runner* ]] || printf '{runners}';; top) {f"echo '{top}'" if top else "exit 1"};;
+stop) echo "$2" >>{self.d}/stopped; [[ ! -e {self.loop} || -e {self.loop}/paused ]] || echo early >>{self.d}/stopped;; esac""")
+
+    def stopped(self):
+        return (self.d / "stopped").read_text().split() if (self.d / "stopped").exists() else []
+
+    def paste(self):
+        done = subprocess.run(["bash", "-c", self.block], env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.stderr, "")
+        return done.stdout.splitlines()
+
+    def script(self, name, *args):
+        return subprocess.run(["sh", str(self.work / name), *args], env=self.env, capture_output=True, text=True, timeout=60)
+
+    def test_it_makes_the_pause_and_takes_its_own_away(self):
+        for _ in self.each():
+            self.loop.mkdir()
+            self.assertIn("on hold", self.paste())
+            self.assertEqual((self.loop / "paused").stat().st_mode & 0o777, 0o600)
+            self.assertEqual(self.script(self.pause, "24").returncode, 0)  # a later step sets it again
+            self.assertTrue((self.loop / "paused").exists())
+            self.assertEqual(self.script("back.sh").returncode, 0)
+            self.assertFalse((self.loop / "paused").exists())
+            (self.loop / "paused").touch()  # someone else's, later
+            self.script("back.sh")
+            self.assertTrue((self.loop / "paused").exists())
+
+    def test_a_pause_that_was_there_stays(self):
+        for _ in self.each():
+            self.loop.mkdir()
+            (self.loop / "paused").write_text("theirs")
+            self.assertIn("on hold", self.paste())
+            self.script("back.sh")
+            self.assertEqual((self.loop / "paused").read_text(), "theirs")
+
+    def test_without_the_loop_nothing_is_made(self):
+        for _ in self.each():
+            self.assertIn("on hold", self.paste())
+            self.script("back.sh")
+            self.assertFalse(self.loop.exists())
+            self.assertFalse((self.work / "loop-paused").exists())
+
+    def test_a_runner_without_a_job_is_stopped_once_the_loop_is_paused(self):
+        for _ in self.each():
+            self.loop.mkdir()
+            self.docker("one\\ntwo\\n")
+            self.assertIn("on hold", self.paste())
+            self.assertEqual(self.stopped(), ["one", "two"])
+
+    def test_a_runner_with_a_job_or_one_that_cant_be_read_is_left_alone(self):
+        for top, said in (("Runner.Listener run\nRunner.Worker spawnclient", ["a bench job runs"]), (None, [])):
+            for _ in self.each():
+                self.loop.mkdir()
+                self.docker("one\\n", top)
+                lines = self.paste()
+                self.assertNotIn("on hold", lines)
+                self.assertEqual([l for l in lines if "bench" in l and "paused" not in l], said)
+                self.assertNotEqual(self.script(self.pause, "24").returncode, 0)  # so no step starts after `&&`
+                self.assertEqual(self.stopped(), [])
+                self.script("back.sh")
+                self.assertFalse((self.loop / "paused").exists())
 
 
 if __name__ == "__main__":
