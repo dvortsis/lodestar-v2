@@ -316,6 +316,12 @@ household's network gets slow or drops connections. Start at `low`, raise the in
 step by step, and watch the router's connection count. The VPN variant avoids
 this on the home side because the tunnel carries the load.
 
+**To turn uTP off** (after v0.6.1 it's on by default), set
+`LODESTAR_DHT_UTP=false`, or `utp = false` under `[dht]` in `config.toml`, and
+restart Lodestar. It then fetches over TCP only. The variable wins over the
+file. `lodestar settings set transport.utp false` doesn't do it: that value is
+only saved, and nothing uses it.
+
 ## 5. Unraid Storage
 
 - **Put `/data` on a pool, not the array and not `/mnt/user`.** Use

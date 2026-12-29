@@ -439,6 +439,24 @@ fn shown(m: &Meta, v: &SettingValue) -> String {
     s
 }
 
+/// What turns uTP on or off for metadata fetches.
+const UTP_SWITCH: &str = "`[dht] utp` in config.toml or LODESTAR_DHT_UTP";
+
+/// For a setting that's stored but that nothing reads
+/// (`settings/transport.rs`; the app's screens leave it out): what decides
+/// instead.
+fn unused(m: &Meta) -> Option<String> {
+    match (m.section.as_str(), m.name.as_str()) {
+        ("transport", "utp") => Some(format!(
+            "{UTP_SWITCH} decides whether Lodestar fetches over uTP."
+        )),
+        ("transport", "fallback_to_tcp") => Some(format!(
+            "{UTP_SWITCH} decides whether Lodestar tries uTP, and TCP is always the fallback."
+        )),
+        _ => None,
+    }
+}
+
 fn get(config: &Config, setting: Option<&str>) -> Done {
     let offline = Offline::open(config)?;
     let fields = offline.fields();
@@ -460,7 +478,9 @@ fn get(config: &Config, setting: Option<&str>) -> Done {
         if v.read_only {
             println!("  read-only here");
         }
-        if v.restart_required {
+        if let Some(decides) = unused(&m) {
+            println!("  only saved: nothing uses this value. {decides}");
+        } else if v.restart_required {
             println!("  a change applies at the next start");
         }
     } else {
@@ -477,11 +497,16 @@ fn get(config: &Config, setting: Option<&str>) -> Done {
         {
             let v = offline.value(m);
             println!(
-                "{}.{} = {}  [{}]",
+                "{}.{} = {}  [{}]{}",
                 m.section,
                 m.name,
                 shown(m, &v),
-                source_name(&v)
+                source_name(&v),
+                if unused(m).is_some() {
+                    format!("  (only saved, nothing uses it; {UTP_SWITCH} decides)")
+                } else {
+                    String::new()
+                }
             );
         }
     }
@@ -612,7 +637,7 @@ fn set(config: &Config, setting: &str, text: &str) -> Done {
             title(&m.section)
         );
     }
-    report(&after, &settled);
+    report(&m, &after, &settled);
     Ok(())
 }
 
@@ -648,7 +673,7 @@ fn reset(config: &Config, setting: &str) -> Done {
              by `lodestar settings reset --all`.)"
         );
     }
-    report(&after, &settled);
+    report(&m, &after, &settled);
     Ok(())
 }
 
@@ -736,8 +761,10 @@ fn reset_all(config: &Config) -> Done {
 }
 
 /// What happens next, after a save or a reset.
-fn report(after: &SettingValue, settled: &[&str]) {
-    if after.restart_required {
+fn report(m: &Meta, after: &SettingValue, settled: &[&str]) {
+    if let Some(decides) = unused(m) {
+        println!("The value is only saved: nothing uses it. {decides}");
+    } else if after.restart_required {
         println!("It applies at the next start.");
     } else {
         println!("A running server would apply it live; it's read at the next start.");

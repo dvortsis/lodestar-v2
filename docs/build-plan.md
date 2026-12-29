@@ -26,7 +26,7 @@ Status as of `main` at `6d182769` (2026-12-22T03:27Z). This is a snapshot and go
 |---|---|---|
 | **v0.5.1, v0.6.0, v0.6.1** | Published (§2.131) | |
 | **Sources** | SRC-G passed; every plug-in slice merged but SRC-10b, which was dropped; Prowlarr and Jackett can be turned on (#1828) | X-consent-gate-lift-external and X-plugins-connect in 1.1 |
-| **Crawler** | Every experiment is built behind its switch, all off by default. The accepted baseline is 12.3 a minute, against a gate of 100 | G-cr-qual again (its second run reached 82 a minute), CR-COMB, then G-v1-crawler |
+| **Crawler** | Every experiment is built behind its switch. CR-COMB makes the settings that passed G-cr-qual the defaults: 11 of the 12 switches on, `route_backoff` off. The accepted baseline was 12.3 a minute, against a gate of 100 | G-v1-crawler, on the release candidate |
 | **Workers and companions** | Merged; WK-G and CMP-G passed | The chaos gate again on the release candidate |
 | **M6 packaging** | 16 of 17 | G-m6, on the release candidate |
 | **Imports** | The 1M and 10M imports and the 10M rebuild passed on testerbox | The 50M import's second run ended on 2026-12-22 (`docs/operations/imports/pilots/50m/RESULTS.md`); then CR-3. Neither gates 1.0 |
@@ -492,7 +492,7 @@ flowchart LR
 | Complication | Why it matters | Mitigation |
 |---|---|---|
 | The crawler gap may be structural | One IP and BEP 51's per-node intervals may cap discovery well below 100/min, whatever we tune | The early comparator shows what's possible on the same IP; Checkpoint 1 brings it to the owner before CR-5; workers (more IPs) serve the stretch |
-| uTP can't be simulated | CR-SIM has no transport layer | Live A/B only; `dht.utp` stays off until it wins; the Settings field stays labelled "not active yet" so a saved value can't decide an A/B arm |
+| uTP can't be simulated | CR-SIM has no transport layer | Live runs only; `dht.utp` is on by default since CR-COMB, with the settings that passed G-cr-qual; the Settings field is only saved and isn't on any screen, so a saved value can't decide an A/B arm |
 | The owner's machines are a bottleneck | Soak, A/B arms, comparator days and pilots all need them, and each needs exclusive use | §0.7 calendar; the runner states the next machine booking in every daily summary |
 | A host plugin interrupts a run | r2 was stopped by CA Docker Auto Update; Appdata Backup can stop containers | Host checklist before every run: exclude the containers from auto-update and backup plugins and record the next scheduled plugin runs |
 | Search rebuild at scale | A blue/green rebuild needs about 2× index disk and hours at 50M | SB-6 lands before the 10M pilot; G-rebuild-10M measures a real v5 → v6 rebuild at 10M |

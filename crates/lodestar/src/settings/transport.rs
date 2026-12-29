@@ -1,8 +1,10 @@
-//! Fetch transport: how metadata fetches reach peers. Stored and shown
-//! only; they change nothing but what's saved, and the UI labels them
-//! "not active yet". Whether fetches use uTP is the CR-4 switch `dht.utp`,
-//! on by default since CR-COMB, not these (a saved value would override its
-//! variable); see docs/decisions/2026-11-02-CR-4.md.
+//! Fetch transport: how metadata fetches reach peers. Stored only: they
+//! change nothing but what's saved, the app's screens leave them out
+//! (`INERT` in `shell/screens.ts`), and `lodestar settings` says that
+//! nothing uses them (`unused` in `cli/settings.rs`). Whether fetches use
+//! uTP is the CR-4 switch `dht.utp`, on by default since CR-COMB, not these
+//! (a saved value would override its variable); see
+//! docs/decisions/2026-11-02-CR-4.md.
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;

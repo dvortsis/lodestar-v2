@@ -1,4 +1,5 @@
-//! CR-1b's target prefixes (`dht.target_prefixes`, off by default).
+//! CR-1b's target prefixes (`dht.target_prefixes`, on by default in
+//! the app since CR-COMB; this crate's own default stays off).
 //!
 //! With the switch on, each random routing target the sampler draws (the
 //! `sample_infohashes` target and the exploration `find_node`) takes its

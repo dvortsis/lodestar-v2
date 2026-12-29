@@ -78,7 +78,7 @@ fn ok(port: u16, head: &str) -> (String, String) {
 }
 
 #[test]
-fn a_default_install_leaves_the_later_features_off() {
+fn a_default_install_crawls_as_qualified_and_leaves_the_rest_off() {
     let dir = tempfile::tempdir().unwrap();
     // The runner's own environment mustn't decide a default.
     let mut command = Command::new(env!("CARGO_BIN_EXE_lodestar"));
