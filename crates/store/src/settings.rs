@@ -82,7 +82,7 @@ impl Store {
     /// none does. For a caller's own binary rows (SP-4's signature set);
     /// [`Store::settings_with_prefix_raw`] reads them back.
     pub fn update_settings_raw(&mut self, set: &[(&str, &[u8])], remove: &[&str]) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        let tx = crate::begin_write(&mut self.conn)?;
         {
             let mut upsert = tx.prepare_cached(
                 "INSERT INTO settings (key, value) VALUES (?1, ?2)
@@ -103,7 +103,7 @@ impl Store {
     /// Stores every `(key, text)` pair in `set` and deletes every key in
     /// `remove`, in one transaction: all of it happens, or none does.
     pub fn update_settings_text(&mut self, set: &[(&str, &str)], remove: &[&str]) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        let tx = crate::begin_write(&mut self.conn)?;
         {
             let mut upsert = tx.prepare_cached(
                 "INSERT INTO settings (key, value) VALUES (?1, ?2)

@@ -158,7 +158,7 @@ impl Store {
 
     /// Removes a subscription and its data. Returns whether it existed.
     pub fn remove_subscription(&mut self, id: i64) -> Result<bool> {
-        let tx = self.conn.transaction()?;
+        let tx = crate::begin_write(&mut self.conn)?;
         if is_floor(&tx, id)? {
             crate::floor::bump_lists(&tx)?;
         } else {
