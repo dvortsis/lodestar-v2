@@ -2092,7 +2092,7 @@ impl Store {
     /// The copy of the hold a hash paired with it was given
     /// ([`crate::pairs`]) goes with it, in the same transaction.
     pub fn release(&mut self, hash: &[u8; 20]) -> Result<bool> {
-        let tx = self.conn.transaction()?;
+        let tx = crate::begin_write(&mut self.conn)?;
         let tomb = crate::pairs::rows_of(
             &tx,
             "tombstones",
@@ -2299,7 +2299,7 @@ impl Store {
         {
             for table in ["quarantine", "tombstones"] {
                 loop {
-                    let tx = self.conn.transaction()?;
+                    let tx = crate::begin_write(&mut self.conn)?;
                     let mut deleted = Vec::new();
                     {
                         let mut stmt = tx.prepare_cached(&format!(
@@ -2391,7 +2391,7 @@ impl Store {
         let mut total = 0;
         let mut deleted_any = false;
         for chunk in hashes.chunks(crate::MARK_CHUNK) {
-            let tx = self.conn.transaction()?;
+            let tx = crate::begin_write(&mut self.conn)?;
             let mut free = Vec::new();
             let mut seen = std::collections::HashSet::new();
             {
@@ -2493,7 +2493,7 @@ impl Store {
     /// holds, [`KEPT_RULES`], or one a payload signature on the floor
     /// dropped ([`crate::size_drops`]), which only `release` lifts).
     pub fn release_many(&mut self, hashes: &[[u8; 20]]) -> Result<Vec<bool>> {
-        let tx = self.conn.transaction()?;
+        let tx = crate::begin_write(&mut self.conn)?;
         let mut had = Vec::with_capacity(hashes.len());
         let mut ended = Vec::new();
         {
