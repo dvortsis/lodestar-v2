@@ -38,7 +38,7 @@ Each one records its result under `docs/gates/v1/<gate>/`, with the commit it me
 - `gates-v1.yml` by hand on `main`, with the fuzzing. The weekly run leaves the fuzzing out;
 - the audits' tests and what's missing among them ([below](#g-v1-audits)), and the frame rate;
 - **a first cold walk with the image `:nightly`,** with the guide of `main`, on testerbox when it's free;
-- once CR-COMB is in, an hour of the Windows test with the nightly's MSI, to see that its collector fits 1.0's crawler settings ([question 1](#questions));
+- once CR-COMB is in, an hour of the Windows test with the nightly's MSI, to see that its collector fits 1.0's crawler settings;
 - the release pull request's texts, ready as a branch.
 
 **From the cut to the final tag:**
@@ -163,7 +163,7 @@ It passes when the magnet is copied and every finding is fixed or placed by the 
 - **`migrates` and `reindex`** are what `main`'s nightly run of 2026-12-29 saw, from 0.5.1, 0.6.0 and 0.6.1: the store goes from format 27 (0.6.1) to 30, and the search index from 9 to 11. The pull request's own update test compares them again.
 - **`level`** is the runner's call (2026-12-26). **`security`** is true while 1.0 holds security fixes that 0.6.1 doesn't have.
 - **`manual_steps` and `min_from`** go together: from 0.6.0 on, nothing has to be done by hand. 0.5.1 has steps (0.6.0's notes), and has no updater to read this. M8-DOC-4 checks both against the release notes.
-- **`reindex_bytes`** is the size of both finished indexes at 10 million torrents (4,170.5 and 7,573.0 MB, the benchmark of 2026-12-29). 0.6.0's figure was the growth at the peak of a real rebuild, which is more ([question 2](#questions)).
+- **`reindex_bytes`** is the size of both finished indexes at 10 million torrents (4,170.5 and 7,573.0 MB, the benchmark of 2026-12-29). 0.6.0's figure was the growth at the peak of a real rebuild, which is more ([question 1](#questions)).
 
 ## The Legal Notice's line
 
@@ -178,9 +178,8 @@ It passes when the magnet is copied and every finding is fixed or placed by the 
 ## Questions
 
 **For the runner:**
-1. **The Windows test's collector stops a 1.0 build.** `cr0-soak.ps1` and `analyze_cr0.py` hold the crawler to 32 lookups and 20,000 waiting nodes. With the settings that CR-COMB makes the defaults once G-cr-qual has qualified them, the crawler has 128 lookups and the second can reach 40,000. Three readings over a limit end the run. The Linux collector takes these limits from the preset (`linux/collect.py`); the Windows one needs the same, before the candidate. It also stops at 1 GB of memory with mapped files counted, which §2.146 no longer does.
-2. **`reindex_bytes`:** the peak of a real rebuild from 0.6.1's index hasn't been measured.
-3. **The cold walk has no sheet for testerbox yet.** Its commands (the leak test, the host guard, the clean-up) have to be written before the first walk.
+1. **`reindex_bytes`:** the peak of a real rebuild from 0.6.1's index hasn't been measured.
+2. **The cold walk has no sheet for testerbox yet.** Its commands (the leak test, the host guard, the clean-up) have to be written before the first walk.
 
 **For the owner:**
 1. Which Windows PC runs the 26-hour test (owner queue item 75).

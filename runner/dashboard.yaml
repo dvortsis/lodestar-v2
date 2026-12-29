@@ -1159,6 +1159,7 @@ placement:
   - X-gates-keep-cause
   - M8-NET-E2E
   - M8-WIN-1
+  - X-win-soak-limits
 - ws: ws-m8-chaos
   match:
   - M8-CHAOS-*
@@ -2629,6 +2630,11 @@ owner_queue:
   action: 'In the repository''s Settings, under General, turn on "Automatically delete head branches", so merged branches no longer need deleting by hand. Then say what to do with three old pull requests: #632, #920 and #1231'
   unblocks: A tidy repository (audit F-135)
   when: When convenient
+- n: 80
+  type: question
+  action: 'Does your rule that every test crawl goes through a VPN (§2.85) also hold for your own installations of the 1.0 release candidate: the 24-hour Windows test, and the short look on Unraid? With a VPN, the runner writes its steps into both pages. Without one, that PC''s or server''s home address is visible to the other computers it crawls'
+  unblocks: The steps for the 1.0 Windows test (G-v1-windows) and the Unraid install (G-m6)
+  when: Before you tag the 1.0 release candidate
 gates:
 - id: G-v05
   name: v0.5 MVP exit
@@ -2852,7 +2858,7 @@ soak:
   start: '2026-11-06T13:12:25Z'
   end: '2026-11-06T13:12:25Z'
 notes:
-  updated: '2026-12-29T04:05Z'
+  updated: '2026-12-29T15:54Z'
   now:
   - label: Where 1.0 stands (2026-12-29)
     text: 'The speed test with 10 million torrents ran again on 2026-12-29. Most of the slow searches are fixed. Three are still just over their limit: a word with a filter (32.5 ms where 30 is allowed), a word with an "or" of swarm filters (32.4 of 30), and the first broad search inside file names (151.4 of 150). They get one more fix, and then only the search part is repeated. Memory passes now, by your decision of 2026-12-29 (§2.146): Lodestar itself used 406 MB of the 1,000 allowed. The faster crawler settings found 138 torrents a minute over 13 hours on testerbox; the goal is 100. The runner ended that run without a verdict, because the search index had changed on main in the meantime. A new 36-hour run follows, and if it passes, these settings become the defaults (CR-COMB). The nightly browser tests have been green since 2026-12-27, so 1.0 can be cut on 2027-01-02 at the earliest. The cut also waits for one step from you, item 62 in your queue. Then you cut the release candidate, and its tests run on testerbox, about 2 to 2½ days in all.'
@@ -2866,8 +2872,8 @@ notes:
     text: 'Crawl tests on testerbox need no asking, and the remaining 1.0 tests run there instead of on lodestar-host, which you can leave alone until after 1.0. The About page links to Ko-fi in a new tab. Prowlarr, when Lodestar runs it, always asks for a login. You accepted eight recommendations for 1.0 (§2.139) and the sentence about private results (§2.140). When a torrent is purged, Lodestar also forgets that its two hashes belong together (§2.141). The runner looks for the cause of every failed check, and uses fewer build sessions when there is less to do.'
   - label: The audit and your four answers (2026-12-22, §2.123)
     text: 'A second full audit of the project ran. The runner checked it and accepted most of it. You said "Go with all four" to its four questions. (1) 1.0 ships the faster crawler settings, once they pass a 24-hour run on testerbox through the VPN. (2) The 50M import doesn''t hold up 1.0. (3) Prowlarr and Jackett are in 1.0; asked separately, you saved the torrent cache and the other add-ons for 1.1. (4) The bitmagnet comparison''s three crawl-speed measures are published but don''t hold up 1.0. The audit also asked for the security release for v0.5.1 users, which is out now (0.6.0). The full report is in docs/reviews/2026-12-22-comprehensive-audit.'
-  - label: Claude Duet is the runner (2026-12-28, §2.143)
-    text: 'Since 2026-12-28T05:19Z Claude Duet builds, reviews and merges, and plans the tests on testerbox, with at most six build sessions at once.'
+  - label: Agent Runner is the runner again (2026-12-29, §2.147)
+    text: 'Since 2026-12-29T15:52Z Agent Runner builds, reviews and merges again, and plans the tests on testerbox, with at most six build sessions at once. Claude Duet finishes its four open slices, hands over each slot as its slice merges, and then pauses.'
   - label: Tests run at any hour (2026-12-28, §2.144)
     text: 'You confirmed that no test has to wait for a certain time of day.'
   - label: Tests fail early (2026-12-28, §2.145)
@@ -2895,7 +2901,7 @@ notes:
   - label: Estimates
     text: 'The dated estimates are withdrawn while the runner redraws the crawler gate''s path after round 1 (§2.112, runner records r57). New ones follow that plan record.'
   - label: Build sessions and test sessions
-    text: 'Up to six build sessions run at once (§2.143). That is a ceiling: a free slot is filled only for work that 1.0 needs (§2.137). A review runs every 6 h to keep throughput up without lowering the bar, and updates this page''s plan and estimates (§2.92). The runner approves best-practice UX and performance decisions itself, flagged to you (§2.19, §2.26). The runner, Claude Duet since 2026-12-28 (§2.143), runs every build slot, and reviews and merges every PR. The runner keeps the current list in its state file, shown on the slots view.'
+    text: 'Up to six build sessions run at once (§2.143). That is a ceiling: a free slot is filled only for work that 1.0 needs (§2.137). A review runs every 6 h to keep throughput up without lowering the bar, and updates this page''s plan and estimates (§2.92). The runner approves best-practice UX and performance decisions itself, flagged to you (§2.19, §2.26). The runner, Agent Runner again since 2026-12-29 (§2.147), reviews and merges every PR, and takes over the last four build slots as Claude Duet''s open slices merge. The runner keeps the current list in its state file, shown on the slots view.'
   you:
   - label: New decisions from the reviews
     text: Owner queue item 20 (the draft security advisories); the runner gives you its detail directly. FILTER-01 and FILTER-03 are chosen (§2.70); the others are the runner's now (§2.69).
