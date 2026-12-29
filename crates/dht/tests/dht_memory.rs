@@ -8,6 +8,9 @@
 //! within the first, and after six the first cooldowns end and are
 //! replaced.
 //!
+//! A worker's node runs with the settings the app gives a worker,
+//! `Config::worker`: a switch that's turned on for workers shows here.
+//!
 //! It runs with production's hash maps (feature `testing-maps`), since
 //! `testing` alone swaps in ordered ones of another size, and with the
 //! binary's allocator and a worker's purge delay.
@@ -241,6 +244,11 @@ async fn run(v6: bool, worker: bool, time: Duration) -> (usize, u64) {
         "93.184.216.34:6881"
     };
     let me: SocketAddr = me.parse().unwrap();
+    let settings = if worker {
+        Config::worker()
+    } else {
+        Config::default()
+    };
     // A worker's node holds every hash, so it gives none out. Both keep
     // their state.
     let config = Config {
@@ -249,7 +257,7 @@ async fn run(v6: bool, worker: bool, time: Duration) -> (usize, u64) {
         restart: Some(RestartConfig::new(Some(witness))),
         held: worker.then(|| HeldFilter::new(|_| true)),
         sample_start_delay: Some(Duration::ZERO),
-        ..Config::default()
+        ..settings
     };
 
     let before = status("VmRSS:");
@@ -310,8 +318,8 @@ async fn run(v6: bool, worker: bool, time: Duration) -> (usize, u64) {
 
 async fn measure(v6: bool, worker: bool) {
     let (known, peak) = run(v6, worker, Duration::from_secs(HOURS * 3600)).await;
-    assert_eq!(known, 200_000, "the table is full");
     assert!(peak <= PEAK, "{peak} bytes at most while running");
+    assert_eq!(known, 200_000, "the table is full");
 }
 
 /// The scripted network answers and the table fills, on both families, so

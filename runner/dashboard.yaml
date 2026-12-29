@@ -712,6 +712,7 @@ placement:
   - X-ci-steady
   - X-regex-tie-order
   - X-worker-cutoff-pause
+  - X-worker-switches
   - X-workers-checks-label
   - X-cmp-add-watch
   - X-settings-doc-check

@@ -425,6 +425,27 @@ impl Default for Config {
     }
 }
 
+impl Config {
+    /// What a remote worker's node runs with unless the worker's own
+    /// settings say otherwise (X-worker-switches): every crawler switch
+    /// off, each named here so that no other default reaches a worker. The
+    /// app builds a worker's node from it, and `tests/dht_memory.rs` holds
+    /// it to a worker's share of its 256 MB (architecture §19.8).
+    pub fn worker() -> Config {
+        Config {
+            responder_hints: false,
+            hint_first: false,
+            lookup_end: false,
+            soft_timeout: false,
+            preset_slots: false,
+            target_prefixes: false,
+            sampler_cooldown_split: false,
+            sample_backoff_escalate: false,
+            ..Config::default()
+        }
+    }
+}
+
 /// Counters shared with the rest of the process; all monotonic except the
 /// gauges noted.
 #[derive(Debug, Default)]
