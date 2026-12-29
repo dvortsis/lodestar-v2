@@ -11,7 +11,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::ops::Range;
 
-use tantivy::query::{EnableScoring, Weight};
+use tantivy::query::{AllQuery, BooleanQuery, EnableScoring, Occur, Query, TermQuery, Weight};
 use tantivy::{DocAddress, DocId, Score, Searcher, SegmentOrdinal, SegmentReader};
 
 use super::{ByRank, Scored};
@@ -19,7 +19,7 @@ use crate::cancel::{self, CHECK_EVERY, CancelToken};
 use crate::filter::{self, CHECK_BLOCK, Checks};
 use crate::index::{Compiled, Result};
 use crate::query::{Node, TextField};
-use crate::seek_guard::Within;
+use crate::seek_guard::{Fence, SeekGuard, Within};
 use crate::tokenizer::{self, TokKind};
 use crate::{prefix, recovery};
 
@@ -46,13 +46,9 @@ impl Pieces {
     /// - A prefix, fuzzy, file or `/…/` clause finds all its matches in a
     ///   segment before the first one is read, so every piece would repeat
     ///   it.
-    /// - A match's score must not depend on where the scan started. Tantivy
-    ///   adds a union's scores in an order that changes as its terms run
-    ///   out, and `f32` addition rounds by order. A phrase, a word written
-    ///   at most two ways ([`one_or_two_ways`]) and constants have no such
-    ///   union of three or more. A conjunction adds its clauses' scores
-    ///   cheapest first, by what they cost in the whole segment.
-    pub(crate) fn of(node: &Node, docs: u32, checked: bool) -> Pieces {
+    /// - A match's score must not depend on where the scan started
+    ///   ([`adds_alike`]), which `query`, `node` compiled, answers.
+    pub(crate) fn of(node: &Node, query: &dyn Query, docs: u32, checked: bool) -> Pieces {
         let (mut phrases, mut words) = (0, 0);
         let cheap = recovery::top_level(node).iter().all(|n| match n {
             Node::Phrase { .. } => {
@@ -68,10 +64,12 @@ impl Pieces {
             }
             n => starts_anywhere(n),
         });
-        match (cheap, phrases, words) {
-            (true, 1, 0) => Pieces(docs.max(1)),
-            (true, 0, 1..) if checked => Pieces(docs.max(1)),
-            _ => Pieces::WHOLE,
+        let one_phrase = phrases == 1 && words == 0;
+        let checked_words = phrases == 0 && words > 0 && checked;
+        if cheap && (one_phrase || checked_words) && adds_alike(query) {
+            Pieces(docs.max(1))
+        } else {
+            Pieces::WHOLE
         }
     }
 
@@ -82,6 +80,49 @@ impl Pieces {
             from..from.saturating_add(self.0).min(max)
         })
     }
+}
+
+/// Whether a match's score is the same sum, to the last bit, wherever in
+/// the segment a scan starts. `f32` addition rounds by order, and Tantivy
+/// adds a conjunction's scores cheapest clause first, by what each costs
+/// once all of them stand on their first shared document. So the order is
+/// fixed only when either
+/// - **at most two clauses are required:** `a + b` is `b + a`; or
+/// - **each costs the same from any start** ([`costs_alike`]): a term, or a
+///   phrase, costs what its posting lists are long. A union costs what's left
+///   of it: past the last document of one of its alternatives, it costs less.
+///
+/// It looks at the compiled query, since a word may be a term, or a union
+/// (`web-dl`, or its stem), or several clauses. A union itself adds in the
+/// order of its alternatives, and an exclusion adds nothing.
+fn adds_alike(query: &dyn Query) -> bool {
+    if let Some(fenced) = query.downcast_ref::<Fence>() {
+        return adds_alike(fenced.clause());
+    }
+    let Some(all) = query.downcast_ref::<BooleanQuery>() else {
+        return true;
+    };
+    let clauses = || all.clauses().iter().map(|(occur, q)| (*occur, q.as_ref()));
+    let required = || clauses().filter(|(occur, _)| *occur == Occur::Must);
+    (required().count() <= 2 || required().all(|(_, q)| costs_alike(q)))
+        && clauses().all(|(occur, q)| occur == Occur::MustNot || adds_alike(q))
+}
+
+/// Whether a clause costs the same wherever its scorer stands: everything,
+/// one posting list, a phrase, or such clauses all required, which cost what
+/// the cheapest does, less what exclusions leave out (`hidden:false`).
+fn costs_alike(query: &dyn Query) -> bool {
+    if let Some(fenced) = query.downcast_ref::<Fence>() {
+        return costs_alike(fenced.clause());
+    }
+    if let Some(all) = query.downcast_ref::<BooleanQuery>() {
+        return all.clauses().iter().all(|(occur, q)| match occur {
+            Occur::Must => costs_alike(q.as_ref()),
+            Occur::MustNot => true,
+            Occur::Should => false,
+        });
+    }
+    query.is::<AllQuery>() || query.is::<TermQuery>() || query.is::<SeekGuard>()
 }
 
 /// Whether a word matches in at most two ways: its parts together, and at

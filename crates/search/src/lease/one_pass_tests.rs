@@ -3,6 +3,7 @@
 //! same matches, order, totals and cursors as counting first and scanning
 //! for each page, and as reading every document's match by itself.
 
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use lodestar_store::{HotColumns, SwarmHot};
@@ -291,28 +292,216 @@ proptest! {
     }
 }
 
+/// Two segments, the first of them longer than what a union reads ahead
+/// (4,096 documents), so that where a scan starts shows in what the union
+/// still holds. Words, stems and tags are each in some share of the
+/// documents up to a last one of their own, whichever way a joined word is
+/// written.
+fn long_index() -> &'static SearchIndex {
+    static INDEX: LazyLock<SearchIndex> = LazyLock::new(|| {
+        const DOCS: u64 = 11_000;
+        // Text, how many documents in 100 have it, and its last document.
+        let texts = [
+            ("the", 60, DOCS),
+            ("x264", 40, DOCS),
+            ("golfs", 35, DOCS),
+            ("golf", 30, 5_500),
+            ("runs", 30, DOCS),
+            ("run", 45, 7_000),
+            ("web-dl", 30, DOCS),
+            ("web dl", 20, 6_500),
+            ("webdl", 40, 5_000),
+            ("blu ray", 40, DOCS),
+            ("bluray", 45, 6_000),
+        ];
+        let index = SearchIndex::in_memory().unwrap();
+        let hot = Arc::new(HotColumns::new());
+        let f = *index.fields();
+        let (raw, reader) = index.raw();
+        let mut w: tantivy::IndexWriter = raw.writer_with_num_threads(1, 64 << 20).unwrap();
+        w.set_merge_policy(Box::new(NoMergePolicy));
+        let mut state = 7u64;
+        let mut in_100 = || {
+            // An LCG's high bits.
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 33) % 100
+        };
+        for i in 0..DOCS {
+            let mut name = Vec::new();
+            for (text, share, last) in texts {
+                if i < last && in_100() < share {
+                    name.push(text);
+                    // Some twice, so frequencies differ too.
+                    if in_100() < 20 {
+                        name.push(text);
+                    }
+                }
+            }
+            let mut d = TantivyDocument::new();
+            d.add_u64(f.id, i + 1);
+            d.add_text(f.name, name.join(" "));
+            d.add_text(f.text, name.join(" "));
+            let stems = name.iter().filter_map(|t| crate::stem::light_stem(t));
+            d.add_text(f.title_stem, stems.collect::<Vec<_>>().join(" "));
+            d.add_u64(f.size, in_100());
+            d.add_u64(f.junk, in_100());
+            let movie = i < 6_000 && in_100() < 50;
+            d.add_text(f.tag, if movie { "type:movie" } else { "type:tv" });
+            w.add_document(d).unwrap();
+            let seeders = if i < 7_500 { in_100() as u32 } else { 0 };
+            let swarm = SwarmHot {
+                seeders,
+                leechers: in_100() as u32,
+                trackers: 1,
+                dht: NEVER,
+            };
+            hot.set_swarm(i + 1, swarm);
+            if i == 9_500 {
+                w.commit().unwrap();
+            }
+        }
+        w.commit().unwrap();
+        drop(w);
+        reader.reload().unwrap();
+        delete(&index, (1..=DOCS).filter(|id| id % 97 == 0));
+        hot.epoch();
+        index.with_hot(hot)
+    });
+    &INDEX
+}
+
+/// What a scan in pieces may have beside words or a phrase, and what it
+/// may not.
+fn beside() -> impl Strategy<Value = String> {
+    let n = || 1u64..100;
+    let swarm = |n: u64| format!("seeders:>={n}");
+    prop_oneof![
+        4 => (n(), n()).prop_map(|(a, b)| format!("size:{}..{}", a.min(b), a.max(b))),
+        3 => n().prop_map(swarm),
+        2 => n().prop_map(|a| format!("junk:<{a}")),
+        1 => (n(), n()).prop_map(|(a, b)| format!("(leechers:>={a} | seeders:>={b})")),
+        5 => (n(), 0u64..40, n())
+            .prop_map(|(a, len, b)| format!("(size:{a}..{} | seeders:>={b})", a + len)),
+        2 => (n(), n()).prop_map(|(a, b)| format!("(size:<{a} | junk:>={b})")),
+        1 => Just("type:movie".to_owned()),
+        2 => Just("type:movie,tv".to_owned()),
+        1 => Just("-type:movie".to_owned()),
+        2 => Just("hidden:false".to_owned()),
+        1 => Just("-(size:<20 | web-dl)".to_owned()),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(400))]
+
+    /// Every match has the score, to the bit, that a scan of whole
+    /// segments gives it, however the segments are cut: joined words, the
+    /// stem tier, alternatives of ranges, and three and more clauses that
+    /// score. Then the order is the same too.
+    #[test]
+    fn a_score_does_not_depend_on_where_a_piece_starts(
+        words in prop_oneof![
+            9 => proptest::collection::vec(
+                proptest::sample::select(vec![
+                    "the", "x264", "golfs", "golf", "runs", "web-dl", "blu-ray", "web",
+                ]),
+                1..4,
+            ).prop_map(|w| w.join(" ")),
+            1 => Just("\"web dl\"".to_owned()),
+            1 => Just("\"the x264\"".to_owned()),
+        ],
+        beside in proptest::collection::vec(beside(), 0..4),
+        stems in any::<bool>(),
+        // Down to one document each, seldom: that's a scorer a document.
+        piece in prop_oneof![
+            1 => 1u32..4,
+            4 => 30u32..600,
+            12 => 600u32..9_000,
+            1 => Just(4_096u32),
+        ],
+    ) {
+        let text = format!("{words} {}", beside.join(" "));
+        let index = long_index().clone().with_sort_pieces(piece);
+        let node = crate::parse(&text).unwrap();
+        let mut compiled = match index.query_stemmed(&node, NOW, 0) {
+            Some(c) if stems => c,
+            _ => index.query(&node, NOW),
+        };
+        let searcher = index.searcher();
+        let cancel = CancelToken::new();
+        let mut scan = |pieces: Option<Pieces>| {
+            compiled.pieces = pieces.unwrap_or(compiled.pieces);
+            let (all, n) = score_top(&searcher, &compiled, None, 20_000, &cancel).unwrap();
+            let bits = all.iter().map(|s| (s.addr, s.score.to_bits()));
+            (n, bits.collect::<Vec<_>>())
+        };
+        let cut = scan(None);
+        let whole = scan(Some(Pieces::WHOLE));
+        prop_assert_eq!(cut.0, whole.0, "{} in pieces of {}", text, piece);
+        let differs = cut.1.iter().zip(&whole.1).find(|(a, b)| a != b);
+        prop_assert!(differs.is_none(), "{text} in pieces of {piece}: {differs:?}");
+    }
+}
+
+/// Pieces of 1,000 documents a segment of 20,000 is scanned in, for `q`.
+fn cut(q: &str, stems: bool) -> usize {
+    let index = SearchIndex::in_memory().unwrap().with_sort_pieces(1_000);
+    let node = crate::parse(q).unwrap();
+    let compiled = if stems {
+        index.query_stemmed(&node, NOW, 0).unwrap()
+    } else {
+        index.query(&node, NOW)
+    };
+    compiled.pieces.ranges(20_000).count()
+}
+
 /// The API's visibility clauses are among those a phrase, or words, are
 /// split beside.
 #[test]
 fn a_phrase_or_words_beside_cheap_clauses_are_scanned_in_pieces() {
-    let count = |q: &str, checked| {
-        let pieces = Pieces::of(&crate::parse(q).unwrap(), 1_000, checked);
-        pieces.ranges(20_000).count()
-    };
-    let pieces = |q: &str| count(q, true);
     for beside in [
-        "",
+        "size:>1GB",
         "hidden:false -type:adult size:>1GB seeders:>3",
-        "type:movie,tv verified:yes,imported (size:>1GB OR seeders:>3)",
-        "-ext:mkv,avi,mp4,ts",
+        "(seeders:>=5 | trackers:>=3)",
+        "-ext:mkv,avi,mp4,ts size:>1GB",
     ] {
         for q in ["\"alpha bravo\"", "alpha", "alpha bravo carol", "web-dl"] {
-            assert_eq!(pieces(&format!("{q} {beside}")), 20, "{q} {beside}");
+            assert_eq!(cut(&format!("{q} {beside}"), false), 20, "{q} {beside}");
         }
     }
+    // As the benchmark's searches are, hidden torrents left out.
+    for q in [
+        "264 files:>=10 size:<500MB hidden:false",
+        "264 private:no size:1GB..8GB hidden:false",
+        "264 -seeders:0 hidden:false",
+        "264 (dht:>100 | leechers:>=10) hidden:false",
+        "264 codec:h265 res:2160p junk:<20 hidden:false",
+        "\"1080p web\" hidden:false",
+    ] {
+        assert_eq!(cut(q, false), 20, "{q}");
+    }
+    // Two clauses add alike in either order, whatever they cost.
+    let either = "seeders:>3 (size:>1GB | seeders:>5)";
+    for q in ["alpha", "web-dl", "\"alpha bravo\""] {
+        assert_eq!(cut(&format!("{q} {either}"), false), 20, "{q}");
+    }
+    assert_eq!(cut("runs golfs size:>1GB", true), 20);
+    // Three don't, where one is a union.
+    for q in [
+        "alpha bravo seeders:>3 (size:>1GB | seeders:>5)",
+        "alpha seeders:>3 type:movie,tv (size:>1GB | seeders:>5)",
+        "\"alpha bravo\" type:movie,tv verified:yes,imported (size:>1GB | seeders:>5)",
+        "the web-dl x264 seeders:6..8",
+        "264 ext:flac,mp3 size:>1GB hidden:false",
+    ] {
+        assert_eq!(cut(q, false), 1, "{q}");
+    }
+    assert_eq!(cut("runs golfs the size:>1GB", true), 1);
     // Without a column to check, only a phrase is.
-    assert_eq!(count("\"alpha bravo\" type:movie", false), 20);
-    assert_eq!(count("alpha type:movie", false), 1);
+    assert_eq!(cut("\"alpha bravo\" type:movie", false), 20);
+    assert_eq!(cut("alpha type:movie", false), 1);
     for q in [
         "",
         "size:>1GB",
@@ -326,10 +515,10 @@ fn a_phrase_or_words_beside_cheap_clauses_are_scanned_in_pieces() {
         "\"alpha bravo\" type:movie,tv,music",
         "alpha file:(carol)",
         "alpha OR bravo",
-        "alpha name:bravo",
-        "alpha type:movie,tv,music",
+        "alpha name:bravo size:>1GB",
+        "alpha type:movie,tv,music size:>1GB",
     ] {
-        assert_eq!(pieces(q), 1, "{q}");
+        assert_eq!(cut(q, false), 1, "{q}");
     }
 }
 
@@ -337,12 +526,18 @@ fn a_phrase_or_words_beside_cheap_clauses_are_scanned_in_pieces() {
 /// its last, whatever its size.
 #[test]
 fn pieces_cover_a_segment() {
-    for q in ["\"alpha bravo\"", "alpha", "al*"] {
+    let index = SearchIndex::in_memory().unwrap();
+    for q in ["\"alpha bravo\"", "alpha size:>1GB", "al*"] {
         let node = crate::parse(q).unwrap();
         for docs in [1, 7, 100, u32::MAX] {
+            let pieces = index
+                .clone()
+                .with_sort_pieces(docs)
+                .query(&node, NOW)
+                .pieces;
             for max in [0, 1, 6, 7, 8, 29, 1_000] {
                 let mut next = 0;
-                for r in Pieces::of(&node, docs, true).ranges(max) {
+                for r in pieces.ranges(max) {
                     assert_eq!(r.start, next, "{q} {docs} {max}");
                     assert!(r.end > r.start || max == 0, "{q} {docs} {max}");
                     next = r.end;

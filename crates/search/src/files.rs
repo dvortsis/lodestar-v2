@@ -1912,10 +1912,10 @@ impl Gather {
     /// Adds those of `ids` (by place) that `alive` says are, when this is a
     /// bitset over them; `false` when it isn't, with some perhaps added.
     ///
-    /// Ids come nearly in order, so many in a row share a word of the
-    /// bitset, which is written once for all of them: a write for each
-    /// waits for the one before, and a test for a repeated id is a branch
-    /// the processor guesses wrong about once a torrent.
+    /// For ids that come nearly in order, so that many in a row share a
+    /// word of the bitset, which is written once for all of them: a write
+    /// for each waits for the one before, and a test for a repeated id is a
+    /// branch the processor guesses wrong about once a torrent.
     #[inline(always)]
     fn set(&mut self, ids: &[u64], alive: impl Fn(usize) -> bool) -> bool {
         let Gather::Bits { lo, words } = self else {
@@ -2133,7 +2133,8 @@ fn scan_segment(
                 // optional slots.
                 let raw = &mut raw[..docs.len()];
                 column.values.get_vals(docs, raw);
-                if gather.set(raw, |i| alive.is_none_or(|a| a.is_alive(docs[i]))) {
+                // Bucket by bucket, few in a row share a word of the bitset.
+                if runs && gather.set(raw, |i| alive.is_none_or(|a| a.is_alive(docs[i]))) {
                     continue;
                 }
                 let mut last = u64::MAX;

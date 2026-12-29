@@ -179,6 +179,11 @@ impl Fence {
     pub(crate) fn new(clause: Box<dyn Query>) -> Fence {
         Fence(clause)
     }
+
+    /// The clause it holds.
+    pub(crate) fn clause(&self) -> &dyn Query {
+        self.0.as_ref()
+    }
 }
 
 impl Clone for Fence {

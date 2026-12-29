@@ -11,23 +11,44 @@ The slow 5% of each class are the searches with the most matches, and one step a
 
 ## What changed
 - **Checks run on 64 candidates at a time** (`filter.rs`, `Checks`): a column is read once for the block, and the torrent ids once however many swarm checks there are. A document is scored before its checks now, since the scorer has to stand on it.
-- **Words beside a clause that is checked against a column are scanned in pieces, as a phrase was** (`lease/scan.rs`, `Pieces`). Refines X-search-one-pass's "other queries keep whole segments": a word is written at most two ways there, so its scores add up alike from any start.
+- **Words beside a clause that is checked against a column are scanned in pieces, as a phrase was** (`lease/scan.rs`, `Pieces`). Refines X-search-one-pass's "other queries keep whole segments".
+  - **Only where a score can't depend on where a piece starts** (`adds_alike`). `f32` addition rounds by order, and Tantivy adds a conjunction's scores cheapest clause first, by what each costs once they stand on their first shared document. A union costs less once one of its alternatives has run out, so a later piece could add in another order. Two orders are safe: at most two required clauses (`a + b` is `b + a`), or clauses that each cost the same from any start (words, phrases, `hidden:false`). Other queries scan whole segments, as on `main`: three or more required clauses, one of them a union (`web-dl`, a stem, two types or extensions, an OR'd range). The rule reads the compiled query, where stems and joined words show. The first version of this change missed it: near-equal hits could swap.
+  - **A phrase follows the rule too.** `main` cut `"a b" type:movie,tv (size:>1GB | seeders:>5)` into pieces in segments over 524,288 torrents, so its own two search paths could differ in a last bit there. Now both give the whole segment's score.
   - **The first word is fenced** (`seek_guard.rs`, `Fence`): it ends at the piece's end. Without that, two common words that don't meet again (`bluray ext:flac,mp3`) had every piece read on to the segment's end, and took three times as long.
   - **Words with no column to check stay whole.** Pieces gained them nothing, and the fence costs a step a document (one common word on the clone below: 4.5 to 8.0 ms p95).
 - **A phrase of words of like frequency is walked by posting blocks** (`phrase.rs`, `Walk`): positions are unpacked a block at a time, through Tantivy's public readers. Beside a word over 16 times rarer, Tantivy's scorer stays, since it can skip. It also stays if the positions file can't be opened again.
 - **The search without a lease uses the lease's scan** (`SearchIndex::search_page`), so there is one relevance scan.
-- **The file scan writes a word of its bitset once for the ids that share it,** and reads posting blocks as they're unpacked.
+- **The file scan writes a word of its bitset once for the ids that share it,** and reads posting blocks as they're unpacked. A size range's ids come bucket by bucket and rarely share a word, so they're written one by one, as before.
 - **The negated file clause asks each extension about single files** instead of asking their union for its next match.
 - **Memory:** no cache is added. A phrase's walk holds a few KB a word while it runs.
 
 ## Results are the same
-- **Against `main`, bit for bit** (ids, score bits, totals and their "≈", cursors, three pages, the count alone, the search without a lease), on one index each:
-  - 6,000 random queries on 200,000 torrents, and 1,794 on 2 million, where the largest segment is scanned in 4 pieces. Words, phrases and 31 kinds of clause, three sorts. About half find something.
-  - The benchmark's own queries but the patterns, 4,200 a seed: three seeds on 200,000 torrents, one on 2 million.
+- **Against `main`, bit for bit** (ids, score bits, totals and their "≈", cursors, explain parts, three pages, the count alone, the search without a lease). `main` scanned whole segments and this branch pieces of 1 document up:
+  - 84,470 random queries in 8 minutes, 28,491 of which found something: 79,324 on 60,000 torrents in one segment, the rest on 1 million. No difference in totals, order or score bits. One to four words (some of them pairs) or a phrase, beside up to three clauses: joined words, plurals that reach the stem tier, phrases, ranges, two and three OR'd ranges, types, extensions, file clauses and exclusions.
+  - 1,977 more with the shipped piece size on both sides, on 1 million torrents in three segments: none.
+  - `main`'s search without a lease can leave out a hit tied with its last one. This branch doesn't. None of these queries met it.
+- **`a_score_does_not_depend_on_where_a_piece_starts`** scans joined words, stems, OR'd ranges and three and more scored clauses in pieces of 1 document up, on a segment longer than a union reads ahead (4,096 documents). Without the rule above it fails within 20 cases.
 - **`one_pass_gives_what_counting_then_scanning_gave`** now also draws words in pieces and joined words, and holds the search without a lease to the same walk by hand.
 - **`a_block_passes_as_its_documents_do`** (every kind of check, columns with gaps), **`a_walk_is_tantivys_scorer`** (matches, scores to the bit, bounds, cost), **`a_fenced_conjunction_stays_in_its_range`**. The existing tests of file scans and of the negated clause cover those two.
 
 ## Measured
+**After the rule on scores,** 1 million torrents, three alternating runs a side, median p95 in ms, direct / as `/search`:
+
+| Class | `main` | This branch |
+|---|---|---|
+| word + filter | 3.25 / 3.35 | 2.74 / 2.76 |
+| phrase | 3.58 / 4.05 | 2.71 / 2.84 |
+| word + OR'd swarm | 3.59 / 3.52 | 2.22 / 2.25 |
+| word + swarm filter | 3.27 / 3.33 | 2.18 / 2.25 |
+| one common word (eight runs) | 1.38 / 1.69 | 1.58 / 1.66 |
+| broad file, cold | 18.2 | 10.4 |
+
+- **Segments of 200,000 aren't cut,** so this shows the checks' and the phrase walk's part. A test (`a_phrase_or_words_beside_cheap_clauses_are_scanned_in_pieces`) holds that the benchmark's kinds of search are still cut in larger ones. Three segments instead of six gave the same picture.
+- **Slower: one common word without a lease,** by 0.2 ms (about 15%). `main` read it through Tantivy's own loop, which can't be stopped partway, and the one scan both paths now share can. `/search` always takes a lease, and is level. Left as it is.
+- **`file:(size:>100MB)`, cold:** 3.6 to 3.8 on `main`, 3.9 to 4.8 here (5.8 to 6.6 before ids were written one by one again). The limit is 150.
+
+**Before that rule,** at 10 million. Not repeated since: the benchmark's searches are cut as they were, and the only other change is to size ranges in the file scan.
+
 p95 in ms, direct / as `/search` runs them. "Clone" is an index of 10,000,000 torrents and 290 million files with the 10M run's layout (six segments of 1.6 million and two of 200,000), made of hard links to the segments of a 2-million-torrent synthetic library, so each big one is there six times. On `main` it gives the 10M run's hit counts and 0.6 to 0.83 of its times. The projection scales this branch's time on the clone by `main`'s own ratio, row by row.
 
 | Class (limit 30) | 10M run, `main` | Clone, `main` | Clone, this branch | Projected at 10M |
