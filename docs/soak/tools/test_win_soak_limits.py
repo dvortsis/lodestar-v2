@@ -51,6 +51,7 @@ class ProductNumbers(unittest.TestCase):
         self.assertEqual({k: int(v) for k, v in re.findall(r"(\w+) = (\d+)", table)}, slots)
         self.assertEqual(int(re.search(r"\$SoakMaxFrontier = (\d+)", shell)[1]), queue)
         self.assertEqual(int(re.search(r"\$SoakBaseSlots = (\d+)", shell)[1]), collect.BASE_SLOTS)
+        self.assertEqual(analyze_cr0.BASE_SLOTS, collect.BASE_SLOTS)
 
     def test_the_collector_has_no_limit_of_its_own(self):
         text = (HERE / "cr0-soak.ps1").read_text(encoding="utf-8")
@@ -62,6 +63,20 @@ class ProductNumbers(unittest.TestCase):
         reasons = set(re.findall(r"\$reason = '([a-zA-Z0-9_]+)'", text))
         self.assertIn("sampling_gap_voids_memory_window", reasons)
         self.assertLessEqual(reasons, analyze_cr0.STOP_REASONS)
+
+
+    def test_the_report_has_the_collectors_limits(self):
+        """One table for both: the rows test_cr0_collector.ps1 holds Get-SoakLimits to."""
+        text = (HERE / "test_cr0_collector.ps1").read_text(encoding="utf-8")
+        said = r"(\$null|\d+)"
+        rows = re.findall(rf"@\({said}, {said}, {said}, (\d+), '[a-z ]+', (\d+), '[a-z ]+'\)", text)
+        self.assertEqual(len(rows), 17)
+        self.assertEqual(len(rows), len(set(row[:3] for row in rows)))
+        for *build, lookups, queue in rows:
+            build = [None if value == "$null" else int(value) for value in build]
+            limits = analyze_cr0.sample_limits({"build": analyze_cr0.parse_build(prom(*build))}, "balanced")
+            old = {name: analyze_cr0.BOUNDS[name][1] for name in ("peer_requests", "sample_frontier")}
+            self.assertEqual({**old, **limits}, {"peer_requests": int(lookups), "sample_frontier": int(queue)}, build)
 
 
 class Evidence(unittest.TestCase):
@@ -134,6 +149,24 @@ class Evidence(unittest.TestCase):
             self.assertEqual(self.bounds()["peer_requests"]["limit"], 128, build)
         self.write([(None, None, None)] * 23)  # older than the gauges: the limits it had
         self.assertEqual((self.bounds()["peer_requests"]["limit"], self.bounds()["sample_frontier"]["limit"]), (32, 20000))
+
+    def test_a_wrong_slot_count_is_held_to_the_presets_and_named(self):
+        for gauge, active in ((5000, 4000), (256, 256)):  # a fault, and Aggressive's numbers
+            self.write([(gauge, 1, 1)] * 23, dht_peer_active=active, dht_peer_queued=0)
+            bound = self.bounds()["peer_requests"]
+            self.assertEqual((bound["limit"], bound["over_capacity_samples"]), (128, 21), gauge)
+            report = analyze_cr0.analyze(self.root)
+            self.assertEqual(report["other_lookup_slots"], [[gauge, 128, 23]])
+            self.assertIn(f"the build says {gauge}, and its preset has 128", analyze_cr0.markdown(report))
+            self.assertEqual(self.failed(), ["balanced", "under_limits"])
+        self.write([(5000, 0, 0)] * 23, dht_peer_active=32, dht_peer_queued=0, dht_sample_frontier=20000)
+        self.assertEqual(self.bounds()["peer_requests"]["limit"], 32)
+        self.assertEqual(self.failed(), ["balanced"])
+        for sound in (self.CRCOMB, self.TODAY, [(None, None, None)] * 23):
+            self.write(sound)
+            report = analyze_cr0.analyze(self.root)
+            self.assertEqual(report["other_lookup_slots"], [])
+            self.assertNotIn("Lookup slots", analyze_cr0.markdown(report))
 
     def test_a_sound_dry_run_passes_before_and_after_the_new_defaults(self):
         self.write(self.CRCOMB)

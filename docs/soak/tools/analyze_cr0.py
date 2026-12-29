@@ -22,8 +22,8 @@ COUNTERS = tuple("dht_" + name + "_total" for name in (
     "fetch_finder_full", "fetch_finder_closed", "fetch_lookup_unaccepted", "fetch_retry_unaccepted", "fetch_evicted_service",
     "writer_stored", "writer_errors", "writer_transactions", "search_errors",
 ))
-# peer_requests and sample_frontier are the limits of a build that doesn't say its own; one
-# that does is held to those (`sample_limits`).
+# peer_requests and sample_frontier are the limits of a build older than the gauges; any other
+# is held to its preset's and its switches' (`sample_limits`).
 BOUNDS = {
     "peer_requests": (("dht_peer_active", "dht_peer_queued"), 32),
     "sampler_states": (("dht_sample_cooling", "dht_sample_inflight"), 200000),
@@ -36,6 +36,7 @@ OUTSTANDING_RPCS = {"low": 256, "balanced": 1024, "aggressive": 4096}
 # Lookup slots per preset with dht.preset_slots on (`Intensity::peer_slots`), and one of the
 # sampler's two queues (MAX_FRONTIER). As in linux/collect.py and cr0-common.ps1.
 PRESET_SLOTS = {"low": 32, "balanced": 128, "aggressive": 256}
+BASE_SLOTS = 32  # dht.preset_slots off
 MAX_FRONTIER = 20000
 GAUGES = ("working_set_bytes", "private_bytes", "handles", "threads", "cpu_seconds")
 CORE_COUNTERS = ("writer_stored_total", "writer_errors_total", "fetch_attempts_total",
@@ -407,18 +408,33 @@ def parse_build(text):
     return out
 
 
+def preset_slots(build, intensity):
+    """The lookup slots a build has by its preset and its switch, whatever its gauge says."""
+    return BASE_SLOTS if build.get("preset_slots") == 0 else PRESET_SLOTS[intensity]
+
+
 def sample_limits(row, intensity):
     """The two limits one sample is held to, from what its build says; {} for a build that says
-    nothing (older than the gauges). The slots gauge is 0 until the DHT has started, which is no
-    limit: the preset and the switch say it then."""
-    build, out = row.get("build") or {}, {}
-    if build.get("dht_lookup_slots_capacity"):
-        out["peer_requests"] = int(build["dht_lookup_slots_capacity"])
-    elif build.get("preset_slots"):
-        out["peer_requests"] = PRESET_SLOTS[intensity]
-    if "sample_backoff_escalate" in build:
-        out["sample_frontier"] = MAX_FRONTIER * (2 if build["sample_backoff_escalate"] else 1)
-    return out
+    nothing (older than the gauges: `BOUNDS`). The preset is the ceiling, so a wrong slots gauge
+    can't raise the limit that has to catch it. A gauge that is missing, or 0 until the DHT has
+    started, is no limit: the preset counts then. As Get-SoakLimits in cr0-common.ps1."""
+    build = row.get("build")
+    if not build:
+        return {}
+    most = preset_slots(build, intensity)
+    return {"peer_requests": int(min(build.get("dht_lookup_slots_capacity") or most, most)),
+            "sample_frontier": MAX_FRONTIER * (1 if build.get("sample_backoff_escalate") == 0 else 2)}
+
+
+def other_slots(rows, intensity):
+    """Slots gauges that aren't the preset's number: [[said, preset's, samples], ...]."""
+    seen = Counter()
+    for row in rows:
+        build = row.get("build") or {}
+        said = build.get("dht_lookup_slots_capacity")
+        if usable(row) and said and said != preset_slots(build, intensity):
+            seen[said, preset_slots(build, intensity)] += 1
+    return [[said, most, count] for (said, most), count in sorted(seen.items())]
 
 
 def load_rows(root, issues, screen=False):
@@ -1328,6 +1344,7 @@ def analyze(root, max_gap=90, now=None, intensity=None, allocator=None, screen=T
     report = {
         "run": run_info,
         "schema_version": 2, "provenance": provenance, "intensity": intensity,
+        "other_lookup_slots": other_slots(rows, intensity),
         "run_state": result_state(result),
         "observation_state": freshness(rows, now or datetime.now(timezone.utc)),
         "disk": disk_summary(root, issues),
@@ -1449,6 +1466,9 @@ def markdown(report):
            f"Binary SHA-256: `{report['provenance'].get('sha256', 'unknown')}`.", "",
            f"Run: {report['run_state']}. Baseline: {report['baseline_status']}.", "",
            f"Intensity: {report['intensity']}.", "",
+           *(line for said, most, count in report["other_lookup_slots"] for line in (
+               f"**Lookup slots: the build says {said:g}, and its preset has {most}** ({count} samples). "
+               f"The run is held to {min(said, most):g}.", "")),
            f"Stop reason: {report['stop_reason'] or 'not recorded'}. Clean shutdown: {shutdown}.", "",
            ("| Phase | Samples | Span (h) | Covered (h) | Health failures | Metrics failures "
             "| Peak working set (MiB) | Peak private (MiB) | RSS change (MiB/h) |"),
@@ -1559,16 +1579,16 @@ def dry_run_checks(root):
         f"{unread} measured samples without metrics, {bad_files} unreadable snapshots")
     # The limits: said by the build, those of Balanced, and never passed.
     last = (good[-1].get("build") or {}) if good else {}
-    slots, preset_slots = last.get("dht_lookup_slots_capacity"), last.get("preset_slots")
-    if not slots or preset_slots is None or "sample_backoff_escalate" not in last:
+    slots, by_preset = last.get("dht_lookup_slots_capacity"), last.get("preset_slots")
+    if not slots or by_preset is None or "sample_backoff_escalate" not in last:
         add("limits_known", False, "the build doesn't say its lookup slots or its switches")
     else:
         limits = sample_limits(good[-1], report["intensity"])
         add("limits_known", True, f"{limits['peer_requests']} lookups, {limits['sample_frontier']} waiting nodes")
-        want = PRESET_SLOTS["balanced"] if preset_slots else None
-        add("balanced", want is None or slots == want,
-            "can't be told from this build's metrics" if want is None else
-            f"{slots:g} lookup slots; Balanced has {want}")
+        # With the switch off every preset has the same slots, so only a wrong number shows.
+        want = preset_slots(last, "balanced")
+        add("balanced", slots == want, f"{slots:g} lookup slots; Balanced has {want}" if by_preset or slots != want else
+            "can't be told from this build's metrics")
     over = {name: max(p["bounds"][name]["over_capacity_samples"] for p in report["phases"].values()) for name in BOUNDS}
     unseen = [name for name in BOUNDS if report["phases"]["baseline"]["bounds"][name]["max"] is None]
     add("under_limits", good and not any(over.values()) and not unseen,

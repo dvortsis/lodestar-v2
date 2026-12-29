@@ -92,22 +92,25 @@ function Invoke-WebRequest {
     if ($Uri -eq "http://$Bind/") { return @{Content='fixture index'} }
     throw 'Unexpected HTTP destination in rehearsal'
 }
-# A crawler at its own limits: main's today, or the ones CR-COMB makes the default.
-function Test-FakeCrComb { $script:scenario -notin @('service_old_defaults','service_over_slots') }
+# A crawler at its own limits: main's today, or the ones CR-COMB makes the default. The faults:
+# a slot count that is wrong and used, one that is wrong but unused, and Aggressive's.
+function Test-FakeCrComb { $script:scenario -notin @('service_old_defaults','service_over_slots','service_no_gauges') }
 function Get-FakeServiceMetric($Name) {
     switch ($Name) {
         'start_time_seconds' { 1000 }
         'torrents' { 500 + $script:seconds }
         'dht_lookups_completed_total' { 1 + $script:seconds }
-        'dht_peer_active' { if ($script:scenario -eq 'service_over_slots') { 33 } elseif (Test-FakeCrComb) { 128 } else { 32 } }
+        'dht_peer_active' { if ($script:scenario -in @('service_wrong_slots','service_aggressive') -and $script:seconds -lt 60) { 0 } elseif ($script:scenario -eq 'service_over_slots') { 33 } elseif ($script:scenario -eq 'service_wrong_slots') { 4000 } elseif ($script:scenario -eq 'service_aggressive') { 256 } elseif (Test-FakeCrComb) { 128 } else { 32 } }
         'dht_sample_frontier' { if ($script:scenario -eq 'service_over_queue') { 40001 } elseif (Test-FakeCrComb) { 40000 } else { 20000 } }
         default { 0 }
     }
 }
 function Get-FakeBuildSeries {
+    if ($script:scenario -eq 'service_no_gauges') { return }
     $on = [int](Test-FakeCrComb)
+    $slots = if ($script:scenario -in @('service_wrong_slots','service_wrong_gauge')) { 5000 } elseif ($script:scenario -eq 'service_aggressive') { 256 } elseif ($on) { 128 } else { 32 }
     # The gauge reads 0 until the DHT has started (docs/decisions/2026-12-28-X-qual-dry-run.md).
-    "lodestar_dht_lookup_slots_capacity $(if ($script:seconds -lt 60) { 0 } elseif ($on) { 128 } else { 32 })"
+    "lodestar_dht_lookup_slots_capacity $(if ($script:seconds -lt 60) { 0 } else { $slots })"
     "lodestar_dht_switch{switch=`"preset_slots`"} $on"
     "lodestar_dht_switch{switch=`"sample_backoff_escalate`"} $on"
 }

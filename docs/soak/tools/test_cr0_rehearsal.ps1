@@ -39,6 +39,9 @@ $serviceCases = [ordered]@{
     service_crcomb=@('baseline_window_complete', 0); service_old_defaults=@('baseline_window_complete', 0)
     service_mapped_files=@('baseline_window_complete', 0)
     service_over_slots=@('three_consecutive_capacity_violations', 1)
+    service_wrong_slots=@('three_consecutive_capacity_violations', 1)
+    service_aggressive=@('three_consecutive_capacity_violations', 1)
+    service_wrong_gauge=@('baseline_window_complete', 1); service_no_gauges=@('baseline_window_complete', 1)
     service_over_queue=@('three_consecutive_capacity_violations', 1)
     service_own_memory=@('process_memory_over_1GiB_for_five_samples', 1)
 }
@@ -58,7 +61,7 @@ try {
         $result = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
         $events = Get-Content -LiteralPath (Join-Path $root 'events.log') -Raw
         Assert ($result.reason -eq $case.Value[0]) "$($case.Key): reason $($result.reason): $events"
-        Assert (($code -eq 0) -eq ($case.Value[1] -eq 0)) "$($case.Key): wrong collector exit $code"
+        Assert (($code -eq 0) -eq ($case.Value[0] -eq 'baseline_window_complete')) "$($case.Key): wrong collector exit $code"
         Save-SoakLifecycle (Join-Path $root 'lifecycle.json') 'upgrade' @{
             from_version='0.6.1'; to_version='1.0.0'; from_image_sha256=('A'*64); to_image_sha256=$exeHash
             service_running=$true; service_restarted=$true; image_matches_installed=$true; data_present=$true
@@ -70,6 +73,14 @@ try {
             $run = Get-Content -LiteralPath (Join-Path $root 'run.json') -Raw | ConvertFrom-Json
             Assert ($run.limits.peer_requests -eq 128 -and $run.limits.peer_requests_from -eq 'build' -and $run.limits.sample_frontier -eq 40000) 'limits recorded from the build'
             Assert ($run.settings.rehearsal -eq $true) 'a dry run is recorded as a rehearsal'
+        }
+        if ($case.Key -in @('service_wrong_slots','service_wrong_gauge')) {
+            Assert ($events -like '*the build says 5000 lookup slots, its preset has 128*') "$($case.Key): the wrong number isn't named: $events"
+            Assert ($verdict -like '*FAIL balanced: 5000 lookup slots; Balanced has 128*') "$($case.Key): $verdict"
+        }
+        if ($case.Key -eq 'service_no_gauges') {
+            $run = Get-Content -LiteralPath (Join-Path $root 'run.json') -Raw | ConvertFrom-Json
+            Assert ($run.limits.peer_requests -eq 32 -and $run.limits.sample_frontier -eq 20000) 'a build without the gauges has the old limits'
         }
         $outcomes += @{scenario=$case.Key; exit_code=$code; checks_passed=$true}
         Write-Output "$($case.Key): passed"

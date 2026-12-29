@@ -190,16 +190,26 @@ function New-Metrics($Slots, $PresetSlots, $Escalate) {
     if ($null -ne $Escalate) { $lines += "lodestar_dht_switch{switch=`"sample_backoff_escalate`"} $Escalate" }
     ($lines -join "`n") + "`n"
 }
+# test_win_soak_limits.py reads these rows too and holds analyze_cr0.py to the same limits.
 foreach ($case in @(
     # slots gauge, preset_slots, escalate, then lookups, their source, queue, its source
     @(32, 0, 0, 32, 'build', 20000, 'build'), @(128, 1, 1, 128, 'build', 40000, 'build'),
     @(0, 0, 0, 32, 'preset', 20000, 'build'), @(0, 1, 1, 128, 'preset', 40000, 'build'),
-    @($null, 1, 1, 128, 'preset', 40000, 'build'), @($null, $null, $null, 128, 'preset', 40000, 'higher'))) {
+    @($null, 1, 1, 128, 'preset', 40000, 'build'), @($null, 0, $null, 32, 'preset', 40000, 'higher'),
+    @(0, $null, $null, 128, 'preset', 40000, 'higher'), @(32, $null, $null, 32, 'build', 40000, 'higher'),
+    @($null, $null, 0, 128, 'preset', 20000, 'build'), @($null, $null, 1, 128, 'preset', 40000, 'build'),
+    # A gauge above the preset's number never raises the limit; one below it counts.
+    @(5000, 1, 1, 128, 'preset', 40000, 'build'), @(256, 1, 1, 128, 'preset', 40000, 'build'),
+    @(5000, 0, 0, 32, 'preset', 20000, 'build'), @(128, 0, 0, 32, 'preset', 20000, 'build'),
+    @(5000, $null, $null, 128, 'preset', 40000, 'higher'), @(64, 1, 1, 64, 'build', 40000, 'build'),
+    # None of the three: older than the gauges.
+    @($null, $null, $null, 32, 'old limits', 20000, 'old limits'))) {
     $limits = Get-SoakLimits (New-Metrics $case[0] $case[1] $case[2])
     $got = "$($limits.peer_requests) $($limits.peer_requests_from) $($limits.sample_frontier) $($limits.sample_frontier_from)"
     Assert ($got -eq "$($case[3]) $($case[4]) $($case[5]) $($case[6])") "limits for $($case[0..2] -join ','): $got"
 }
 Assert ((Get-SoakLimits (New-Metrics 0 1 1) 'low').peer_requests -eq 32) 'Low has 32 slots'
+Assert ((Get-SoakLimits (New-Metrics 256 1 1) 'aggressive').peer_requests -eq 256) 'Aggressive has 256 slots'
 $atLimit = @{ dht_peer_active=128; dht_peer_queued=0; dht_sample_cooling=200000; dht_sample_inflight=0; dht_sample_frontier=40000; dht_outstanding=1024; fetch_lookups=256 }
 $limits = Get-SoakLimits (New-Metrics 128 1 1)
 Assert (@(Get-SoakOverLimit $atLimit $limits).Count -eq 0) 'a full limit is not over it'
@@ -210,11 +220,11 @@ foreach ($name in @('dht_peer_queued','dht_sample_inflight','dht_sample_frontier
 Assert (@(Get-SoakOverLimit $atLimit (Get-SoakLimits (New-Metrics 32 0 0))).Count -eq 2) 'the old limits still hold for a build that has them'
 Assert ((Get-SoakOwnMemory 2GB 400MB) -eq 400MB -and (Get-SoakOwnMemory 300MB 400MB) -eq 300MB) 'own memory'
 # The memory window is baseline hours 12-24; the baseline here starts at second 1000.
-Assert (-not (Test-SoakGapVoidsMemory 5000 20000 1000)) 'a gap before hour 12 costs nothing'
+Assert (-not (Test-SoakGapVoidsMemory 5000 20000 1000)) 'a gap before hour 12 does not end the run'
 Assert (Test-SoakGapVoidsMemory 50000 50300 1000) 'a gap in the memory window'
 Assert (-not (Test-SoakGapVoidsMemory 50000 50180 1000)) 'the allowed gap'
 Assert (Test-SoakGapVoidsMemory 40000 44500 1000) 'a gap that runs into the window'
-Assert (-not (Test-SoakGapVoidsMemory 87390 90000 1000)) 'a gap after hour 24 costs nothing'
+Assert (-not (Test-SoakGapVoidsMemory 87390 90000 1000)) 'a gap after hour 24 does not end the run'
 if ($IsWindows) { Enable-SoakKeepAwake }
 
 $lifeDir = Join-Path ([IO.Path]::GetTempPath()) ('cr0-prod-' + [Guid]::NewGuid().ToString('N'))

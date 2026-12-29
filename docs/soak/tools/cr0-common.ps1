@@ -32,9 +32,9 @@ function Write-SoakText([string]$Path, [string]$Content, [bool]$Append) {
     }
 }
 
-# ---- The crawler's limits, from what the build says about itself (X-win-soak-limits) ----
-# The same rules as linux/collect.py's round1_bounds; test_win_soak_limits.py holds the
-# numbers to the product's code (crates/dht/src/node/mod.rs and node/sampler.rs).
+# ---- The crawler's limits, from its preset and the build's switches (X-win-soak-limits) ----
+# As linux/collect.py's round1_bounds, which doesn't read the slots gauge; test_win_soak_limits.py
+# holds the numbers to the product's code (crates/dht/src/node/mod.rs and node/sampler.rs).
 $SoakPresetSlots = @{ low = 32; balanced = 128; aggressive = 256 }
 $SoakBaseSlots = 32       # dht.preset_slots off
 $SoakMaxFrontier = 20000  # one queue; dht.sample_backoff_escalate on adds a second
@@ -45,20 +45,25 @@ function Read-SoakSwitch([string]$Text, [string]$Name) {
     return $match.Groups[1].Value -eq '1'
 }
 function Get-SoakLimits([string]$Text, [string]$Preset = 'balanced') {
-    # The slots gauge is missing, or 0, until the DHT has started: then the preset and the
-    # switches say it, and without the switches the higher number, so that a build that
-    # hasn't said it yet never stops a run (docs/decisions/2026-12-28-X-qual-dry-run.md).
-    $slots = Read-SoakOptionalMetric $Text 'dht_lookup_slots_capacity'
-    $said = $null -ne $slots -and $slots -gt 0
-    if (-not $said) {
-        $slots = if ((Read-SoakSwitch $Text 'preset_slots') -eq $false) { $SoakBaseSlots } else { $SoakPresetSlots[$Preset] }
-    }
+    # The preset is the ceiling: a build that says more slots than its preset has is held to the
+    # preset's, or a wrong slot count would raise the very limit that has to catch it.
+    # The gauge is missing, or 0, until the DHT has started: the preset counts then, and the
+    # higher queue without its switch, so that a build that hasn't said it yet never stops a
+    # run (docs/decisions/2026-12-28-X-qual-dry-run.md). A build that says none of the three is
+    # older than them and has the old limits. analyze_cr0.py's sample_limits is the same rule.
+    $said = Read-SoakOptionalMetric $Text 'dht_lookup_slots_capacity'
+    $presetSlots = Read-SoakSwitch $Text 'preset_slots'
     $escalate = Read-SoakSwitch $Text 'sample_backoff_escalate'
+    $older = $null -eq $said -and $null -eq $presetSlots -and $null -eq $escalate
+    $most = if ($older -or $presetSlots -eq $false) { $SoakBaseSlots } else { $SoakPresetSlots[$Preset] }
+    $fits = $null -ne $said -and $said -gt 0 -and $said -le $most
     return [ordered]@{
-        peer_requests = [long]$slots; peer_requests_from = if ($said) { 'build' } else { 'preset' }
+        peer_requests = [long]$(if ($fits) { $said } else { $most })
+        peer_requests_from = if ($older) { 'old limits' } elseif ($fits) { 'build' } else { 'preset' }
+        lookup_slots_said = $said; lookup_slots_preset = $most
         sampler_states = 200000
-        sample_frontier = if ($escalate -eq $false) { $SoakMaxFrontier } else { 2 * $SoakMaxFrontier }
-        sample_frontier_from = if ($null -ne $escalate) { 'build' } else { 'higher' }
+        sample_frontier = if ($older -or $escalate -eq $false) { $SoakMaxFrontier } else { 2 * $SoakMaxFrontier }
+        sample_frontier_from = if ($older) { 'old limits' } elseif ($null -ne $escalate) { 'build' } else { 'higher' }
         outstanding_rpcs = 1024; pool_lookups = 256
     }
 }
@@ -82,7 +87,8 @@ function Get-SoakOwnMemory([long]$WorkingSet, [long]$Private) {
 }
 function Test-SoakGapVoidsMemory([double]$Last, [double]$Now, [double]$BaselineElapsed, [double]$FromHour = 12, [double]$ToHour = 24, [double]$MaxGap = 180) {
     # analyze_cr0.py doesn't judge memory with a gap over 180 s in baseline hours 12-24, so
-    # after one (the PC slept) the rest of the run can't pass. An earlier gap costs nothing.
+    # after one (the PC slept) the rest of the run can't pass. An earlier gap doesn't end the
+    # run, but the report then says "Gate evidence: no: coverage_below_required".
     $from = [math]::Max($Last, $BaselineElapsed + $FromHour * 3600)
     $to = [math]::Min($Now, $BaselineElapsed + $ToHour * 3600)
     return ($to - $from) -gt $MaxGap

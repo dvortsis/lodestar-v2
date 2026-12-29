@@ -256,8 +256,11 @@ try {
         if ($metricsOk) {
             Write-Evidence (Join-Path $Root ('metrics/{0:D5}.prom' -f $sample)) $metrics
             if ($null -eq $limits -or $limits.peer_requests -ne $now.peer_requests -or $limits.peer_requests_from -ne $now.peer_requests_from -or
-                $limits.sample_frontier -ne $now.sample_frontier) {
+                $limits.sample_frontier -ne $now.sample_frontier -or $limits.lookup_slots_said -ne $now.lookup_slots_said) {
                 Note "limits: lookups $($now.peer_requests) (from the $($now.peer_requests_from)), sample queue $($now.sample_frontier)"
+                if ($now.lookup_slots_said -gt 0 -and $now.lookup_slots_said -ne $now.lookup_slots_preset) {
+                    Note "the build says $($now.lookup_slots_said) lookup slots, its preset has $($now.lookup_slots_preset)"
+                }
                 $run.limits = $now
                 Save-Json $run (Join-Path $Root 'run.json')
             }
