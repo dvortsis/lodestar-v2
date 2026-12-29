@@ -141,6 +141,7 @@ pub(crate) fn slow(index: &SearchIndex, delay: Duration) -> Compiled {
         refs: Vec::new(),
         hashes: Arc::default(),
         joins: crate::files::Joins::default(),
+        pieces: crate::lease::scan::Pieces::WHOLE,
     }
 }
 
@@ -169,6 +170,7 @@ pub(crate) fn tripwire(at: usize, token: &CancelToken) -> (Compiled, Arc<AtomicU
         refs: Vec::new(),
         hashes: Arc::default(),
         joins: crate::files::Joins::default(),
+        pieces: crate::lease::scan::Pieces::WHOLE,
     };
     (compiled, visits)
 }

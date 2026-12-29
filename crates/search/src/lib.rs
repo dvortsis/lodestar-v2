@@ -26,6 +26,7 @@ mod live;
 pub mod log_events;
 pub mod natural;
 mod percolate;
+mod phrase;
 pub mod population;
 mod prefix;
 pub mod query;

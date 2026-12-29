@@ -151,6 +151,7 @@ impl HotColumns {
         }
     }
 
+    #[inline]
     fn slot(&self, col: Col, id: u64) -> Option<&AtomicU32> {
         if id >= MAX_ID {
             return None;

@@ -30,6 +30,7 @@ use crate::doc::{DocEnrichment, TorrentDoc};
 use crate::files::{self, FileFields};
 use crate::filter::{FastRange, PostFilter};
 use crate::hashes::{HashIds, Resolved};
+use crate::lease::scan::{Pieces, score_top};
 use crate::population::{self, Availability, FieldAvailability, Generations, PopState};
 use crate::query::{Node, When};
 use crate::retry_dir::Retrying;
@@ -613,6 +614,9 @@ pub struct Compiled {
     /// Its file clauses' per-segment document sets, dropped when the last
     /// pass running over them ends ([`Compiled::pass`]).
     pub(crate) joins: files::Joins,
+    /// How a relevance scan cuts segments for the search threads. The
+    /// query's, so every page of a lease scans alike.
+    pub(crate) pieces: Pieces,
 }
 
 /// How a compile departs from a search's own: what it takes from an
@@ -2052,6 +2056,7 @@ impl SearchIndex {
             key.push_str(&format!("={ids:?}"));
         }
         cancel.check()?;
+        let pieces = Pieces::of(node, self.sort_piece, !filters.is_empty());
         Ok(Compiled {
             query,
             filters,
@@ -2064,6 +2069,7 @@ impl SearchIndex {
             refs,
             hashes: Arc::new(hashes),
             joins,
+            pieces,
         })
     }
 
@@ -2121,6 +2127,7 @@ impl SearchIndex {
             refs: Vec::new(),
             hashes: Arc::default(),
             joins: files::Joins::default(),
+            pieces: Pieces::WHOLE,
         };
         Ok(self.search(&q, 1)?.hits.first().map(|h| h.id))
     }
@@ -2182,25 +2189,26 @@ impl SearchIndex {
         let _running = crate::searching::SEARCHES.start();
         let searcher = self.reader.searcher();
         self.seal_regex(compiled, &searcher)?;
-        let query = compiled.query.as_ref();
-        let ranges = &compiled.filters;
-        let hot = self.hot.as_ref();
-        let top = TopDocs::with_limit(limit.max(1)).and_offset(offset);
         let mut parts = Vec::new();
         let (scored, total): (Vec<(f32, DocAddress)>, usize) = match sort {
             Sort::Relevance => {
                 let priors = self.priors(compiled.now);
+                let best = |k: usize| {
+                    let never = crate::CancelToken::new();
+                    let (top, n) = score_top(&searcher, compiled, None, k, &never)?;
+                    let top: Vec<_> = top.iter().map(|s| (s.score, s.addr)).collect();
+                    Ok::<_, Error>((top, n))
+                };
                 if compiled.boosts.is_none() && priors.is_none() && !explain {
-                    let inner = (top.order_by_score(), Count);
-                    searcher.search(query, &PostFilter { ranges, hot, inner })?
+                    let (mut top, n) = best(offset + limit.max(1))?;
+                    top.drain(..offset.min(top.len()));
+                    (top, n)
                 } else {
                     // Two-phase (§8): the best candidates by phase-1
                     // score, re-ranked with the name boosts and the
                     // priors. Order is exact within the window.
                     let window = (offset + limit).max(RERANK_WINDOW);
-                    let inner = (TopDocs::with_limit(window).order_by_score(), Count);
-                    let (candidates, n) =
-                        searcher.search(query, &PostFilter { ranges, hot, inner })?;
+                    let (candidates, n) = best(window)?;
                     // Only the first window is re-ranked, whatever page is
                     // asked: re-ranking a deeper window would reorder hits
                     // other pages already showed. Past it, phase-1 order

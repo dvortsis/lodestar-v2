@@ -11,6 +11,7 @@ use tantivy::TantivyDocument;
 use tantivy::indexer::NoMergePolicy;
 use tantivy::query::{BooleanQuery, Occur, Query};
 
+use super::scan::Pieces;
 use super::*;
 use crate::testing::{delete, hot_index, index_with, merge, tripwire};
 
@@ -106,7 +107,7 @@ fn add(index: &SearchIndex, hot: &HotColumns, from: u64, docs: &[Doc], per: usiz
 }
 
 /// A clause that finds, and one that narrows: every kind the lease's paths
-/// tell apart (a lone phrase is scanned in pieces, others whole).
+/// tell apart (a lone phrase and words are scanned in pieces, others whole).
 fn clause() -> impl Strategy<Value = String> {
     let word = || (0..WORDS.len()).prop_map(|i| WORDS[i]);
     prop_oneof![
@@ -126,6 +127,8 @@ fn clause() -> impl Strategy<Value = String> {
         1 => Just("type:movie".to_owned()),
         1 => Just("-type:movie".to_owned()),
         1 => Just("hidden:true".to_owned()),
+        2 => (word(), word()).prop_map(|(a, b)| format!("{a} {b}")),
+        1 => (word(), word()).prop_map(|(a, b)| format!("{a}-{b}")),
     ]
 }
 
@@ -243,7 +246,8 @@ proptest! {
         };
         let one = take(FirstRead::Page { offset, limit: first });
         // Counts first, keeps nothing and scans whole segments.
-        let two = Lease { piece: u32::MAX, ..take(FirstRead::Count) };
+        let mut two = take(FirstRead::Count);
+        two.compiled.pieces = Pieces::WHOLE;
         prop_assert!(lock(&two.first).is_none());
         prop_assert_eq!(one.total(), two.total(), "{} {:?}", text, sort);
         prop_assert_eq!(one.stemmed(), two.stemmed());
@@ -254,6 +258,15 @@ proptest! {
             for id in &want {
                 prop_assert!(!docs[*id as usize - 1].hidden, "{} is hidden", id);
             }
+        }
+
+        // The search without a lease, which re-ranks its first window only.
+        if offset + size <= RERANK_WINDOW || one.compiled.boosts.is_none() && !hot {
+            let direct = index.search_page(&one.compiled, sort, size, offset).unwrap();
+            prop_assert_eq!(direct.total, want.len());
+            let skipped: Vec<u64> = want.iter().copied().skip(offset).take(size).collect();
+            let got: Vec<u64> = direct.hits.iter().map(|h| h.id).collect();
+            prop_assert_eq!(got, skipped, "{} {:?} without a lease", text, sort);
         }
 
         let mut start = Start::Offset(offset);
@@ -278,21 +291,31 @@ proptest! {
     }
 }
 
-/// The API's visibility clauses are among those a phrase is split beside.
+/// The API's visibility clauses are among those a phrase, or words, are
+/// split beside.
 #[test]
-fn only_one_phrase_beside_cheap_clauses_is_scanned_in_pieces() {
-    let piece = |q: &str| scan::piece_of(&crate::parse(q).unwrap(), 1_000);
-    for q in [
-        "\"alpha bravo\"",
-        "\"alpha bravo\" hidden:false -type:adult size:>1GB seeders:>3",
-        "\"alpha bravo\" type:movie,tv verified:yes,imported (size:>1GB OR seeders:>3)",
-        "\"alpha bravo\" -ext:mkv,avi,mp4,ts",
+fn a_phrase_or_words_beside_cheap_clauses_are_scanned_in_pieces() {
+    let count = |q: &str, checked| {
+        let pieces = Pieces::of(&crate::parse(q).unwrap(), 1_000, checked);
+        pieces.ranges(20_000).count()
+    };
+    let pieces = |q: &str| count(q, true);
+    for beside in [
+        "",
+        "hidden:false -type:adult size:>1GB seeders:>3",
+        "type:movie,tv verified:yes,imported (size:>1GB OR seeders:>3)",
+        "-ext:mkv,avi,mp4,ts",
     ] {
-        assert_eq!(piece(q), 1_000, "{q}");
+        for q in ["\"alpha bravo\"", "alpha", "alpha bravo carol", "web-dl"] {
+            assert_eq!(pieces(&format!("{q} {beside}")), 20, "{q} {beside}");
+        }
     }
+    // Without a column to check, only a phrase is.
+    assert_eq!(count("\"alpha bravo\" type:movie", false), 20);
+    assert_eq!(count("alpha type:movie", false), 1);
     for q in [
         "",
-        "alpha",
+        "size:>1GB",
         "\"alpha bravo\" carol",
         "\"alpha bravo\" \"bravo carol\"",
         "\"alpha bravo\" al*",
@@ -301,8 +324,32 @@ fn only_one_phrase_beside_cheap_clauses_is_scanned_in_pieces() {
         "\"alpha bravo\" OR carol",
         "\"alpha bravo\" -carol",
         "\"alpha bravo\" type:movie,tv,music",
+        "alpha file:(carol)",
+        "alpha OR bravo",
+        "alpha name:bravo",
+        "alpha type:movie,tv,music",
     ] {
-        assert_eq!(piece(q), u32::MAX, "{q}");
+        assert_eq!(pieces(q), 1, "{q}");
+    }
+}
+
+/// The pieces of a segment follow each other from its first document to
+/// its last, whatever its size.
+#[test]
+fn pieces_cover_a_segment() {
+    for q in ["\"alpha bravo\"", "alpha", "al*"] {
+        let node = crate::parse(q).unwrap();
+        for docs in [1, 7, 100, u32::MAX] {
+            for max in [0, 1, 6, 7, 8, 29, 1_000] {
+                let mut next = 0;
+                for r in Pieces::of(&node, docs, true).ranges(max) {
+                    assert_eq!(r.start, next, "{q} {docs} {max}");
+                    assert!(r.end > r.start || max == 0, "{q} {docs} {max}");
+                    next = r.end;
+                }
+                assert_eq!(next, max, "{q} {docs}");
+            }
+        }
     }
 }
 
@@ -366,7 +413,7 @@ fn a_cancelled_one_pass_stops_early_and_gives_nothing() {
     let bound = 1_000 + s.segment_readers().len() * CHECK_EVERY as usize;
     let cancel = CancelToken::new();
     let (c, visits) = tripwire(1_000, &cancel);
-    let r = score_top(&s, &c, None, 201, u32::MAX, &cancel);
+    let r = score_top(&s, &c, None, 201, &cancel);
     assert!(matches!(r, Err(Error::Cancelled)), "{r:?}");
     let went = visits.load(Ordering::Relaxed);
     assert!(went <= bound, "visited {went}, bound {bound}");
@@ -428,9 +475,7 @@ fn a_phrase_that_ends_with_the_token_is_no_short_answer() {
     };
     type Pass<'a> = &'a dyn Fn(&Compiled, &CancelToken) -> Result<usize>;
     let passes: [(&str, Pass<'_>); 4] = [
-        ("relevance", &|c, t| {
-            Ok(score_top(&s, c, None, 201, u32::MAX, t)?.1)
-        }),
+        ("relevance", &|c, t| Ok(score_top(&s, c, None, 201, t)?.1)),
         ("sorted", &|c, t| {
             let cache = sorted::SegmentCache::default();
             Ok(sorted::search_cancellable(&s, &cache, c, by_size, 0..51, u32::MAX, t)?.1)

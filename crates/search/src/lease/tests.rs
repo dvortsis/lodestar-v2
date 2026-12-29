@@ -191,7 +191,6 @@ fn slow_lease(index: &Arc<SearchIndex>, sort: Sort, delay: Duration) -> Lease {
         }),
         groups: Mutex::new(None),
         first: Mutex::new(None),
-        piece: u32::MAX,
         now: 0,
         utc_offset: 0,
         regex_bytes: 0,

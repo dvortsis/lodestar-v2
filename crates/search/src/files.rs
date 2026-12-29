@@ -39,8 +39,8 @@ use tantivy::schema::{
 };
 use tantivy::store::{Compressor, ZstdCompressor};
 use tantivy::{
-    BitSet, DocId, DocSet, IndexSettings, Score, Searcher, SegmentReader, TERMINATED,
-    TantivyDocument, Term,
+    BitSet, DocId, DocSet, IndexSettings, Score, Searcher, SeekDangerResult, SegmentReader,
+    TERMINATED, TantivyDocument, Term,
 };
 
 use crate::compile::{
@@ -1909,6 +1909,37 @@ impl Gather {
         }
     }
 
+    /// Adds those of `ids` (by place) that `alive` says are, when this is a
+    /// bitset over them; `false` when it isn't, with some perhaps added.
+    ///
+    /// Ids come nearly in order, so many in a row share a word of the
+    /// bitset, which is written once for all of them: a write for each
+    /// waits for the one before, and a test for a repeated id is a branch
+    /// the processor guesses wrong about once a torrent.
+    #[inline(always)]
+    fn set(&mut self, ids: &[u64], alive: impl Fn(usize) -> bool) -> bool {
+        let Gather::Bits { lo, words } = self else {
+            return false;
+        };
+        let (mut at, mut word) = (0, 0);
+        for (i, id) in ids.iter().enumerate() {
+            let bit = id.wrapping_sub(*lo);
+            if bit / 64 != at {
+                match words.get_mut(at as usize) {
+                    Some(w) => *w |= word,
+                    None => return false,
+                }
+                (at, word) = (bit / 64, 0);
+            }
+            word |= u64::from(alive(i)) << (bit % 64);
+        }
+        match words.get_mut(at as usize) {
+            Some(w) => *w |= word,
+            None => return false,
+        }
+        true
+    }
+
     /// Both pieces' ids: their bitsets or'd when they cover the same
     /// span (a segment's pieces always do), else one list.
     fn join(self, other: Gather) -> Gather {
@@ -2102,6 +2133,9 @@ fn scan_segment(
                 // optional slots.
                 let raw = &mut raw[..docs.len()];
                 column.values.get_vals(docs, raw);
+                if gather.set(raw, |i| alive.is_none_or(|a| a.is_alive(docs[i]))) {
+                    continue;
+                }
                 let mut last = u64::MAX;
                 for (doc, id) in docs.iter().zip(raw.iter()) {
                     if (!runs || last != *id) && alive.is_none_or(|a| a.is_alive(*doc)) {
@@ -2295,28 +2329,37 @@ fn scan_terms(
     let mut gather = gather_for(expected);
     let mut kept = Vec::with_capacity(BLOCK);
     for (inv, info) in lists {
-        let mut postings = inv.read_postings_from_terminfo(&info, IndexRecordOption::Basic)?;
-        if postings.doc() < lo {
-            postings.seek(lo);
-        }
+        // A posting block at a time, as it's unpacked.
+        let mut postings =
+            inv.read_block_postings_from_terminfo(&info, IndexRecordOption::Basic)?;
+        let mut from = postings.seek(lo);
         loop {
-            if blocks.is_multiple_of(CHECK_BLOCKS) {
+            if blocks.is_multiple_of(CHECK_BLOCKS / 2) {
                 stopped()?;
             }
             blocks = blocks.wrapping_add(1);
-            let filled = postings.fill_buffer(&mut docs);
-            let n = docs[..filled].partition_point(|d| *d < hi);
+            let all = postings.docs();
+            let docs = all.get(from..).unwrap_or_default();
+            // Whole blocks lie in the piece, but for its last one.
+            let ends = docs.last().is_none_or(|d| *d >= hi);
+            let docs = if ends {
+                &docs[..docs.partition_point(|d| *d < hi)]
+            } else {
+                docs
+            };
             match &excluded {
                 Some(set) => {
                     kept.clear();
-                    kept.extend(docs[..n].iter().filter(|d| !set.contains(**d - lo)));
+                    kept.extend(docs.iter().filter(|d| !set.contains(**d - lo)));
                     add(&kept, &mut gather);
                 }
-                None => add(&docs[..n], &mut gather),
+                None => add(docs, &mut gather),
             }
-            if n < filled || filled == 0 {
+            if ends {
                 break;
             }
+            postings.advance();
+            from = 0;
         }
     }
     Ok(gather)
@@ -2745,11 +2788,10 @@ fn bad_torrents_at(
         return Ok(None);
     }
     let scoring = EnableScoring::disabled_from_searcher(searcher);
-    let suspects = BooleanQuery::new(vec![
+    let rescue = BooleanQuery::new(vec![
         (Occur::Must, ext_q.box_clone()),
-        (Occur::Must, words_q.box_clone()),
+        (Occur::MustNot, words_q.box_clone()),
     ]);
-    let rescue = BooleanQuery::new(vec![(Occur::Must, ext_q), (Occur::MustNot, words_q)]);
     let key = format!(
         "{:?}@undecided",
         Node::And {
@@ -2785,7 +2827,12 @@ fn bad_torrents_at(
     let mut parts: Vec<Option<Arc<IdPart>>> = keys.iter().map(|k| cache.get(k)).collect();
     let missed: Vec<usize> = (0..segs.len()).filter(|i| parts[*i].is_none()).collect();
     if !missed.is_empty() {
-        let (suspects_w, rescue_w) = (suspects.weight(scoring)?, rescue.weight(scoring)?);
+        let suspects_w = words_q.weight(scoring)?;
+        let each = |q: &Q| -> tantivy::Result<Vec<Box<dyn Weight>>> {
+            let any = alternatives(q.as_ref());
+            any.iter().map(|q| q.weight(scoring)).collect()
+        };
+        let (ext_w, words_w) = (each(&ext_q)?, each(&words_q)?);
         let failed = AtomicBool::new(false);
         let found = searcher
             .index()
@@ -2795,7 +2842,8 @@ fn bad_torrents_at(
                     undecided_in(
                         &segs[i],
                         suspects_w.as_ref(),
-                        rescue_w.as_ref(),
+                        &ext_w,
+                        &words_w,
                         cancel,
                         &failed,
                     )
@@ -2853,28 +2901,83 @@ fn bad_torrents_at(
     }))
 }
 
+/// The clauses `q` is any of, or `q` itself when it's one.
+fn alternatives(q: &dyn Query) -> Vec<Q> {
+    match q.downcast_ref::<BooleanQuery>() {
+        Some(b) if b.clauses().iter().all(|(o, _)| *o == Occur::Should) => {
+            let clauses = b.clauses().iter();
+            clauses.flat_map(|(_, q)| alternatives(q)).collect()
+        }
+        _ => vec![q.box_clone()],
+    }
+}
+
+/// Whether any of some clauses matches a document, asked of one after
+/// another. No clause looks for its next match, and they aren't merged:
+/// Tantivy's union reads each one's next 4,096 documents to say where it
+/// matches next, which a few documents far apart don't need.
+struct Asked(Vec<(Box<dyn Scorer>, DocId)>);
+
+impl Asked {
+    fn new(
+        clauses: &[Box<dyn Weight>],
+        seg: &SegmentReader,
+        cancel: &crate::CancelToken,
+    ) -> tantivy::Result<Asked> {
+        let scorers = clauses.iter().map(|w| {
+            let scorer = crate::prefix::scorer(w.as_ref(), seg, cancel)?;
+            let first = scorer.doc();
+            Ok((scorer, first))
+        });
+        Ok(Asked(scorers.collect::<tantivy::Result<_>>()?))
+    }
+
+    /// Whether `doc`, at or after the last one asked about, is matched.
+    fn has(&mut self, doc: DocId) -> bool {
+        self.0.iter_mut().any(|(scorer, next)| {
+            // It matches nothing from the last one asked about to `next`.
+            if doc < *next {
+                return false;
+            }
+            match scorer.seek_danger(doc) {
+                SeekDangerResult::Found => {
+                    *next = doc;
+                    true
+                }
+                SeekDangerResult::SeekLowerBound(bound) => {
+                    *next = bound;
+                    false
+                }
+            }
+        })
+    }
+}
+
 /// One segment's undecided suspects of a negated-word clause, sorted and
-/// distinct: the torrents of its live files matching `suspects` (an
-/// extension and a word) none of whose adjacent files of the same
-/// torrent (its run of documents around them) matches `rescue` (an
-/// extension and no word). `rescue` is only ever sought forward, so a
+/// distinct: the torrents of its live files matching `words` and one of
+/// `exts` none of whose adjacent files of the same torrent (its run of
+/// documents around them) matches one of `exts` and none of `any_word`,
+/// the clauses `words` is any of. Those are only ever asked forward, so a
 /// run is checked from the first document not checked before; a file of
-/// the torrent outside its run, or before that, leaves it undecided,
-/// for the exact check.
+/// the torrent outside its run, or before that, leaves it undecided, for
+/// the exact check.
 fn undecided_in(
     seg: &SegmentReader,
-    suspects: &dyn Weight,
-    rescue: &dyn Weight,
+    words: &dyn Weight,
+    exts: &[Box<dyn Weight>],
+    any_word: &[Box<dyn Weight>],
     cancel: &crate::CancelToken,
     failed: &AtomicBool,
 ) -> tantivy::Result<Vec<u64>> {
     let column = seg.fast_fields().u64("torrent")?;
     let alive = |d: DocId| seg.alive_bitset().is_none_or(|a| a.is_alive(d));
     let torrent = |d: DocId| column.first(d);
-    let mut sus = crate::prefix::scorer(suspects, seg, cancel)?;
-    let mut res = crate::prefix::scorer(rescue, seg, cancel)?;
+    let mut sus = crate::prefix::scorer(words, seg, cancel)?;
+    let mut sus_ext = Asked::new(exts, seg, cancel)?;
+    let mut ext = Asked::new(exts, seg, cancel)?;
+    let mut word = Asked::new(any_word, seg, cancel)?;
     let mut out = Vec::new();
-    // The first document not yet checked against `rescue`.
+    // The first document not yet asked about.
     let mut next = 0;
     let mut last: Option<u64> = None;
     // Steps (suspect files and run documents), for the stop check.
@@ -2890,7 +2993,8 @@ fn undecided_in(
     let mut doc = sus.doc();
     while doc != TERMINATED {
         stop(&mut steps)?;
-        if let Some(t) = torrent(doc).filter(|_| alive(doc))
+        if sus_ext.has(doc)
+            && let Some(t) = torrent(doc).filter(|_| alive(doc))
             && last != Some(t)
         {
             last = Some(t);
@@ -2902,14 +3006,9 @@ fn undecided_in(
             let mut rescued = false;
             while d < seg.max_doc() && torrent(d) == Some(t) {
                 stop(&mut steps)?;
-                if d >= next {
-                    if res.doc() < d {
-                        res.seek(d);
-                    }
-                    if res.doc() == d && alive(d) {
-                        rescued = true;
-                        break;
-                    }
+                if d >= next && ext.has(d) && !word.has(d) && alive(d) {
+                    rescued = true;
+                    break;
                 }
                 d += 1;
             }
