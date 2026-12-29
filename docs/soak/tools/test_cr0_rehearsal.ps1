@@ -1,5 +1,8 @@
-param([string]$OutputRoot = (Join-Path ([IO.Path]::GetTempPath()) ('cr0-rehearsal-' + [guid]::NewGuid().ToString('N'))))
+# -ServiceOnly runs just the attached service's dry runs, a few simulated minutes each: CI does.
+param([string]$OutputRoot = (Join-Path ([IO.Path]::GetTempPath()) ('cr0-rehearsal-' + [guid]::NewGuid().ToString('N'))), [switch]$ServiceOnly)
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false  # a nonzero exit is read here, not thrown
+. (Join-Path $PSScriptRoot 'cr0-common.ps1')
 function Assert($Condition, $Message) { if (-not $Condition) { throw $Message } }
 $OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
 if (Test-Path -LiteralPath $OutputRoot) { throw 'Use a new disposable rehearsal directory.' }
@@ -30,9 +33,48 @@ $cases = [ordered]@{
     exact_endpoint='baseline_window_complete'; bad_endpoint='baseline_window_complete'
     unhealthy_endpoint='baseline_window_complete'
 }
+# The attached service (X-win-soak-limits), each as a dry run from start to verdict:
+# reason, and whether analyze_cr0.py --dry-run passes it.
+$serviceCases = [ordered]@{
+    service_crcomb=@('baseline_window_complete', 0); service_old_defaults=@('baseline_window_complete', 0)
+    service_mapped_files=@('baseline_window_complete', 0)
+    service_over_slots=@('three_consecutive_capacity_violations', 1)
+    service_over_queue=@('three_consecutive_capacity_violations', 1)
+    service_own_memory=@('process_memory_over_1GiB_for_five_samples', 1)
+}
 $outcomes = @()
 $previousScenario = $env:CR0_REHEARSAL_SCENARIO
 try {
+    $exeHash = (Get-FileHash -LiteralPath $exe).Hash
+    foreach ($case in $serviceCases.GetEnumerator()) {
+        $env:CR0_REHEARSAL_SCENARIO = $case.Key
+        $root = Join-Path $OutputRoot $case.Key
+        $log = Join-Path $OutputRoot "$($case.Key).log"
+        & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -NonInteractive -File (Join-Path $OutputRoot 'collector.ps1') `
+            -Exe $exe -Root $root -Commit ('b'*40) -Ui embedded -ServiceName Lodestar -DryRun *> $log
+        $code = $LASTEXITCODE
+        $resultPath = Join-Path $root 'result.json'
+        Assert (Test-Path -LiteralPath $resultPath) "$($case.Key): no result: $(Get-Content -LiteralPath $log -Raw)"
+        $result = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
+        $events = Get-Content -LiteralPath (Join-Path $root 'events.log') -Raw
+        Assert ($result.reason -eq $case.Value[0]) "$($case.Key): reason $($result.reason): $events"
+        Assert (($code -eq 0) -eq ($case.Value[1] -eq 0)) "$($case.Key): wrong collector exit $code"
+        Save-SoakLifecycle (Join-Path $root 'lifecycle.json') 'upgrade' @{
+            from_version='0.6.1'; to_version='1.0.0'; from_image_sha256=('A'*64); to_image_sha256=$exeHash
+            service_running=$true; service_restarted=$true; image_matches_installed=$true; data_present=$true
+            torrents_before=500; torrents_after=500
+        }
+        $verdict = & python (Join-Path $PSScriptRoot 'analyze_cr0.py') $root --dry-run 2>&1 | Out-String
+        Assert ($LASTEXITCODE -eq $case.Value[1]) "$($case.Key): dry-run verdict exit $LASTEXITCODE`: $verdict"
+        if ($case.Key -eq 'service_crcomb') {
+            $run = Get-Content -LiteralPath (Join-Path $root 'run.json') -Raw | ConvertFrom-Json
+            Assert ($run.limits.peer_requests -eq 128 -and $run.limits.peer_requests_from -eq 'build' -and $run.limits.sample_frontier -eq 40000) 'limits recorded from the build'
+            Assert ($run.settings.rehearsal -eq $true) 'a dry run is recorded as a rehearsal'
+        }
+        $outcomes += @{scenario=$case.Key; exit_code=$code; checks_passed=$true}
+        Write-Output "$($case.Key): passed"
+    }
+    if ($ServiceOnly) { Write-Output "$($outcomes.Count) attached-service rehearsals passed; no application or network started."; return }
     foreach ($case in $cases.GetEnumerator()) {
         $env:CR0_REHEARSAL_SCENARIO = $case.Key
         $root = Join-Path $OutputRoot $case.Key

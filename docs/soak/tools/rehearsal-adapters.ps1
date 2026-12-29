@@ -17,7 +17,35 @@ function Get-SoakUtcNow { $script:epoch.AddSeconds($script:seconds) }
 function Wait-SoakTick { $script:seconds += 10 }
 function Get-SoakExecutableVersion { 'rehearsal: not an application executable' }
 function Enable-SoakChildCtrlC { }
-function Get-Process { param($Name, $ErrorAction) }
+function Enable-SoakKeepAwake { }
+function New-FakeProcess {
+    $fake = [pscustomobject]@{
+        Id=424242; StartTime=$script:epoch.UtcDateTime; HasExited=$false; ExitCode=0
+        WorkingSet64=1MB; PrivateMemorySize64=1MB; Threads=@(1); HandleCount=10
+        TotalProcessorTime=[TimeSpan]::Zero
+    }
+    # Mapped index files fill the working set of one; the other's own memory is over 1 GiB.
+    if ($script:scenario -in @('service_mapped_files','service_own_memory')) { $fake.WorkingSet64 = 1536MB }
+    if ($script:scenario -eq 'service_own_memory') { $fake.PrivateMemorySize64 = 1536MB }
+    $fake | Add-Member ScriptMethod Refresh {
+        if ($script:scenario -eq 'child_exit' -and $script:seconds -ge 20) {
+            $this.HasExited=$true; $this.ExitCode=7
+        }
+    }
+    return $fake
+}
+function Get-Process { param($Name, $ErrorAction, $Id) if ($null -ne $Id) { New-FakeProcess } }
+# Service mode. The service, its process and its program file are never looked up for real.
+$script:serviceReads = 0
+function Assert-SoakAttachBinding { param($Name, $Exe) @{ pid=424242; start_ticks=99; sha256=(Get-FileHash -LiteralPath $Exe).Hash } }
+function Get-SoakServiceIdentity {
+    param($Name)
+    $script:serviceReads++
+    # Every other question fails once, as a busy Windows Management service does.
+    if ($script:scenario -eq 'service_crcomb' -and $script:serviceReads % 2 -eq 0) { throw 'injected service query failure' }
+    @{ pid=424242; start_ticks=99 }
+}
+function Get-SoakServiceImage { param($Name) @{ sha256=(Get-FileHash -LiteralPath $Exe).Hash } }
 function Test-SoakLaunchEnvironment { param($Bind) }
 function Get-SoakVolumes {
     param($Volumes)
@@ -35,16 +63,7 @@ function Start-Process {
     [IO.File]::WriteAllText($RedirectStandardOutput, '')
     [IO.File]::WriteAllText($RedirectStandardError, '')
     [IO.File]::WriteAllText((Join-Path $Root 'fake-child-started'), 'fixture only')
-    $script:child = [pscustomobject]@{
-        Id=424242; StartTime=$script:epoch.UtcDateTime; HasExited=$false; ExitCode=0
-        WorkingSet64=1MB; PrivateMemorySize64=1MB; Threads=@(1); HandleCount=10
-        TotalProcessorTime=[TimeSpan]::Zero
-    }
-    $script:child | Add-Member ScriptMethod Refresh {
-        if ($script:scenario -eq 'child_exit' -and $script:seconds -ge 20) {
-            $this.HasExited=$true; $this.ExitCode=7
-        }
-    }
+    $script:child = New-FakeProcess
     return $script:child
 }
 function Invoke-WebRequest {
@@ -64,12 +83,33 @@ function Invoke-WebRequest {
             'fetch_lookups', 'fetch_active', 'fetch_pending')
         $lines = foreach ($name in $names) {
             $value = if ($name -eq 'dht_sample_suppression_seconds' -and $script:seconds -lt 70) { 1 } else { 0 }
+            if ($script:scenario.StartsWith('service_')) { $value = Get-FakeServiceMetric $name }
             "lodestar_$name $value"
         }
+        if ($script:scenario.StartsWith('service_')) { $lines = @($lines) + (Get-FakeBuildSeries) }
         return @{Content=($lines -join "`n")}
     }
     if ($Uri -eq "http://$Bind/") { return @{Content='fixture index'} }
     throw 'Unexpected HTTP destination in rehearsal'
+}
+# A crawler at its own limits: main's today, or the ones CR-COMB makes the default.
+function Test-FakeCrComb { $script:scenario -notin @('service_old_defaults','service_over_slots') }
+function Get-FakeServiceMetric($Name) {
+    switch ($Name) {
+        'start_time_seconds' { 1000 }
+        'torrents' { 500 + $script:seconds }
+        'dht_lookups_completed_total' { 1 + $script:seconds }
+        'dht_peer_active' { if ($script:scenario -eq 'service_over_slots') { 33 } elseif (Test-FakeCrComb) { 128 } else { 32 } }
+        'dht_sample_frontier' { if ($script:scenario -eq 'service_over_queue') { 40001 } elseif (Test-FakeCrComb) { 40000 } else { 20000 } }
+        default { 0 }
+    }
+}
+function Get-FakeBuildSeries {
+    $on = [int](Test-FakeCrComb)
+    # The gauge reads 0 until the DHT has started (docs/decisions/2026-12-28-X-qual-dry-run.md).
+    "lodestar_dht_lookup_slots_capacity $(if ($script:seconds -lt 60) { 0 } elseif ($on) { 128 } else { 32 })"
+    "lodestar_dht_switch{switch=`"preset_slots`"} $on"
+    "lodestar_dht_switch{switch=`"sample_backoff_escalate`"} $on"
 }
 function Write-SoakText {
     param($Path, $Content, $Append)

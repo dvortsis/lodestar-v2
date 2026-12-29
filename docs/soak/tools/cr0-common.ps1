@@ -10,9 +10,82 @@ function Get-SoakVolumes([string[]]$Volumes) {
         @{ volume = $volume; free_bytes = $drive.AvailableFreeSpace; total_bytes = $drive.TotalSize }
     }
 }
+function Test-SoakFileInUse($ErrorRecord) {
+    # Another program has the file open: Windows' sharing (32) and lock (33) violations, and
+    # "access denied" when an open file is replaced. The open or the replacement itself failed,
+    # so nothing was written yet and a new try can't write a line twice.
+    $cause = $ErrorRecord.Exception.GetBaseException()
+    return ($cause -is [UnauthorizedAccessException]) -or
+        (($cause -is [IO.IOException]) -and (($cause.HResult -band 0xFFFF) -in @(32, 33)))
+}
 function Write-SoakText([string]$Path, [string]$Content, [bool]$Append) {
-    if ($Append) { [IO.File]::AppendAllText($Path, $Content + [Environment]::NewLine, [Text.UTF8Encoding]::new($false)) }
-    else { [IO.File]::WriteAllText($Path, $Content, [Text.UTF8Encoding]::new($false)) }
+    # A virus scanner or a viewer can hold a file for a moment: that must not end a 24-hour run.
+    for ($attempt = 0; $true; $attempt++) {
+        try {
+            if ($Append) { [IO.File]::AppendAllText($Path, $Content + [Environment]::NewLine, [Text.UTF8Encoding]::new($false)) }
+            else { [IO.File]::WriteAllText($Path, $Content, [Text.UTF8Encoding]::new($false)) }
+            return
+        } catch {
+            if ($attempt -ge 20 -or -not (Test-SoakFileInUse $_)) { throw }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+}
+
+# ---- The crawler's limits, from what the build says about itself (X-win-soak-limits) ----
+# The same rules as linux/collect.py's round1_bounds; test_win_soak_limits.py holds the
+# numbers to the product's code (crates/dht/src/node/mod.rs and node/sampler.rs).
+$SoakPresetSlots = @{ low = 32; balanced = 128; aggressive = 256 }
+$SoakBaseSlots = 32       # dht.preset_slots off
+$SoakMaxFrontier = 20000  # one queue; dht.sample_backoff_escalate on adds a second
+function Read-SoakSwitch([string]$Text, [string]$Name) {
+    # lodestar_dht_switch{switch="..."}: $true, $false, or $null when the build doesn't say.
+    $match = [regex]::Match($Text, '(?m)^lodestar_dht_switch\{switch="' + [regex]::Escape($Name) + '"\} ([01])(?:\.0+)?\r?$')
+    if (-not $match.Success) { return $null }
+    return $match.Groups[1].Value -eq '1'
+}
+function Get-SoakLimits([string]$Text, [string]$Preset = 'balanced') {
+    # The slots gauge is missing, or 0, until the DHT has started: then the preset and the
+    # switches say it, and without the switches the higher number, so that a build that
+    # hasn't said it yet never stops a run (docs/decisions/2026-12-28-X-qual-dry-run.md).
+    $slots = Read-SoakOptionalMetric $Text 'dht_lookup_slots_capacity'
+    $said = $null -ne $slots -and $slots -gt 0
+    if (-not $said) {
+        $slots = if ((Read-SoakSwitch $Text 'preset_slots') -eq $false) { $SoakBaseSlots } else { $SoakPresetSlots[$Preset] }
+    }
+    $escalate = Read-SoakSwitch $Text 'sample_backoff_escalate'
+    return [ordered]@{
+        peer_requests = [long]$slots; peer_requests_from = if ($said) { 'build' } else { 'preset' }
+        sampler_states = 200000
+        sample_frontier = if ($escalate -eq $false) { $SoakMaxFrontier } else { 2 * $SoakMaxFrontier }
+        sample_frontier_from = if ($null -ne $escalate) { 'build' } else { 'higher' }
+        outstanding_rpcs = 1024; pool_lookups = 256
+    }
+}
+function Get-SoakOverLimit($Values, $Limits) {
+    # What is above its limit, as short texts for events.log. Equal is backpressure, not a fault.
+    $seen = [ordered]@{
+        peer_requests = $Values.dht_peer_active + $Values.dht_peer_queued
+        sampler_states = $Values.dht_sample_cooling + $Values.dht_sample_inflight
+        sample_frontier = $Values.dht_sample_frontier
+        outstanding_rpcs = $Values.dht_outstanding
+        pool_lookups = $Values.fetch_lookups
+    }
+    foreach ($name in $seen.Keys) {
+        if ($seen[$name] -gt $Limits[$name]) { "$name $($seen[$name]) over $($Limits[$name])" }
+    }
+}
+function Get-SoakOwnMemory([long]$WorkingSet, [long]$Private) {
+    # Lodestar's own memory in RAM is at most the smaller of the two. The working set also has
+    # the library and index files Windows keeps loaded, which don't count (owner-decisions 2.146).
+    return [math]::Min($WorkingSet, $Private)
+}
+function Test-SoakGapVoidsMemory([double]$Last, [double]$Now, [double]$BaselineElapsed, [double]$FromHour = 12, [double]$ToHour = 24, [double]$MaxGap = 180) {
+    # analyze_cr0.py doesn't judge memory with a gap over 180 s in baseline hours 12-24, so
+    # after one (the PC slept) the rest of the run can't pass. An earlier gap costs nothing.
+    $from = [math]::Max($Last, $BaselineElapsed + $FromHour * 3600)
+    $to = [math]::Min($Now, $BaselineElapsed + $ToHour * 3600)
+    return ($to - $from) -gt $MaxGap
 }
 
 function Test-SoakLaunchEnvironment([string]$Bind,
@@ -57,10 +130,12 @@ function Save-SoakJson($Value, [string]$Path, [scriptblock]$Replace = { param($a
     $temp = "$Path.$([Guid]::NewGuid().ToString('N')).tmp"
     try {
         [IO.File]::WriteAllText($temp, ($Value | ConvertTo-Json -Depth 12), [Text.UTF8Encoding]::new($false))
-        for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        for ($attempt = 0; $true; $attempt++) {
             try { & $Replace $temp $Path; return } catch {
-                if ($attempt -eq 2) { throw }
-                Start-Sleep -Milliseconds 50
+                # A file held by another program gets 5 s, any other failure three tries.
+                $inUse = Test-SoakFileInUse $_
+                if ($attempt -ge $(if ($inUse) { 20 } else { 2 })) { throw }
+                Start-Sleep -Milliseconds $(if ($inUse) { 250 } else { 50 })
             }
         }
     } finally {
@@ -79,6 +154,18 @@ function Get-SoakGuardReason($Volumes, [long]$StopBytes, [long]$LogBytes, [long]
 
 function Test-SoakEndpoint([double]$Elapsed, $EndAt, [bool]$MetricsOk, $BaselineStart) {
     return $MetricsOk -and $null -ne $BaselineStart -and $null -ne $EndAt -and $Elapsed -ge $EndAt
+}
+
+function Enable-SoakKeepAwake {
+    # Windows doesn't go to sleep by itself while this PowerShell runs. Closing a lid still
+    # can, and an ended collector asks for nothing any more.
+    if (-not ('Cr0Soak.Power' -as [type])) {
+        Add-Type -Namespace Cr0Soak -Name Power -MemberDefinition @'
+[DllImport("kernel32.dll", SetLastError=true)] public static extern uint SetThreadExecutionState(uint flags);
+'@
+    }
+    # ES_CONTINUOUS (0x80000000) with ES_SYSTEM_REQUIRED (0x1); 0 means it was refused.
+    if ([Cr0Soak.Power]::SetThreadExecutionState([uint32]2147483649) -eq 0) { throw 'Windows refused the keep-awake request.' }
 }
 
 function Enable-SoakChildCtrlC {

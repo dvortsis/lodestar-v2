@@ -99,6 +99,15 @@ try {
     Assert ($script:replaces -eq 3) 'bounded retry'
     Assert ((Get-Content -LiteralPath $path -Raw | ConvertFrom-Json).state -eq 'old') 'preserve last status'
     Assert (@(Get-ChildItem -LiteralPath $fixture -Filter '*.tmp').Count -eq 0) 'temporary cleanup'
+    $script:replaces=0
+    Save-SoakJson @{state='held'} $path { param($a,$b) $script:replaces++; if ($script:replaces -le 4) { throw [IO.IOException]::new('held', -2147024864) }; [IO.File]::Move($a,$b,$true) }
+    Assert ($script:replaces -eq 5) 'a file another program holds gets more tries'
+    # The real error of a held file, and that any other error isn't taken for one.
+    $hold = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+    $inUse = $false
+    try { [IO.File]::AppendAllText($path, 'x') } catch { $inUse = Test-SoakFileInUse $_ } finally { $hold.Dispose() }
+    Assert ($inUse -or -not $IsWindows) 'a held file is recognised'
+    try { throw 'locked' } catch { Assert (-not (Test-SoakFileInUse $_)) 'another error taken for a held file' }
     Save-SoakJson @{state='new'} $path
     Assert ((Get-Content -LiteralPath $path -Raw | ConvertFrom-Json).state -eq 'new') 'replacement success'
 } finally {
@@ -149,7 +158,7 @@ try {
     [IO.Directory]::Delete($fixture)
 }
 # Every changed script must parse: a slip in a branch would otherwise first show on the owner's PC.
-foreach ($script in @('cr0-soak.ps1', 'cr0-common.ps1', 'smoke_windows.ps1', 'test_cr0_collector.ps1')) {
+foreach ($script in @('cr0-soak.ps1', 'cr0-common.ps1', 'smoke_windows.ps1', 'test_cr0_collector.ps1', 'test_cr0_rehearsal.ps1', 'rehearsal-adapters.ps1')) {
     $parseErrors = $null
     [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $script), [ref]$null, [ref]$parseErrors)
     Assert ($parseErrors.Count -eq 0) "parse errors in $script"
@@ -172,6 +181,41 @@ $rejected=$false
 try { Read-SoakOptionalMetric "lodestar_torrents x`n" 'torrents' | Out-Null } catch { $rejected=$true }
 Assert $rejected 'an unreadable torrents value accepted'
 Assert ((Get-SoakInstalledVersion 'x.exe' { param($e) 'lodestar 1.0.0' }) -eq '1.0.0') 'version prefix stripped'
+
+# X-win-soak-limits: the limits come from what the build says, before and after CR-COMB.
+function New-Metrics($Slots, $PresetSlots, $Escalate) {
+    $lines = @('lodestar_dht_switch{switch="utp"} 1')
+    if ($null -ne $Slots) { $lines += "lodestar_dht_lookup_slots_capacity $Slots" }
+    if ($null -ne $PresetSlots) { $lines += "lodestar_dht_switch{switch=`"preset_slots`"} $PresetSlots" }
+    if ($null -ne $Escalate) { $lines += "lodestar_dht_switch{switch=`"sample_backoff_escalate`"} $Escalate" }
+    ($lines -join "`n") + "`n"
+}
+foreach ($case in @(
+    # slots gauge, preset_slots, escalate, then lookups, their source, queue, its source
+    @(32, 0, 0, 32, 'build', 20000, 'build'), @(128, 1, 1, 128, 'build', 40000, 'build'),
+    @(0, 0, 0, 32, 'preset', 20000, 'build'), @(0, 1, 1, 128, 'preset', 40000, 'build'),
+    @($null, 1, 1, 128, 'preset', 40000, 'build'), @($null, $null, $null, 128, 'preset', 40000, 'higher'))) {
+    $limits = Get-SoakLimits (New-Metrics $case[0] $case[1] $case[2])
+    $got = "$($limits.peer_requests) $($limits.peer_requests_from) $($limits.sample_frontier) $($limits.sample_frontier_from)"
+    Assert ($got -eq "$($case[3]) $($case[4]) $($case[5]) $($case[6])") "limits for $($case[0..2] -join ','): $got"
+}
+Assert ((Get-SoakLimits (New-Metrics 0 1 1) 'low').peer_requests -eq 32) 'Low has 32 slots'
+$atLimit = @{ dht_peer_active=128; dht_peer_queued=0; dht_sample_cooling=200000; dht_sample_inflight=0; dht_sample_frontier=40000; dht_outstanding=1024; fetch_lookups=256 }
+$limits = Get-SoakLimits (New-Metrics 128 1 1)
+Assert (@(Get-SoakOverLimit $atLimit $limits).Count -eq 0) 'a full limit is not over it'
+foreach ($name in @('dht_peer_queued','dht_sample_inflight','dht_sample_frontier','dht_outstanding','fetch_lookups')) {
+    $over = $atLimit.Clone(); $over[$name] = $over[$name] + 1
+    Assert (@(Get-SoakOverLimit $over $limits).Count -eq 1) "one over is not seen: $name"
+}
+Assert (@(Get-SoakOverLimit $atLimit (Get-SoakLimits (New-Metrics 32 0 0))).Count -eq 2) 'the old limits still hold for a build that has them'
+Assert ((Get-SoakOwnMemory 2GB 400MB) -eq 400MB -and (Get-SoakOwnMemory 300MB 400MB) -eq 300MB) 'own memory'
+# The memory window is baseline hours 12-24; the baseline here starts at second 1000.
+Assert (-not (Test-SoakGapVoidsMemory 5000 20000 1000)) 'a gap before hour 12 costs nothing'
+Assert (Test-SoakGapVoidsMemory 50000 50300 1000) 'a gap in the memory window'
+Assert (-not (Test-SoakGapVoidsMemory 50000 50180 1000)) 'the allowed gap'
+Assert (Test-SoakGapVoidsMemory 40000 44500 1000) 'a gap that runs into the window'
+Assert (-not (Test-SoakGapVoidsMemory 87390 90000 1000)) 'a gap after hour 24 costs nothing'
+if ($IsWindows) { Enable-SoakKeepAwake }
 
 $lifeDir = Join-Path ([IO.Path]::GetTempPath()) ('cr0-prod-' + [Guid]::NewGuid().ToString('N'))
 $dataDir = Join-Path $lifeDir 'data'
@@ -238,4 +282,8 @@ try {
     [IO.Directory]::Delete($dataDir)
     [IO.Directory]::Delete($lifeDir)
 }
+# The attached service from start to verdict, with the clock, Windows and Lodestar replaced.
+if ($IsWindows) { & (Join-Path $PSScriptRoot 'test_cr0_rehearsal.ps1') -ServiceOnly }
+# CI's step ends with the last program's exit code, and the last rehearsal is one that must fail.
+$global:LASTEXITCODE = 0
 'Collector fault-injection assertions passed.'

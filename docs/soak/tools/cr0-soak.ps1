@@ -14,7 +14,10 @@ param(
     [string]$BuildRecord = '',
     # Windows 1.0 soak: watch the installed MSI service instead of launching a child.
     # Exe is then the installed lodestar.exe, read only; the service is never stopped.
-    [string]$ServiceName = ''
+    [string]$ServiceName = '',
+    # A few minutes from start to verdict, to find a fault before the 24 hours do
+    # (analyze_cr0.py --dry-run). Recorded as a rehearsal, so it's never gate evidence.
+    [switch]$DryRun
 )
 # Aggregate-only evidence. Raw process logs and the database remain local.
 $ErrorActionPreference = 'Stop'
@@ -25,7 +28,13 @@ $Root = [IO.Path]::GetFullPath($Root)
 if (Test-Path -LiteralPath $Root) { throw 'Run already exists; use a fresh directory.' }
 $serviceMode = $ServiceName -ne ''
 Test-SoakLaunchEnvironment $Bind -Attach $serviceMode
-if ($WarmupMinutes -lt 30 -or $BaselineHours -lt 24) { throw 'Baseline requires at least 30 minutes warmup and 24 measured hours.' }
+if (-not $DryRun -and ($WarmupMinutes -lt 30 -or $BaselineHours -lt 24)) { throw 'Baseline requires at least 30 minutes warmup and 24 measured hours.' }
+$dry = [bool]$DryRun
+$warmupSeconds = if ($dry) { 60 } else { $WarmupMinutes * 60 }
+$baselineSeconds = if ($dry) { 300 } else { $BaselineHours * 3600 }
+$sampleSeconds = if ($dry) { 15 } else { 60 }
+$deadlineSeconds = if ($dry) { 1800 } else { (8 + $BaselineHours) * 3600 }
+$window = if ($dry) { 'the dry run''s 5 minutes' } else { "$BaselineHours hours" }
 if ($StopFreeBytes -le 0 -or $WarnFreeBytes -le $StopFreeBytes -or $MinFreeBytes -lt $WarnFreeBytes -or $MaxLogBytes -le 0) { throw 'Invalid storage guardrails.' }
 $originalExeHash = (Get-FileHash -LiteralPath $Exe -Algorithm SHA256).Hash
 # Service mode: the running process, the service's file and -Exe must all be one binary.
@@ -41,6 +50,8 @@ if ($BuildRecord -ne '') {
     Test-SoakBuildRecord $build $originalExeHash $Commit $Ui
 }
 $storagePaths = @($Root, [IO.Path]::GetTempPath()) + $AdditionalStoragePaths
+# The service's library grows under ProgramData, which needn't be on the run folder's drive.
+if ($serviceMode -and $env:ProgramData) { $storagePaths += $env:ProgramData }
 $volumes = @($storagePaths | ForEach-Object { [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($_)) } | Sort-Object -Unique)
 function Read-Volumes {
     Get-SoakVolumes $volumes
@@ -97,9 +108,10 @@ if (-not $serviceMode) {
 }
 $settings = @{
     data = if ($serviceMode) { 'service default' } else { $data }; http_bind = $Bind; dht_port = 6881; intensity = 'balanced'
-    transport = 'TCP'; encryption = 'prefer'; updates = $(if ($serviceMode) { 'set in the service (runbook: off)' } else { 'off' }); fresh_data = (-not $serviceMode); service_mode = $serviceMode
+    transport = 'commit default'; encryption = 'prefer'; updates = $(if ($serviceMode) { 'set in the service (runbook: off)' } else { 'off' }); fresh_data = (-not $serviceMode); service_mode = $serviceMode
     storage_guardrails = @{ start_free_bytes = $MinFreeBytes; warn_free_bytes = $WarnFreeBytes; stop_free_bytes = $StopFreeBytes; max_redirected_log_bytes = $MaxLogBytes; check_seconds = 10; volumes = $volumes }; query_timeout_seconds = 4; suppression_seconds = 21604; cooldown_floor_seconds = 60
-    targets = 'random'; warmup_minutes = $WarmupMinutes; baseline_hours = $BaselineHours
+    targets = 'commit default'; warmup_minutes = $warmupSeconds / 60; baseline_hours = $baselineSeconds / 3600
+    leg = 'main'; rehearsal = $dry; memory_stop_basis = 'own'
     ui = $Ui; all_other_settings = 'commit defaults'
 }
 Save-Json $settings (Join-Path $Root 'configuration.json')
@@ -128,7 +140,10 @@ $endAt = $null
 $suppressionSeen = $false
 $sawFirstMetrics = $false
 $suppressionEndAt = $null
-$badHealth = 0; $badMetrics = 0; $badBounds = 0; $badMemory = 0
+$badHealth = 0; $badMetrics = 0; $badBounds = 0; $badMemory = 0; $badStatus = 0
+$limits = $null
+$baselineElapsed = $null
+$lastSampleAt = $null
 $lastCompleted = 0; $lastProgressAt = 0.0
 $sample = 0
 $stopMode = 'not_started'
@@ -142,6 +157,7 @@ $latestVolumes = @()
 $lastLogs = 0L
 try {
     Enable-SoakChildCtrlC
+    try { Enable-SoakKeepAwake } catch { Note 'keep-awake request failed; Windows may sleep by its own settings' }
     if ($serviceMode) {
         $svcId = Get-SoakServiceIdentity $ServiceName; $p = Get-Process -Id $svcId.pid
         # Bind the evidence to the binary the service runs; every sample repeats the hash.
@@ -166,7 +182,7 @@ try {
         $p.Refresh()
         if ($p.HasExited) { $reason = if ($serviceMode) { 'service_process_exited' } else { "process_exited_$($p.ExitCode)" }; break }
         $elapsed = $clock.Elapsed.TotalSeconds
-        if ($elapsed -ge (8 + $BaselineHours) * 3600) { $reason = 'overall_deadline_without_complete_baseline'; break }
+        if ($elapsed -ge $deadlineSeconds) { $reason = 'overall_deadline_without_complete_baseline'; break }
         if ($elapsed -ge $nextDisk) {
             $nextDisk = $elapsed + 10
             try {
@@ -193,7 +209,14 @@ try {
             if ($null -ne $guard) { $reason = $guard; break }
         }
         if ($elapsed -lt $nextSample) { Wait-SoakTick; continue }
-        $nextSample = $elapsed + 60
+        $nextSample = $elapsed + $sampleSeconds
+        # Nothing was read for minutes: the PC slept, or was too busy to run this.
+        $gap = if ($null -ne $lastSampleAt) { $elapsed - $lastSampleAt } else { 0 }
+        if ($gap -gt 180) { Note "no sample for $([math]::Round($gap)) s" }
+        if ($null -ne $baselineElapsed -and (Test-SoakGapVoidsMemory $lastSampleAt $elapsed $baselineElapsed)) {
+            $reason = 'sampling_gap_voids_memory_window'; break
+        }
+        $lastSampleAt = $elapsed
         $stamp = Get-SoakUtcNow
         $health = 0
         try { $health = [int](Invoke-WebRequest "http://$Bind/healthz" -TimeoutSec 3).StatusCode } catch {}
@@ -222,36 +245,47 @@ try {
                 # until its start-up count lands (X-healthz-count-async).
                 $values[$name] = if ($name -eq 'torrents') { Read-SoakOptionalMetric $metrics $name } else { Read-Metric $metrics $name }
             }
+            $now = Get-SoakLimits $metrics
             $metricsOk = $true; $badMetrics = 0
-        } catch { $badMetrics++; Note 'metrics unavailable or missing required fields' }
+        } catch {
+            $badMetrics++
+            # Only this script's own texts, which name a metric; any other error stays out of the file.
+            $why = $_.Exception.Message
+            Note $(if ($why -match '^(Missing|Unreadable) metric: [a-z_]+$') { "metrics: $why" } else { 'metrics unavailable' })
+        }
         if ($metricsOk) {
             Write-Evidence (Join-Path $Root ('metrics/{0:D5}.prom' -f $sample)) $metrics
+            if ($null -eq $limits -or $limits.peer_requests -ne $now.peer_requests -or $limits.peer_requests_from -ne $now.peer_requests_from -or
+                $limits.sample_frontier -ne $now.sample_frontier) {
+                Note "limits: lookups $($now.peer_requests) (from the $($now.peer_requests_from)), sample queue $($now.sample_frontier)"
+                $run.limits = $now
+                Save-Json $run (Join-Path $Root 'run.json')
+            }
+            $limits = $now
             if ($values.dht_sample_suppression_seconds -gt 0) { $suppressionSeen = $true }
             # A service attached after its start-up pause already ended shows 0 on its first sample.
             if ($serviceMode -and -not $sawFirstMetrics) { $sawFirstMetrics = $true; if ($values.dht_sample_suppression_seconds -eq 0) { $suppressionSeen = $true } }
             if ($suppressionSeen -and $values.dht_sample_suppression_seconds -eq 0 -and $null -eq $baselineAt) {
                 $suppressionEndAt = $stamp.ToString('o')
-                $baselineAt = $elapsed + $WarmupMinutes * 60
-                $endAt = $baselineAt + $BaselineHours * 3600
-                Note "sampling suppression ended; warming up for $WarmupMinutes minutes"
+                $baselineAt = $elapsed + $warmupSeconds
+                $endAt = $baselineAt + $baselineSeconds
+                Note "sampling suppression ended; warming up for $($warmupSeconds / 60) minutes"
             }
             if ($null -ne $baselineAt -and $elapsed -ge $baselineAt -and $null -eq $baselineStart) {
                 # Start at an observed sample so the saved baseline spans a full 24 hours.
                 $baselineStart = $stamp.ToString('o')
-                $endAt = $elapsed + $BaselineHours * 3600
+                $baselineElapsed = $elapsed
+                $endAt = $elapsed + $baselineSeconds
                 Write-Evidence (Join-Path $Root 'baseline-start.prom') $metrics
-                Note "baseline started; collecting $BaselineHours hours"
+                Note "baseline started; collecting $window"
             }
-            $over = ($values.dht_peer_active + $values.dht_peer_queued -gt 32) -or
-                ($values.dht_sample_cooling + $values.dht_sample_inflight -gt 200000) -or
-                ($values.dht_sample_frontier -gt 20000) -or ($values.dht_outstanding -gt 1024) -or
-                ($values.fetch_lookups -gt 256)
-            if ($over) { $badBounds++ } else { $badBounds = 0 }
+            $over = @(Get-SoakOverLimit $values $limits)
+            if ($over.Count -gt 0) { $badBounds++; Note "over a limit: $($over -join '; ')" } else { $badBounds = 0 }
             if ($values.dht_lookups_completed_total -ne $lastCompleted -or $values.dht_peer_active -eq 0) {
                 $lastCompleted = $values.dht_lookups_completed_total; $lastProgressAt = $elapsed
             }
         }
-        if ($p.WorkingSet64 -gt 1GB) { $badMemory++ } else { $badMemory = 0 }
+        if ((Get-SoakOwnMemory $p.WorkingSet64 $p.PrivateMemorySize64) -gt 1GB) { $badMemory++ } else { $badMemory = 0 }
         $phase = if ($null -ne $baselineStart) { 'baseline' } elseif ($null -ne $baselineAt) { 'warmup' } else { 'startup' }
         $row = [ordered]@{
             schema_version = 2; sequence = $sample; process_identity = $identity; time = $stamp.ToString('o'); elapsed_seconds = [math]::Round($elapsed, 1); phase = $phase
@@ -262,20 +296,30 @@ try {
         }
         if ($serviceMode) {
             # A restart shows as a new PID or start time, even between two samples.
-            try { $svcNow = Get-SoakServiceIdentity $ServiceName; $row.service_pid = $svcNow.pid; $row.service_start_ticks = $svcNow.start_ticks; $row.image_sha256 = (Get-SoakServiceImage $ServiceName).sha256 }
-            catch { Note 'service not running at sample time' }
+            # The verdict needs both in every sample, so one busy moment of Windows gets two more tries.
+            for ($try = 1; $try -le 3; $try++) {
+                try { $svcNow = Get-SoakServiceIdentity $ServiceName; $row.service_pid = $svcNow.pid; $row.service_start_ticks = $svcNow.start_ticks; $row.image_sha256 = (Get-SoakServiceImage $ServiceName).sha256; break }
+                catch { if ($try -eq 3) { Note 'service not running at sample time' } else { Wait-SoakTick } }
+            }
         }
         Write-Evidence (Join-Path $Root 'samples.jsonl') ($row | ConvertTo-Json -Depth 6 -Compress) -Append
-        Save-Json @{
+        $status = @{
             state = 'running'; phase = $phase; sample = $sample; latest = $row
             suppression_ended = $suppressionEndAt; baseline_started = $baselineStart
             expected_end = if ($null -ne $endAt) { $stamp.AddSeconds($endAt - $elapsed).ToString('o') } else { $null }
-        } $statusPath
+        }
+        # status.json only shows progress, and the runbook has people open it: a program that
+        # holds it for a moment must not end the run. Five samples in a row still do.
+        try { Save-SoakJson $status $statusPath; $badStatus = 0 }
+        catch {
+            $badStatus++; Note 'status.json could not be replaced'
+            if ($badStatus -ge 5) { $reason = 'evidence_write_error'; throw }
+        }
         $sample++
         if ($badHealth -ge 3) { $reason = 'three_consecutive_health_failures'; break }
         if ($badMetrics -ge 3) { $reason = 'three_consecutive_metrics_failures'; break }
         if ($badBounds -ge 3) { $reason = 'three_consecutive_capacity_violations'; break }
-        if ($badMemory -ge 5) { $reason = 'rss_over_1GiB_for_five_samples'; break }
+        if ($badMemory -ge 5) { $reason = 'process_memory_over_1GiB_for_five_samples'; break }
         if ($metricsOk -and $values.dht_peer_active -gt 0 -and $elapsed - $lastProgressAt -ge 300) {
             $reason = 'active_peer_requests_without_completion_for_five_minutes'; break
         }
