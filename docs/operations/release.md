@@ -33,7 +33,7 @@ From `main` to the first candidate, in this order. It's written for 1.0; for ano
 | | Who | What |
 |---|---|---|
 | 1 | runner | Checks that everything R-v1-cut waits for is merged, and names **the cut commit:** a commit of `main` whose four checks and heavy jobs passed, still at version 1.0.0. Lists what changed on the crawl's path since the qualified commit ([how](crawler-qual/README.md#after-a-pass-the-runner)). |
-| 2 | runner | Tells testerbox's session whether the bench loop runs or is paused: step 3 queues a benchmark. |
+| 2 | runner | Has testerbox's session pause the bench loop by hand. Step 3 queues a benchmark, which the runner cancels: G-v1-10m counts only on the candidate. |
 | 3 | **owner** | **Creates `release/v1.0` at that commit,** with the block in [release-day.md](release-day.md#before-the-candidate-create-the-release-line). |
 | 4 | runner | Takes `main` to 1.1.0 on the same day (step 1 of "Before the tag"). Not before 3: the cut commit has to say 1.0.0. |
 | 5 | a session | Opens **the release pull request** against `release/v1.0`, with everything in the list below, on a branch named `slice/…`. |
@@ -46,7 +46,7 @@ From `main` to the first candidate, in this order. It's written for 1.0; for ano
 **What it holds:**
 - **The pins:** `python3 .github/scripts/set_version.py 1.0.0 --release`. The version is 1.0.0 already, so only the Unraid templates change.
 - **`docs/releases/v1.0.0.update.json`,** from [the draft](v1-gates.md#the-update-metadata). Without it `v1.0.0-rc.1` is refused.
-- **The Legal Notice's "Applies to" line,** [as approved](v1-gates.md#the-legal-notices-line), in both copies, with the notice's new fingerprint in `crates/api/src/legal.rs`, and the status line of `docs/legal/operator-guidance.md`. The notice is compiled in, so a candidate without it isn't what 1.0.0 will be.
+- **The Legal Notice's "Applies to" line,** [in the runner's wording](v1-gates.md#the-legal-notices-line), in both copies, with the notice's new fingerprint in `crates/api/src/legal.rs`, and the status line of `docs/legal/operator-guidance.md`. The notice is compiled in, so a candidate without it isn't what 1.0.0 will be.
 - **M8-DOC-3b-5,** the guide's and the README's version text. `set_version.py` lists the places.
 - **M8-DOC-4,** the README's lockups and `docs/releases/v1.0.0.md`. A candidate isn't refused without the release text, but the final version is.
 
@@ -55,7 +55,7 @@ From `main` to the first candidate, in this order. It's written for 1.0; for ano
 **What a session can't do here.** GitHub's ruleset "release branches" lets only the repository's admin role create, move or delete a line. Sessions use the owner's login, so GitHub wouldn't stop one: `.claude/hooks/merge-guard.sh` does, for the runner too. A session can open pull requests against the line and start workflows on it, except `release.yml`.
 
 **What a push to the line starts,** its creation included:
-- **Bench 10M,** on testerbox. It waits up to 24 hours for the machine. The run of a newer push waits behind it, so the runner cancels the one from the older commit.
+- **Bench 10M,** on testerbox. It waits at most 24 hours for the machine, then GitHub drops it. The run of a newer push waits behind it, so the runner cancels the one from the older commit. The one that counts, on the candidate, the runner starts by hand when testerbox is free.
 - **Soak screen,** up to 90 minutes on GitHub: an early warning, not a gate. Any branch under `release/` starts it, which is why the pull request's branch isn't named that.
 - **Runner guard.**
 

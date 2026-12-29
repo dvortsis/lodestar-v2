@@ -5,12 +5,13 @@ testerbox runs these for 1.0's release candidate, one after another. This page h
 | | Test | Starts when | Takes about | Afterwards |
 |---|---|---|---|---|
 | 1 | [The 24-hour run](crawl.md): the Linux test and the crawl, measured again | the candidate's images are public, and G-cr-qual has passed | 26 h; less if it's too slow, because it then ends early | the run's library and passwords go; the VPN container stays |
-| 2 | [The comparison with bitmagnet](bitmagnet.md), and the search-quality figures | 1 is reported and cleaned up | 3 to 15 h on the day; the preparation, about a day, is done before the candidate exists | both systems, the copy and the query lists go, once the runner has the results |
-| 3 | [The 10M benchmark](bench.md) | 2 is reported | 4 to 6 h; under 1½ h when its library can be used again | the dataset stays for the weekly run |
+| 2 | [The cold walk](../v1-gates.md#x-coldstart-walk): a first installation from the guide alone | 1 is reported and cleaned up, or earlier if testerbox is free | 1 to 2 h (an estimate) | the walk's container and data go; the VPN container stays |
+| 3 | [The comparison with bitmagnet](bitmagnet.md), and the search-quality figures | 2 is reported and cleaned up | 3 to 15 h on the day; the preparation, about a day, is done before the candidate exists | both systems, the copy and the query lists go, once the runner has the results |
+| 4 | [The 10M benchmark](bench.md) | 3 is reported | under 1½ h with the kept library, else 4 to 6 h | the dataset stays for the weekly run |
 
-- **Together** about 2 to 2½ days, and one more in reserve for a run that has to be repeated. Only the 26 h of a candidate that passes are certain; the rehearsals give the rest.
+- **Together** about 1½ to 2 days (32 to 49 hours), and one more in reserve for a run that has to be repeated. Only the 26 h of a candidate that passes are certain; the rehearsals give the rest.
 - **Nothing runs beside a test.** Each of them measures time or memory on the same 4 cores, 15 GB and one SATA disk. Pulling an image and reading results fit in between.
-- **The bench loop stays paused until 3.** Before 1, testerbox's session pauses it by hand: `install -m 600 /dev/null /etc/lodestar-bench/paused`. The sheets of 1 and 2 pause it themselves if that was forgotten, but they also take their own pause away at the end, and a waiting benchmark would start between them. A push to a release line queues a 10M benchmark by itself; the runner cancels one from an older commit.
+- **The bench loop stays paused until 4.** Before 1, testerbox's session pauses it by hand: `install -m 600 /dev/null /etc/lodestar-bench/paused`. The sheets of 1 and 3 pause it themselves if that was forgotten, but they also take their own pause away at the end, and a waiting benchmark would start between them. A push to a release line queues a 10M benchmark by itself. The runner cancels one from an older commit, and GitHub drops one that has waited 24 hours: the runner then starts 4 by hand, on the candidate.
 - **A second candidate** repeats the tests its changes affect. The runner decides which.
 
 ## What the 24-hour run has to show

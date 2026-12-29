@@ -35,7 +35,7 @@ New-Item -ItemType Directory C:\LodestarSoak | Out-Null
 ## Phase 1: install the last release and let it fill (about 1 h)
 
 1. Install `<last-release>` with the default options. Open `http://localhost:8090/`, finish first-run setup, and leave it crawling.
-2. In Lodestar's settings, set **Intensity** to **Balanced**. The analyzer's limits assume Balanced.
+2. In Lodestar's settings, set **Intensity** to the preset the runner names: the one that G-cr-qual qualified.
 3. Wait until the torrent count is above zero (about 30 minutes). Then record where you start, before the upgrade:
 
    ```powershell
