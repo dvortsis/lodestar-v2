@@ -1158,6 +1158,7 @@ placement:
   - X-gates-keep-cause
   - M8-NET-E2E
   - M8-WIN-1
+  - X-win-soak-limits
 - ws: ws-m8-chaos
   match:
   - M8-CHAOS-*

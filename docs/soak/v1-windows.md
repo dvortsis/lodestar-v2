@@ -1,6 +1,6 @@
 # Windows 1.0 soak: runbook
 
-This is the owner's run for gate **G-v1-windows**. It tests the release candidate (RC) installer on your Windows PC, the way a normal user runs Lodestar: as a Windows service. It takes about **26 hours**, of which you are busy for about 40 minutes.
+This is the owner's run for gate **G-v1-windows**. It tests the release candidate (RC) installer on your Windows PC, the way a normal user runs Lodestar: as a Windows service. It takes about **26 hours**, of which you are busy for about 50 minutes.
 
 **Pass means these four hold** (the report's **Windows 1.0 checks** lists service restart, build binding, upgrade and uninstall; memory has its own section):
 
@@ -60,9 +60,22 @@ New-Item -ItemType Directory C:\LodestarSoak | Out-Null
 
    **Result:** `lifecycle.json` holds the two versions, the program file's hash before and after, whether the service runs, restarted and runs the installed program, whether the data folder is non-empty, and the torrent count before and after. **Pass needs** `torrents_after` at least `torrents_before`.
 
-## Phase 3: the 24 h soak (about 25 h)
+## Phase 3: a dry run, then the 24 h soak (about 25 h)
 
-Start the collector. It watches the service and never stops or restarts it. It waits until the crawler samples, which is at once since CR-0w, then a 30-minute warm-up, then records 24 hours.
+**First the dry run, about 7 minutes.** It goes the whole way, from the start to a verdict, so a fault shows now and not after a day. Restart the service first, as after every upgrade:
+
+```powershell
+Restart-Service Lodestar
+$Dry = 'C:\LodestarSoak\dry-run'
+pwsh -File "$Tools\cr0-soak.ps1" -Exe 'C:\Program Files\Lodestar\lodestar.exe' -Root $Dry `
+  -Commit <rc-commit-sha> -Ui embedded -Bind 127.0.0.1:8090 -ServiceName Lodestar -DryRun
+Copy-Item $Life "$Dry\lifecycle.json"
+python "$Tools\analyze_cr0.py" $Dry --dry-run | Tee-Object C:\LodestarSoak\dry-run.txt
+```
+
+**Go on only if the last line starts with `DRY RUN PASSED`.** Each line above it is one check, `ok` or `FAIL`, with what it saw. If one failed, don't start the 24 hours: send the runner those lines (they're also in `C:\LodestarSoak\dry-run.txt`) and the file `$Dry\events.log`. A second dry run needs a new folder name, because the collector never writes into an old one. The dry run changes nothing in Lodestar, and it doesn't count as the soak.
+
+**Then the soak.** Start the collector. It watches the service and never stops or restarts it. It waits until the crawler samples, which is at once since CR-0w, then a 30-minute warm-up, then records 24 hours.
 
 ```powershell
 pwsh -File "$Tools\cr0-soak.ps1" -Exe 'C:\Program Files\Lodestar\lodestar.exe' -Root $Run `
@@ -71,9 +84,9 @@ pwsh -File "$Tools\cr0-soak.ps1" -Exe 'C:\Program Files\Lodestar\lodestar.exe' -
 
 The collector refuses to start if the running service isn't the installed `lodestar.exe`, or if `-Exe` isn't that file. After an upgrade, restart the service (`Restart-Service Lodestar` in the elevated PowerShell), or reboot if Windows says a restart is pending, then start it again. Restart after every upgrade even if the check passes.
 
-Leave the window open and the PC awake. To check progress, read `$Run\status.json`. To stop early, create the file `$Run\stop.request`: the run then does not count.
+Leave the window open and the PC awake. The collector asks Windows not to go to sleep while it runs, but closing a laptop's lid can still do it. If the PC does sleep between hours 12 and 24, the run ends with `sampling_gap_voids_memory_window`, because the memory rule can't be judged any more. If it sleeps earlier, the run goes on, but the report will say `Gate evidence: no: coverage_below_required`, because a minute or two without a reading already leaves less than 24 measured hours. To check progress, read `$Run\status.json`. To stop early, create the file `$Run\stop.request`: the run then does not count.
 
-**Result:** the window ends with `reason: baseline_window_complete` in `$Run\result.json`. Don't restart the service, Windows or the PC during the run. A restart ends the run early and the restart check fails; you start again from Phase 3.
+**Result:** the window ends with `reason: baseline_window_complete` in `$Run\result.json`. Don't restart the service, Windows or the PC during the run. A restart ends the run early and the restart check fails; you start again from Phase 3, with a new folder name in `$Run`. **With any other `reason`, stop here and don't uninstall:** send the runner `$Run\result.json` and `$Run\events.log`.
 
 ## Phase 4: uninstall (about 5 min)
 
@@ -97,10 +110,10 @@ python "$Tools\analyze_cr0.py" $Run --output C:\LodestarSoak\report.md
 
 Resume Windows Update (Settings → Windows Update → Resume updates).
 
-Open `report.md`. The **Memory gate** says "meets the bar", and the **Windows 1.0 checks** section shows `pass` on all four lines: service restart, build binding, upgrade and uninstall. `absent` or `fail` on any of them is not a pass.
+Open `report.md`. The **Memory gate** says "meets the bar", and the **Windows 1.0 checks** section shows `pass` on all four lines: service restart, build binding, upgrade and uninstall. `absent` or `fail` on any of them is not a pass. If the line **Gate evidence** near the top says `no`, send the report all the same and point the runner to that line.
 
 ## What to send back
 
-Send the runner **`report.md`** (the runner checks `service_image_sha256` in `run.json` against the `lodestar.exe` inside the RC's portable zip), plus `$Run\run.json`, `$Run\result.json` and `$Run\lifecycle.json`. They hold versions, hashes, counts, memory figures and pass/fail lines only. The time-zone field is withheld in service mode.
+Send the runner **`report.md`** (the runner checks `service_image_sha256` in `run.json` against the `lodestar.exe` inside the RC's portable zip), plus `$Run\run.json`, `$Run\result.json`, `$Run\lifecycle.json` and the dry run's output, `C:\LodestarSoak\dry-run.txt`. They hold versions, hashes, counts, memory figures and pass/fail lines only. The time-zone field is withheld in service mode.
 
 **Never send** the raw `samples.jsonl` or `metrics` folder unless asked, the database, anything under `C:\ProgramData\Lodestar` (logs, keys, the setup token), your password, or screenshots of the web page. Keep them private.
