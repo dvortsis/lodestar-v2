@@ -155,9 +155,12 @@ serve)
   docker run --rm --network none -v cmp-secrets:/s -v cmp-socket:/p "$PG" sh -c \
     'umask 077; for n in reader_pw server_pw; do head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n" >/s/$n; done
      chown -R 70:70 /s /p; chmod 755 /p' || die secrets
+  # Without autovacuum: it moves the cluster's snapshot, also when it only tidies PostgreSQL's own
+  # tables, and Lodestar's import then refuses the source as one that changes. bitmagnet isn't slower
+  # for it: `compact` leaves statistics and page marks as good, and it only answers searches after that.
   docker create --name cmp-postgres --network none --shm-size 1g -v "$C/postgres:/var/lib/postgresql/data" \
     -v cmp-socket:/var/run/postgresql -v cmp-secrets:/run/secrets:ro -v "$SQL:/sql:ro" -v "$HERE:/cmp:ro" \
-    "$PG" -c listen_addresses= >/dev/null || die postgres_created
+    "$PG" -c listen_addresses= -c autovacuum=off >/dev/null || die postgres_created
   # The copy keeps its own logins until this file is in place; nothing can reach it before.
   printf '%s\n' 'local bitmagnet bitmagnet_reader scram-sha-256' 'local bitmagnet bitmagnet_server scram-sha-256' \
     'local all postgres peer' >"$C/postgres/pg_hba.conf" && chown 70:70 "$C/postgres/pg_hba.conf" || die logins

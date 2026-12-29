@@ -61,7 +61,7 @@ docker start gluetun; for i in $(seq 30); do test "$(docker inspect -f '{{.State
 
 **With no `up again`, stop** and report it. Leave the container as it is: never remove it, and never make it again yourself.
 
-**Write the commands that pause testerbox and bring it back,** then pause it. They're the qualification run's:
+**Write the commands that pause testerbox and bring it back,** then pause it. The pause also stops a bench runner that waits without a job:
 
 ```sh
 install -d -m 0700 -o root -g root "$R"
@@ -72,6 +72,7 @@ cat > "$R/back.sh" <<EOF
 #!/bin/sh
 systemctl stop cr-qual-backstop.timer 2>/dev/null
 systemctl start \$(cat "$R/timers")
+[ ! -e "$R/loop-paused" ] || rm -f /etc/lodestar-bench/paused "$R/loop-paused"
 EOF
 cat > "$R/backstop.sh" <<EOF
 #!/bin/sh
@@ -87,14 +88,29 @@ hours=\$1
 systemctl stop cr-qual-backstop.timer 2>/dev/null
 systemd-run --collect --on-active="\${hours}h" --unit=cr-qual-backstop /bin/sh "$R/backstop.sh" || exit 1
 systemctl stop apt-daily.timer apt-daily-upgrade.timer
+# The bench loop starts no runner while its pause exists. back.sh takes away only a pause made here.
+if [ -d /etc/lodestar-bench ] && [ ! -e /etc/lodestar-bench/paused ]; then
+  touch "$R/loop-paused" && install -m 600 /dev/null /etc/lodestar-bench/paused || exit 1
+  sleep 10   # a runner that was just starting shows up by then
+fi
+# A runner without a job is stopped. One with a job is left alone.
+ids=\$(docker ps -q --filter ancestor=lodestar-bench-runner) || exit 1
+for id in \$ids; do
+  top=\$(docker top "\$id") || exit 1
+  case "\$top" in *Runner.Worker*) echo "a bench job runs"; exit 1;; esac
+  docker stop "\$id" >/dev/null || exit 1
+done
+echo "on hold"
 EOF
-sh "$R/pause.sh" 4
+sh "$R/pause.sh" 4                                                                 # the last line: on hold
 test -e /etc/lodestar-bench/paused && echo "loop paused"                           # loop paused
-docker ps -q --filter ancestor=lodestar-bench-runner                               # nothing, or wait for the job to end
+docker ps -q --filter ancestor=lodestar-bench-runner                               # nothing
 systemctl is-active apt-daily.service apt-daily-upgrade.service                    # inactive, twice; or wait
 ```
 
-**The bench loop stays paused** until the benchmark's turn ([the order](README.md)). Nothing in this sheet pauses or resumes it.
+**Without `on hold`, stop,** here and in step 4. Run `sh "$R/back.sh"` and report the line above it. `a bench job runs` means that the 10M benchmark has the machine: it's never stopped for this.
+
+**A pause of the bench loop that was there before stays,** also after `back.sh`: that takes away only one that `pause.sh` made. On the candidate's days it's there from the start ([the order](README.md)).
 
 ## Step 2: the scripts, the image and the stack's files
 
@@ -146,7 +162,7 @@ It starts straight after the dry run. **The first leak test takes the tunnel dow
 . /opt/lodestar-v1-crawl-report/names && echo loaded                              # loaded
 Q="$SRC/docs/soak/tools/cr_qual/qual.sh"
 test ! -e "$R/backstop-fired" && test "$(tail -n 1 "$R/check.log")" = "ok check" && echo "still good"   # still good
-sh "$R/pause.sh" 30
+sh "$R/pause.sh" 30 && \
 systemd-run --collect --unit=cr-qual -p TimeoutStopSec=600 -p ExecStopPost="-/bin/sh -c '$(command -v docker) stop -t 60 lodestar >/dev/null 2>&1'" -p StandardOutput=append:"$R/qual.log" \
   bash "$Q" "$S" "$R" "$ENTRY" "$PRESET" "$(cat "$R/image-id")" "$COMMIT" "$NOTICE" "$QUALIFIED"
 ```
