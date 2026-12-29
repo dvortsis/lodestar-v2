@@ -65,7 +65,7 @@ The goal is to build the whole pipeline from scratch (crawler → metadata → s
 - **Honest all-in figure: about 2.3 KB per torrent by default (≈ 23 GB per 10M torrents).** That's a target, not a promise, and the M0 benchmarks will confirm or revise it.
 - **Allocation:** of the 1.5 KB, the canonical store (the whole SQLite file) gets **≤ 976 B** and the torrent index **≤ 560 B** (the runner's re-split for RX-1's trigrams, 2026-11-23, under owner-decisions §2.26; M0 had 1.0 KB and 0.5 KB). Within the store, file-tree blobs get **≤ 0.6 KB** mean. CI enforces both store figures with `size-report --gate` on 50k synthetic torrents. M0 measured, on 100k synthetic torrents averaging 31.3 files: **344 B** blob mean and **565 B** SQLite file per torrent (§16).
 
-Steady-state RSS **< 1 GB** at 10M torrents with default caches. A **low-resource mode** (for N100/ARM/HDD-backed Unraid boxes) turns off the trigram field and the file index and shrinks caches and merge threads.
+Steady-state memory **< 1 GB** at 10M torrents with default caches. **The limit counts Lodestar's own memory only** (`RssAnon` and `RssShmem`; owner, 2026-12-29, `docs/owner-decisions.md` §2.146). The library and index files that the system also keeps loaded, and takes back when other programs need the room, are measured and reported, not limited. A **low-resource mode** (for N100/ARM/HDD-backed Unraid boxes) turns off the trigram field and the file index and shrinks caches and merge threads. Its proposed limit, < 512 MB (plan RQ8), is counted the same way (the runner's reading).
 
 **Cold-start reality (fresh crawler):** a rough expectation, to be measured in M1, is hundreds of thousands to a few million hashes harvested per day, of which only a minority yield metadata (many hashes are dead swarms). The index grows over weeks, not hours. The dashboard projects growth, and the first-run wizard sets this expectation and offers the **bitmagnet import** (M2) as a shortcut.
 
@@ -2342,7 +2342,7 @@ docs/               architecture.md (this plan), query-language.md, operations.m
 - **Owner decisions:**
   - **Hot columns are safe in-memory atomic arrays, not mmap'd files.** The workspace forbids `unsafe`, and mapping a file needs it.
     - They're snapshotted to `data/hot/*.col` with a stamp on a clean shutdown. A start without a matching stamp rebuilds them from SQLite.
-    - The cost is about 24 B per torrent of RAM (about 240 MB at 10M) counted against the 1 GB RSS budget. Narrower trackers and DHT columns (u8, u16) can win back about 50 MB later.
+    - The cost is about 24 B per torrent of RAM (about 240 MB at 10M) counted against the 1 GB memory budget (§3). Narrower trackers and DHT columns (u8, u16) can win back about 50 MB later.
   - **reqwest with rustls** is the HTTP client. It serves BEP 48 scrapes now and becomes the shared per-host client for the §18 HTTP plugins.
 - **What exists:**
   - KRPC already encodes and parses BEP 33 (`scrape`, `BFsd`, `BFpe`), but lookups never ask for it.

@@ -191,17 +191,17 @@ const NRT_ROUNDS: usize = 10;
 const NRT_GIVE_UP: Duration = Duration::from_secs(120);
 /// §3: Insights overview and stage-page queries (rollups only), p95.
 const INSIGHTS: Limit = Limit::spec(50, "Insights overview / stage-page queries (rollups only)");
-/// §3: steady-state RSS at 10M with default caches, "< 1 GB": decimal,
+/// §3: steady-state memory at 10M with default caches, "< 1 GB": decimal,
 /// the stricter reading.
 const RSS_MAX: u64 = 1_000_000_000;
-/// Plan 2026-11-06 RQ8: steady-state RSS in low-resource mode, "< 512 MB".
+/// Plan 2026-11-06 RQ8: steady-state memory in low-resource mode, "< 512 MB".
 const RSS_MAX_LOW: u64 = 512_000_000;
-/// Which memory both limits above count: all of it, the figure as §3 has
-/// it. **The owner decides this** (X-bench-10m-honest): to hold them to
-/// what the process itself needs, change this one line to
-/// [`Held::OwnAndShared`]. Both figures are always reported, and the limit
-/// moves to the other row.
-const RSS_HELD: Held = Held::Everything;
+/// Which memory both limits above count: Lodestar's own, without the
+/// library and index files the system keeps loaded and takes back when it
+/// needs the room (the owner, `docs/owner-decisions.md` §2.146; for the
+/// low-resource limit, the runner's reading of it). Both figures are always
+/// reported.
+const RSS_HELD: Held = Held::OwnAndShared;
 /// The trickle ingest while steady-state RSS is sampled: about the
 /// crawler gate's 100 a minute, twice over.
 const STEADY_INGEST: u64 = 4;
@@ -2576,8 +2576,8 @@ fn held_rows(
         .collect()
 }
 
-/// Steady-state RSS (§3: < 1 GB at 10M with default caches; RQ8: < 512 MB
-/// in low-resource mode), as a server holds memory: the scratch copy's
+/// Steady-state memory (§3: < 1 GB at 10M with default caches; RQ8: < 512 MB
+/// in low-resource mode), as a server holds it: the scratch copy's
 /// index with hot columns and the title set, a live indexer at its
 /// production heap following a trickle ingest ([`STEADY_INGEST`]), and a
 /// mixed load of keyword, browse and facet queries. One pass of the mix
@@ -3236,8 +3236,9 @@ mod tests {
         }
     }
 
-    /// The limit is on one figure and the other is reported, whichever the
-    /// owner chooses; each is the highest of any reading of its own.
+    /// The limit is on one figure and the other is reported, whichever is
+    /// held; each is the highest of any reading of its own. The one held is
+    /// Lodestar's own memory (`docs/owner-decisions.md` §2.146).
     #[test]
     fn the_memory_limit_is_held_to_one_figure_and_both_are_reported() {
         let read = |own: u64, shared: u64, files: u64| Memory {
@@ -3246,6 +3247,7 @@ mod tests {
             shared: shared * 1_000_000,
             files: files * 1_000_000,
         };
+        assert_eq!(RSS_HELD, Held::OwnAndShared);
         // The most in all, and the most of the process's own.
         let samples = [read(400, 5, 900), read(450, 10, 100)];
         for (held, max, other, failed) in [

@@ -802,7 +802,7 @@ Some trackers inflate their counts. Lodestar checks swarms against each other:
 
 ### Hot columns
 
-- Seeders, leechers, trackers, the DHT estimate and last seen live in in-memory arrays, so searches can filter and sort on them with no locks. They cost about 24 bytes per torrent of RAM, about 240 MB at 10 million torrents, which counts against the 1 GB budget.
+- Seeders, leechers, trackers, the DHT estimate and last seen live in in-memory arrays, so searches can filter and sort on them with no locks. They cost about 24 bytes per torrent of RAM, about 240 MB at 10 million torrents. That counts against the 1 GB limit for Lodestar's own memory. The library and index files the system keeps loaded don't: it takes that memory back when other programs need it.
 - On a clean shutdown they're snapshotted to `data/hot/*.col` with a stamp.
 - After a crash, or if the stamp doesn't match the database, they're rebuilt from SQLite at startup. That takes longer on big corpora, so expect a slower start.
 - SQLite stays the source of truth. Nothing is lost if the snapshot is deleted.

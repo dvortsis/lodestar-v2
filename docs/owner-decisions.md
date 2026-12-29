@@ -113,7 +113,7 @@ The owner asked "Which model/ effort level is best for this build?" ([15], 20:03
      | Web UI first paint (LAN) | < 1 s, JS < 200 KB gzipped |
 
    - Size: about 2.3 KB per torrent all-in by default.
-   - Steady-state RSS under 1 GB at 10M torrents.
+   - Steady-state RSS under 1 GB at 10M torrents. *(Since 2026-12-29 it counts Lodestar's own memory only, §2.146.)*
    - A low-resource mode.
 4. **The reporting layer must not hurt performance.** *(question at 20:59:35)* The Insights budgets accepted at 21:03:34:
    - search p95 rises by at most 5% and ingest throughput drops by at most 2% with the dashboard open, enforced by benchmarks;
@@ -1241,6 +1241,15 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
     - **First use:** X-qual-fail-early (#1855), for the crawler's qualification run (G-cr-qual) and the release candidate's crawl run.
       - **A rule it replaces for these runs** (the runner's call, §2.19; the owner was told on 2026-12-28): CR-SPEC 6.11's "the collector shows no rates while a window is open". The hourly rates now show while the run goes on. Nobody ends a run by hand because of them.
     - **Unchanged:** no gate or limit gets looser, and stopping early never counts as a pass.
+
+146. **The 1 GB memory limit counts only Lodestar's own memory** (owner, 2026-12-29T03:54Z, in Claude Duet, asked "Should your 1 GB memory limit count only Lodestar's own memory?": "Own memory only").
+    - **What the owner had been told:**
+      - Lodestar's own memory was about 460 MB at 10 million torrents. The total was 1,647 MB, because Linux also keeps the library and index files loaded, and drops them when other apps need the room.
+      - Unraid could still show about 1.6 GB.
+      - Counting everything would mean rebuilding how search reads its files.
+    - **What changes:** §1.6.3's "under 1 GB at 10M torrents" is held to the memory the system can't take back (`RssAnon` and `RssShmem`). The rest is still measured and reported.
+    - **The runner's reading** (§2.19): the low-resource mode's proposed 512 MB (plan RQ8) is counted the same way.
+    - **Unchanged:** the figure itself, and a worker's 256 MB (§1.6.5), which its test holds to all of the worker's memory.
 
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.
