@@ -1,6 +1,6 @@
 {
-  "runner_session": "session_01MMjhnB1NabG7qqzGfcLyRM",
-  "updated_at": "2026-12-29T15:37:23Z",
+  "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
+  "updated_at": "2026-12-29T15:52:15Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-28T07:38:49Z",
+  "last_heartbeat": "2026-12-29T15:52:15Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11940,17 +11940,17 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-29T15:37:23Z",
+    "updated": "2026-12-29T15:52:15Z",
     "items": [
       {
         "slot": 1,
         "slice": "G-cr-qual-4",
         "role": "build",
         "agent": "claude",
-        "doing": "The 36 h crawl test on testerbox, on main at 69618c90",
+        "doing": "The 36 h crawl test on testerbox, on main at 69618c90; ends about 2026-12-30T18:20Z",
         "since": "2026-12-29T04:56:55Z",
-        "owner": "duet",
-        "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
+        "owner": "runner",
+        "session": "session_01EYhgh4JX3AmHzKXPjYCoUg"
       },
       {
         "slot": 2,
@@ -11967,7 +11967,7 @@
         "slice": "X-win-soak-limits",
         "role": "build",
         "agent": "claude",
-        "doing": "#1869: one small fix, then Agent Runner's review",
+        "doing": "#1869: one small fix, then review",
         "since": "2026-12-29T15:37:23Z",
         "owner": "duet",
         "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
@@ -11977,7 +11977,7 @@
         "slice": "X-cut-ready",
         "role": "build",
         "agent": "claude",
-        "doing": "#1868: corrected, for Agent Runner's review",
+        "doing": "#1868: in review",
         "since": "2026-12-29T15:37:23Z",
         "owner": "duet",
         "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
@@ -11987,9 +11987,9 @@
         "slice": "M8-DOC-3b-5",
         "role": "build",
         "agent": "claude",
-        "doing": "The guide's part for the release candidate comes at the candidate",
+        "doing": "The guide's part for the release candidate; starts at the candidate",
         "since": "2026-12-28T07:38:49Z",
-        "owner": "duet",
+        "owner": "runner",
         "session": "session_01MMjhnAUYRtDGSa1h77KTLN"
       },
       {
@@ -11997,7 +11997,7 @@
         "slice": "X-v07-gates",
         "role": "build",
         "agent": "claude",
-        "doing": "#1870: tests for blocked and held torrents, for review",
+        "doing": "#1870: in review",
         "since": "2026-12-29T15:37:23Z",
         "owner": "duet",
         "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
@@ -12142,8 +12142,8 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-28T07:38:49Z",
-  "updated": "2026-12-24T05:39:52Z",
+  "heartbeat": "2026-12-29T15:52:15Z",
+  "updated": "2026-12-29T15:52:15Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
     "partial": true,
@@ -13193,7 +13193,7 @@
     ]
   },
   "next_pick": {
-    "note": "The runner role goes to Claude Duet: HANDOVER-DUET.md, sections 2 and 3. At most six build sessions."
+    "note": "HANDOVER-RUNNER.md, sections 3 to 6. Refill a slot only for work 1.0 needs."
   },
   "merge_order": [],
   "next_launch": [
@@ -13225,11 +13225,11 @@
     "coordinator_session": "session_01MMjhnA9BMSAietXp9hTR6j"
   },
   "orchestration": {
-    "decided": "2026-12-28: the owner: \"Start moving dev sessions to claude duet. Up to 6 concurrent sessions.\" and \"Duet will take over as runner\"",
-    "state": "Duet is the runner since 2026-12-28T05:19Z",
-    "handover": "HANDOVER-DUET.md",
-    "by": "duet",
-    "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
+    "decided": "2026-12-29: the owner, in the runner session (about 15:08Z): \"Take back your role as agent runner. Like before, as slices wrap up, transfer the slots back from duet.\"; in Claude Duet: \"Pass back control to agent runner. When slices finish, give the slots to agent runner for control.\" (15:09:04Z) and \"Once all slots are migrated, pause duet\" (15:09:23Z)",
+    "state": "Agent Runner is the runner since 2026-12-29T15:52Z",
+    "handover": "HANDOVER-RUNNER.md",
+    "by": "runner",
+    "session": "session_01EYhgh4JX3AmHzKXPjYCoUg"
   },
   "reservations": {
     "schema_V20": {
@@ -13270,8 +13270,8 @@
     "X-sources-bind-held": "HELD (private, detail sent to the runner by cross-session message only): a related Windows gap in the sources egress; reuse #1425 check, no new unsafe; private brief; fresh Opus security review"
   },
   "builder": {
-    "state": "Claude Duet is runner and builder since 2026-12-28T05:19Z, at most six build sessions (owner, 2026-12-28)",
-    "at": "2026-12-28T05:19Z"
+    "state": "Agent Runner runs the build since 2026-12-29T15:52Z, at most six build sessions; Duet finishes its open slices and hands over each slot as it merges",
+    "at": "2026-12-29T15:52Z"
   },
-  "last_heartbeat_note": "The runner role is being handed to Claude Duet (HANDOVER-DUET.md). #1851 waits for its checks; Bench 10M runs on testerbox."
+  "last_heartbeat_note": "Agent Runner is the runner again (HANDOVER-RUNNER.md). Duet finishes #1868, #1869, #1870 and CR-COMB."
 }
