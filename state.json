@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-29T15:52:15Z",
+  "updated_at": "2026-12-29T15:59:39Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-29T15:52:15Z",
+  "last_heartbeat": "2026-12-29T15:59:39Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11940,7 +11940,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-29T15:52:15Z",
+    "updated": "2026-12-29T15:59:39Z",
     "items": [
       {
         "slot": 1,
@@ -11957,17 +11957,17 @@
         "slice": "CR-COMB",
         "role": "build",
         "agent": "claude",
-        "doing": "The new crawl defaults: pushed, waits for the crawl test",
-        "since": "2026-12-29T15:37:23Z",
-        "owner": "duet",
-        "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
+        "doing": "The new crawl defaults, pushed at 83130a52; waits for the crawl test. Handed over by Duet",
+        "since": "2026-12-29T15:59:39Z",
+        "owner": "runner",
+        "session": "session_01EYhgh4JX3AmHzKXPjYCoUg"
       },
       {
         "slot": 3,
         "slice": "X-win-soak-limits",
         "role": "build",
         "agent": "claude",
-        "doing": "#1869: one small fix, then review",
+        "doing": "#1869 at a44b7071: in review",
         "since": "2026-12-29T15:37:23Z",
         "owner": "duet",
         "session": "session_01MMjhnB1NabG7qqzGfcLyRM"
@@ -12142,7 +12142,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-29T15:52:15Z",
+  "heartbeat": "2026-12-29T15:59:39Z",
   "updated": "2026-12-29T15:52:15Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
@@ -13273,5 +13273,5 @@
     "state": "Agent Runner runs the build since 2026-12-29T15:52Z, at most six build sessions; Duet finishes its open slices and hands over each slot as it merges",
     "at": "2026-12-29T15:52Z"
   },
-  "last_heartbeat_note": "Agent Runner is the runner again (HANDOVER-RUNNER.md). Duet finishes #1868, #1869, #1870 and CR-COMB."
+  "last_heartbeat_note": "Agent Runner is the runner again (HANDOVER-RUNNER.md). Duet finishes #1868, #1869 and #1870; slot 2 (CR-COMB) is the runner's."
 }
