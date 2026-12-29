@@ -40,9 +40,9 @@ Title: CR-COMB: Default on the switches and preset G-cr-qual qualified, by the d
 - **The release candidate's dry run** (`qual.sh --check`) now stops when a crawler setting reached the program from outside. Before, that showed only after the 24-hour run.
 
 ## What else is between the qualified commit and this one
-`crawl_changes.py` lists 24 files. Five are this change. Five are #1864, tests only. Fourteen are #1865, on the query side only: it runs when someone searches, which the run never did. `docs/decisions/2026-12-29-CR-COMB.md` has the reason for each file.
+`crawl_changes.py` lists 33 files. Five are this change. Seven are tests only (#1864, #1870). Fourteen are #1865, on the query side only: it runs when someone searches, which the run never did. Seven are #1872, which changes when a store transaction takes the write lock, in functions the crawl's write path doesn't use. `docs/decisions/2026-12-29-CR-COMB.md` has the reason for each file.
 
-**For the reviewer:** the transfer rule (plan §6.5, step 3) allows only the defaults to differ between Q and D. #1865 is more than that. It's let through by the runner's rule that query-side changes don't void the run (build plan §0.9, item 2).
+**For the reviewer:** the transfer rule (plan §6.5, step 3) allows only the defaults to differ between Q and D. #1865 and #1872 are more than that. #1865 is let through by the runner's rule that query-side changes don't void the run (build plan §0.9, item 2), #1872 because none of the functions it changes runs in the crawl's write path. Please check that second claim yourself.
 
 ## Checks
 **Passed on this branch with `main` at `78768f309`:** `release_inactive.rs` and `dht_switch.rs` (both start the real program), `cargo fmt --check`, `test_cr_qual.py` (267), `test_analyze_cr.py`, `test_collect.py` and `settings_doc.py`. The real program, started with no crawler setting, is also accepted by the candidate tools' own check that nothing was set from outside, with the qualified switches in effect.
