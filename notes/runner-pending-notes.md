@@ -1398,3 +1398,7 @@ Answering the runner's four questions from the audit, each with its recommendati
 - 2026-12-28T05:19Z: Claude Duet is the runner (session_01MMjhnB1NabG7qqzGfcLyRM). #1851 X-sec-PURGE-H9 merged (df2873c2), #1853 X-run-sheet-guard merged (ecbe1caf). r67 is being written.
 - 2026-12-28T07:38Z: X-qual-fail-early started (owner: fail early); G-cr-qual-3 waits for it and for the benchmark. To place: `test_recovery.py` runs in no CI job; `docker start gluetun && for` in all three sheets; files read by test_cr_qual.py/test_screen.py that don't select soak_tools.
 - 2026-12-28T07:38Z: the seven green nights restart on 2026-12-27 (red on 12-24 and 12-26, all-themes job): the seventh is 2027-01-02 at the earliest, so the cut can't come before it.
+- 2026-12-29T18:46Z: #1870 X-v07-gates merged (97919214). All six slots are the runner's; Duet told, it pauses.
+- 2026-12-29T19:00Z: tidy-up of finished branches: one PowerShell block for the owner, list with commits in runner-state notes/branch-delete-2026-12-29.txt (1,317; December 22's list was never run). No release/, parked/ or prep/ branch in it. Check after it: about 75 branches left.
+- 2026-12-29T19:05Z: CR-COMB at 45fe5196 with main 97919214 in; 33 files on the watched paths, reasons written. If main moves on crates/ before the pass, run crawl_changes.py again.
+- 2026-12-29T19:00Z: the owner ran the tidy-up: 1,317 branches gone, 75 left; no delete command is open.
