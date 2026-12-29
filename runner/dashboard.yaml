@@ -137,7 +137,7 @@ workstreams:
   ws-cr-live:
     phase: ph-crawler
     name: Measure live on the experiment host
-    plain: 'The bitmagnet comparator passed. Round 1 ended without a verdict (§2.112). The faster settings then ran for 24 hours on testerbox and reached 82 a minute; the next run, with a faster Balanced, takes 36 hours (G-cr-qual, §2.123). The older paired on/off runs and Checkpoint 1 move to 1.1 (§2.86).'
+    plain: 'The bitmagnet comparator passed. Round 1 ended without a verdict (§2.112). The faster settings then ran for 24 hours on testerbox and reached 82 a minute. With a faster Balanced they reached 138 over 13 hours, in a run that ended without a verdict because the search index had changed; a new 36-hour run follows (G-cr-qual, §2.123). The older paired on/off runs and Checkpoint 1 move to 1.1 (§2.86).'
   ws-cr-tune:
     phase: ph-crawler
     name: Tune, combine, accept
@@ -1791,7 +1791,7 @@ conditions:
     met: true
     who: you
     label: You register the dedicated benchmark runner and a first run passes
-    note: 'On testerbox (§2.117 to §2.119), registered by a loop with a stored key. The smoke run on main 2a82e38f passed on 2026-12-16 (04:53:59Z to 05:03:42Z). The key is rotated every 90 days (owner queue item 52). The first full run (audit F-109) ended on 2026-12-28 and failed on search speed and memory, so this condition holds but the gate G-v1-10m stays open'
+    note: 'On testerbox (§2.117 to §2.119), registered by a loop with a stored key. The smoke run on main 2a82e38f passed on 2026-12-16 (04:53:59Z to 05:03:42Z). The key is rotated every 90 days (owner queue item 52). The first full run (audit F-109) ended on 2026-12-28 and failed on search speed and memory; the second, on 2026-12-29, missed three search speeds by a little. So this condition holds but the gate G-v1-10m stays open'
   windows-soak-host:
     met: false
     who: you
@@ -1803,7 +1803,7 @@ conditions:
   e2e-green-nights:
     met: false
     who: time
-    label: 'The nightly browser tests against the real app pass 7 nights in a row before 1.0 is cut (1 of 7 on 2026-12-27, after red nights on 2026-12-24 and 2026-12-26; the seventh is 2027-01-02 at the earliest)'
+    label: 'The nightly browser tests against the real app pass 7 nights in a row before 1.0 is cut (2 of 7 on 2026-12-28, after red nights on 2026-12-24 and 2026-12-26; the seventh is 2027-01-02 at the earliest)'
   owner-v1-rc:
     met: false
     who: you
@@ -1979,7 +1979,7 @@ roadmap:
     - CR-R1
   - id: crtune
     label: Qualify, then new defaults (CR-COMB)
-    plain: 'By your answer of 2026-12-22 (§2.123): the faster settings, everything on at Balanced, are measured on testerbox through the VPN. The 24-hour run of 2026-12-26 reached 82 a minute, so Balanced asks more now, and the next run takes 36 hours. The settings that qualify become the defaults, with no other change, before you cut 1.0. The release candidate is still measured again (G-v1-crawler).'
+    plain: 'By your answer of 2026-12-22 (§2.123): the faster settings, everything on at Balanced, are measured on testerbox through the VPN. The 24-hour run of 2026-12-26 reached 82 a minute, so Balanced asks more now: 138 a minute over 13 hours on 2026-12-28, in a run that ended without a verdict because the search index had changed. A new run takes 36 hours. The settings that qualify become the defaults, with no other change, before you cut 1.0. The release candidate is still measured again (G-v1-crawler).'
     col: 7
     row: 0
     members:
@@ -2734,7 +2734,7 @@ gates:
   name: '1.0: 10M performance and size'
   plain: Every speed, size and memory number in architecture 3 at 10 million torrents, on the dedicated runner.
   slice: G-v1-10m
-  measure: 'Rehearsal on main, 2026-12-28: failed. Sizes passed; several search speeds and the memory (1,647 MB) missed. The cause is being looked for'
+  measure: 'Second rehearsal on main, 2026-12-29: failed by a little. Word and filter 32.5 ms and word and OR''d swarm 32.4 ms (limit 30), broad file clause, cold, 151.4 ms (limit 150). Everything else passed; Lodestar''s own memory was 406 MB (limit 1,000, §2.146)'
   target: architecture 3 p95 table, size and memory; worker budgets (owner 1.6.5)
   where: docs/plan/2026-11-06-m8-hardening.md
 - id: G-v1-crawler
@@ -2817,6 +2817,10 @@ crawler:
   value: 316.65
   kind: measured
   note: '2026-11-27T17:00:06Z to 2026-11-28T18:00:52Z, 1,440.51 measured minutes; 456,140 stored; best hour 387.60, worst 281.46; all 19 checks passed, report valid'
+- label: 1.0's faster settings, 13 h on testerbox (G-cr-qual-3)
+  value: 137.9
+  kind: measured
+  note: 'No verdict: ended by the runner on 2026-12-29T00:47Z, because index format v11 changed index writes. 13 full hours, worst hour 130; private memory about 445 MiB in hours 9 to 13'
 - label: Gate for the v0.6 tag
   value: 100
   kind: gate
@@ -2843,10 +2847,12 @@ soak:
   start: '2026-11-06T13:12:25Z'
   end: '2026-11-06T13:12:25Z'
 notes:
-  updated: '2026-12-28T08:35Z'
+  updated: '2026-12-29T04:05Z'
   now:
-  - label: Where 1.0 stands (2026-12-28)
-    text: 'The faster crawler settings ran for 24 hours on testerbox and found 82 torrents a minute; the goal is 100. The setting itself held them back, so Balanced now asks up to 250 questions a second instead of 200. The next run takes 36 hours, because 12 hours were too few to judge the memory. Its trial run stopped on 2026-12-28 at a check of the test tools, before any crawling; that is being repaired. If the 36 hours pass, these settings become the defaults (CR-COMB). The speed test with 10 million torrents ended on 2026-12-28 and failed: several kinds of search are slower than their limits, and memory reached 1,647 MB where 1,000 is allowed. The sizes on disk passed. The runner is looking for the cause. Before 1.0 is cut, each of these misses is fixed, or you decide about it. The nightly browser tests failed on 2026-12-24 and 2026-12-26, so 1.0 can be cut on 2027-01-02 at the earliest. The cut also waits for one step from you, item 62 in your queue. Then you cut the release candidate, and its tests run on testerbox, about 2 to 2½ days in all.'
+  - label: Where 1.0 stands (2026-12-29)
+    text: 'The speed test with 10 million torrents ran again on 2026-12-29. Most of the slow searches are fixed. Three are still just over their limit: a word with a filter (32.5 ms where 30 is allowed), a word with an "or" of swarm filters (32.4 of 30), and the first broad search inside file names (151.4 of 150). They get one more fix, and then only the search part is repeated. Memory passes now, by your decision of 2026-12-29 (§2.146): Lodestar itself used 406 MB of the 1,000 allowed. The faster crawler settings found 138 torrents a minute over 13 hours on testerbox; the goal is 100. The runner ended that run without a verdict, because the search index had changed on main in the meantime. A new 36-hour run follows, and if it passes, these settings become the defaults (CR-COMB). The nightly browser tests have been green since 2026-12-27, so 1.0 can be cut on 2027-01-02 at the earliest. The cut also waits for one step from you, item 62 in your queue. Then you cut the release candidate, and its tests run on testerbox, about 2 to 2½ days in all.'
+  - label: The memory limit counts Lodestar's own memory (2026-12-29, §2.146)
+    text: 'You decided that the 1 GB limit counts only the memory Lodestar itself needs. The library and index files that Linux keeps loaded beside it, and drops when other apps need the room, are still measured and shown. Unraid can still show about 1.6 GB; the guide now says why. The runner counts the 512 MB of the later low-resource mode the same way. Tell the runner if you want this changed.'
   - label: The new design comes right after 1.0 (§2.142)
     text: 'You gave the runner a design kit on 2026-12-27. 1.0 keeps today''s look, and 1.1 brings the new one: a menu at the left, five skins, and your 24 color families beside the kit''s palettes. It opens in Riverstone. A first look is done, and you have its pictures. The plan is about 25 pull requests, UI-0 to UI-13.'
   - label: Releases 0.6.0 and 0.6.1 are published (§2.131)
