@@ -766,6 +766,7 @@ placement:
   - X-test-hold-keys
   - X-bench-open-vocab
   - X-bench-10m-honest
+  - X-bench-nrt-rounds
   - X-ci-ok-allowlist
   - X-ci-e2e-shards
   - X-ci-windows-lib
