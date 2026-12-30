@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-30T15:39:13Z",
+  "updated_at": "2026-12-30T18:23:58Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-30T15:39:13Z",
+  "last_heartbeat": "2026-12-30T18:23:58Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11940,14 +11940,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-30T15:39:13Z",
+    "updated": "2026-12-30T18:23:58Z",
     "items": [
       {
         "slot": 1,
         "slice": "G-cr-qual-4",
         "role": "build",
         "agent": "claude",
-        "doing": "36 h crawl test on testerbox: 24 h done, mean 126.5 a minute; ends about 18:17Z",
+        "doing": "G-cr-qual-4 passed (126.5 a minute, slowest hour 114.5); testerbox checks a build with the new defaults",
         "since": "2026-12-29T04:56:55Z",
         "owner": "runner",
         "session": "session_01EYhgh4JX3AmHzKXPjYCoUg"
@@ -11957,7 +11957,7 @@
         "slice": "CR-COMB",
         "role": "build",
         "agent": "claude",
-        "doing": "built, reviewed and corrected; waits for the crawl test to pass",
+        "doing": "The crawl test passed; the record is filled in, the pull request follows",
         "since": "2026-12-29T15:59:39Z",
         "owner": "runner",
         "session": "session_01EYhgh4JX3AmHzKXPjYCoUg"
@@ -12145,7 +12145,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-30T15:39:13Z",
+  "heartbeat": "2026-12-30T18:23:58Z",
   "updated": "2026-12-29T15:52:15Z",
   "pause": {
     "since": "2026-12-06T17:45Z",

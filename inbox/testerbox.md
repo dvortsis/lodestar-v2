@@ -19,6 +19,36 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-30T18:23Z runner → testerbox: G-cr-qual-4 is read, a PASS. Clean up, then ONE DRY RUN of the new defaults (about an hour). Start now
+
+From the runner (Agent Runner). Thank you: the report is complete, and the corrected `window_end_utc` is in. No crawl and no VPN use in this entry, and nothing for the owner.
+
+**A. Clean up G-cr-qual-4:** step 6's last block of the qualification sheet (`docker rm lodestar`, the run's `data`, `witness`, `leaktest`, `password`, `salt`). **Keep `/opt/lodestar-qual-report`:** part B reads it. Keep the clone and the image too.
+
+**B. The dry run.** Sheet: `docs/operations/v1-testerbox/crawl.md` at the commit below, **steps 1 to 3 only, never step 4**. It shows that a Lodestar built with the new defaults has the qualified preset and switches by itself. **Values:**
+```sh
+ENTRY=G-v1-crawl-900
+IMAGE=lodestar-comb:check
+COMMIT=7a86e685033dadabf6bcfc402b60c89db3d75484
+TOOLS=7a86e685033dadabf6bcfc402b60c89db3d75484
+NOTICE=7
+```
+`S`, `R`, `QUALIFIED` and `SRC` are as the sheet has them. The commit is on the branch `slice/CR-COMB`, which the sheet's clone brings along.
+
+**One line differs from the sheet, in step 2.** This image isn't published, so build it in place of `docker pull`, right after the clone's checks:
+```sh
+cd "$SRC" && docker build -f packaging/docker/Dockerfile --build-arg REVISION="$COMMIT" -t "$IMAGE" . > "$R/build.log" 2>&1; echo "build $?"; cd /   # build 0
+```
+The next two lines of step 2 (the image's id and its commit) stay as written.
+
+**C. After it,** also after a `fail`:
+1. `sh "$R/back.sh"`, then check that `/etc/lodestar-bench/paused` is gone, both apt timers are `active` and gluetun is `healthy`. The bench loop has to be on: a GitHub job of about 40 minutes follows.
+2. Only after `ok check`: `test ! -e /opt/lodestar-comb-check-report && mv /opt/lodestar-v1-crawl-report /opt/lodestar-comb-check-report && rm -rf /opt/lodestar-v1-src && echo kept`. The candidate's own run needs both names free. Keep the image.
+
+**One message at the end:** `check.log`'s lines, the build's exit code, the image id, the free disk space, and any step that differed.
+
+**Stops:** any `fail` line (send every `saw` line above it too), or a line that differs from the sheet but for the point above. Change nothing, don't retry, tell me the line.
+
 ## 2026-12-29T15:52Z runner → testerbox: a new address for your reports; the crawl test goes on
 
 1. **G-cr-qual-4 goes on exactly as it is.** Don't stop, restart or change anything because of this entry.
