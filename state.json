@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-30T21:41:29Z",
+  "updated_at": "2026-12-30T21:45:41Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11940,7 +11940,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-30T21:41:29Z",
+    "updated": "2026-12-30T21:45:41Z",
     "items": [
       {
         "slot": 1,
@@ -11954,24 +11954,23 @@
       },
       {
         "slot": 2,
-        "slice": "X-bench-nrt-rounds",
+        "slice": "M8-DOC-4",
         "role": "build",
         "agent": "claude",
-        "doing": "The search benchmark says what a slow round waited for: #1875, reviewed; one Windows test left",
-        "since": "2026-12-30T20:55:13Z",
+        "doing": "1.0's release notes and the README's logo, as a branch that waits for the cut",
+        "since": "2026-12-30T21:45:41Z",
         "owner": "runner",
-        "session": "session_01EYhgh4JX3AmHzKXPjYCoUg"
+        "session": "session_01MMjhn8nYbBdVCZVm7mN3LU"
       },
       {
         "slot": 3,
-        "slice": "X-flake-rollback-restart",
-        "role": "builder",
+        "slice": "X-walk-sheet",
+        "role": "build",
         "agent": "claude",
-        "doing": "Empty: #1873 has merged",
-        "since": "2026-12-30T14:31:16Z",
+        "doing": "How a newcomer tries the installation on testerbox with only the guide, safely behind the VPN; and small leftovers",
+        "since": "2026-12-30T21:45:41Z",
         "owner": "runner",
-        "session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-        "status": "idle"
+        "session": "session_01MMjhn9JMUNs9xivRwU7WXD"
       },
       {
         "slot": 4,
