@@ -417,8 +417,9 @@ def sample_limits(row, intensity):
     """The two limits one sample is held to, from what its build says; {} for a build that says
     nothing (older than the gauges: `BOUNDS`). The preset is the ceiling, so a wrong slots gauge
     can't raise the limit that has to catch it. A gauge that is missing, or 0 until the DHT has
-    started, is no limit: the preset counts then. As Get-SoakLimits in cr0-common.ps1."""
-    build = row.get("build")
+    started, is no limit: the preset counts then. As Get-SoakLimits in cr0-common.ps1.
+    A sample whose snapshot can't be read is held to what the nearest one said (`lend_builds`)."""
+    build = row.get("build", row.get("near_build"))
     if not build:
         return {}
     most = preset_slots(build, intensity)
@@ -435,6 +436,20 @@ def other_slots(rows, intensity):
         if usable(row) and said and said != preset_slots(build, intensity):
             seen[said, preset_slots(build, intensity)] += 1
     return [[said, most, count] for (said, most), count in sorted(seen.items())]
+
+
+def lend_builds(rows):
+    """A sample without a readable snapshot gets, as `near_build`, what the nearest sample of the
+    same process said of its build: one process is one build. `build` itself stays absent, so
+    nothing counts the sample as having said it. With no such sample, nothing is lent."""
+    said = {}
+    for row in rows:
+        if row.get("build"):
+            said.setdefault(identity(row), []).append(row)
+    for row in rows:
+        if "build" not in row and identity(row) in said:
+            near = min(said[identity(row)], key=lambda r: abs(r["elapsed_seconds"] - row["elapsed_seconds"]))
+            row["near_build"] = near["build"]
 
 
 def load_rows(root, issues, screen=False):
@@ -488,6 +503,7 @@ def load_rows(root, issues, screen=False):
         if screen:
             row["screen_text"] = screen_text
         rows.append(row)
+    lend_builds(rows)
     return rows
 
 
