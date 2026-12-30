@@ -9535,7 +9535,11 @@
       }
     ],
     "last_heartbeat_note": "The runner role is being handed to Claude Duet (HANDOVER-DUET.md). #1851 waits for its checks; Bench 10M runs on testerbox.",
-    "last_green": "db62371c"
+    "last_green": {
+      "commit": "db62371cc9f6c634050cba6cbbe3f9396711d20f",
+      "at": "2026-12-30T15:38:47Z",
+      "note": "#1873: 36 jobs passed, 4 skipped; read at this heartbeat"
+    }
   },
   "ops": [
     "2026-10-30T08:00Z Local disk filled twice from shared runner-target (23 GB, bisect builds). Wiped. Policy: Rust review builds go to cloud review sessions, not local agents.",
