@@ -1175,11 +1175,44 @@ fn nrt(
     let stats = live.stats();
     let mut times = Vec::with_capacity(NRT_ROUNDS);
     let mut rounds = Vec::with_capacity(NRT_ROUNDS);
+    // What each round took and was waiting for (X-bench-nrt-rounds), also
+    // when the run ends early.
+    let explain = |rounds: &[String]| {
+        println!(
+            "\n  each round, storing + searchable{}: {}",
+            if Stalled::now().0.is_some() {
+                " (waits for disk, processor)"
+            } else {
+                ""
+            },
+            rounds.join(", ")
+        );
+        let last = stats
+            .last_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(e) = last.as_ref() {
+            println!("  the indexer's last error: {e}");
+        }
+    };
+    let errors = || stats.errors.load(std::sync::atomic::Ordering::Relaxed);
+    let round = |stored: Duration, took: Duration, stalled: Stalled, failed: u64| {
+        format!(
+            "{:.2}+{:.2} s{}{}",
+            stored.as_secs_f64(),
+            took.as_secs_f64(),
+            stalled.since(Stalled::now()),
+            match errors() - failed {
+                0 => String::new(),
+                n => format!(" with {n} indexer errors"),
+            }
+        )
+    };
     for _ in 0..NRT_ROUNDS {
         let t = generator.next_torrent();
         let info = Info::parse(&t.info)?;
         let want = index.num_docs() + 1;
-        let (stalled, storing) = (Stalled::now(), Instant::now());
+        let (stalled, failed, storing) = (Stalled::now(), errors(), Instant::now());
         store.insert(&[NewTorrent {
             info: &info,
             raw_info: None,
@@ -1192,6 +1225,8 @@ fn nrt(
         let started = Instant::now();
         while index.num_docs() < want {
             if started.elapsed() > NRT_GIVE_UP {
+                rounds.push(round(stored, started.elapsed(), stalled, failed));
+                explain(&rounds);
                 live.stop_and_finish()?;
                 return Err("the live indexer never indexed a new torrent".into());
             }
@@ -1199,13 +1234,9 @@ fn nrt(
         }
         let took = started.elapsed();
         times.push(took);
-        rounds.push(format!(
-            "{:.2}+{:.2} s{}",
-            stored.as_secs_f64(),
-            took.as_secs_f64(),
-            stalled.since(Stalled::now())
-        ));
+        rounds.push(round(stored, took, stalled, failed));
     }
+    explain(&rounds);
     // Its merges end too: the scratch copy is removed after (X-bench-scratch-race).
     live.stop_and_finish()?;
     times.sort();
@@ -1229,33 +1260,13 @@ fn nrt(
         NRT_MAX.as_secs(),
         if pass { "PASS" } else { "FAIL" }
     );
-    // What a slow round was waiting for (X-bench-nrt-rounds).
-    println!(
-        "  each round, storing + searchable{}: {}",
-        if Stalled::now().0.is_some() {
-            " (the machine's waits for disk, processor)"
-        } else {
-            ""
-        },
-        rounds.join(", ")
-    );
-    let errors = stats.errors.load(std::sync::atomic::Ordering::Relaxed);
-    let last = stats
-        .last_error
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    println!(
-        "  the indexer's errors: {errors}{}",
-        last.as_ref()
-            .map_or(String::new(), |e| format!(", last: {e}"))
-    );
     Ok(pass)
 }
 
 /// How long, in all, some task on this machine has waited for its disk
-/// and for its processor (Linux's `/proc/pressure`): it tells a machine
-/// that paused from an indexer that did. `None` where the system doesn't
-/// say. Read only: it adds no load.
+/// and for its processor (Linux's `/proc/pressure`), this process's own
+/// waits included. `None` where the system doesn't say. Reading it adds no
+/// load.
 #[derive(Clone, Copy)]
 struct Stalled(Option<[u64; 2]>);
 

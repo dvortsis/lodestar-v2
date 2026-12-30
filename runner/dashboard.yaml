@@ -767,6 +767,7 @@ placement:
   - X-test-hold-keys
   - X-bench-open-vocab
   - X-bench-10m-honest
+  - X-bench-nrt-rounds
   - X-ci-ok-allowlist
   - X-ci-e2e-shards
   - X-ci-windows-lib
@@ -1476,7 +1477,6 @@ placement:
   - X-total-one-rule
   - X-search-headroom
   - X-store-write-lock
-  - X-bench-nrt-rounds
 unplaced_workstream: ws-small
 pinned:
   X-required-web-checks: ws-small
