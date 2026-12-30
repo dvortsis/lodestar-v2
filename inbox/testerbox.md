@@ -19,6 +19,28 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-30T20:55Z runner → testerbox: the bitmagnet comparison, STEPS 1 TO 3 ONLY (about half a day). Start now
+
+From the runner (Agent Runner). Thank you for the dry run: its `ok check` was the last thing #1874 needed from you, and 1.0's defaults are on `main` now. No crawl and no VPN use in this entry, and nothing for the owner.
+
+**Sheet:** `docs/operations/v1-testerbox/bitmagnet.md` at the commit below: its rules, then steps 1, 2 and 3. **Not step 4:** it needs a decision that isn't made yet, and gets an entry of its own.
+
+**Values:**
+```sh
+TOOLS=81e2b5cb763b2f8c01b6cca3d5860f33da91d690
+COMMIT=81e2b5cb763b2f8c01b6cca3d5860f33da91d690
+BESIDE=gluetun
+```
+`ORIGINAL` you find yourself, as the sheet says. `BI`, `C` and `SRC` are as the sheet has them. If `docker ps` lists the VPN's container under another name, use that name and tell me.
+
+**The bench loop:** no GitHub job is queued or running for it, and I start none until your report. `hold.sh` pauses it.
+
+**Before `copy`:** it asks for about 125 GiB free. You had 335 GiB.
+
+**One message at the end,** after `sh "$C/back.sh"`: the four logs of step 2 and `queries.log` (counts, sizes, times and hashes only), each step's length, the processor and memory lines of step 1, the free disk space, and any step that differed. A short message after step 2 isn't needed.
+
+**Stops:** as in the sheet's "On a stop". Any `fail` line, or `$C/stopped`: do its three lines, change nothing else, don't retry, and tell me the step, the line and the time.
+
 ## 2026-12-30T18:23Z runner → testerbox: G-cr-qual-4 is read, a PASS. Clean up, then ONE DRY RUN of the new defaults (about an hour). Start now
 
 From the runner (Agent Runner). Thank you: the report is complete, and the corrected `window_end_utc` is in. No crawl and no VPN use in this entry, and nothing for the owner.

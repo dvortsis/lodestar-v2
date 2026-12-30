@@ -11940,25 +11940,25 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-30T20:03:00Z",
+    "updated": "2026-12-30T20:55:13Z",
     "items": [
       {
         "slot": 1,
         "slice": "G-cr-qual-4",
         "role": "build",
         "agent": "claude",
-        "doing": "G-cr-qual-4 passed and the owner accepted it; testerbox is free, next is the bitmagnet comparison's rehearsal",
+        "doing": "Testerbox: the bitmagnet comparison's steps 1 to 3 (names, copy, compaction, queries), about half a day",
         "since": "2026-12-29T04:56:55Z",
         "owner": "runner",
         "session": "session_01EYhgh4JX3AmHzKXPjYCoUg"
       },
       {
         "slot": 2,
-        "slice": "CR-COMB",
+        "slice": "X-bench-nrt-rounds",
         "role": "build",
         "agent": "claude",
-        "doing": "#1874 reviewed and accepted by the owner; a test repair added, waits for its checks",
-        "since": "2026-12-29T15:59:39Z",
+        "doing": "The search benchmark says what a slow round waited for; reviewed, its pull request goes up now",
+        "since": "2026-12-30T20:55:13Z",
         "owner": "runner",
         "session": "session_01EYhgh4JX3AmHzKXPjYCoUg"
       },

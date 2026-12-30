@@ -50,3 +50,4 @@ Beside these, two runs stalled for five minutes while fetching the code, and tes
 ## Open causes
 - **A stalled checkout:** three times between 2026-12-25T23:47Z and 2026-12-26T05:45Z. A short limit and a second try are merged (X-ci-steady); closed once a stall has been seen to recover.
 - **The runner guard's own test hit its five-minute limit once** (2026-12-27), on a runner about ten times slower than usual; the same commit passed in 28 s beside it. One re-run passed. Look at the limit if it happens again.
+- **Search latency: one round of "new torrent to searchable" took 9.28 s** (2026-12-30, #1874; limit 5 s). The 39 runs before took 2.35 s at most, and the one re-run 2.02 s. The step lost about 9 s in all, about 2 of them outside that round, which fits a machine that paused, but isn't proven. X-bench-nrt-rounds prints what each round waited for. If it happens again, read that line first; no second re-run without a cause.
