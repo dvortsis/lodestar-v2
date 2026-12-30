@@ -55,7 +55,7 @@ MEM = ("anon", "shmem", "file", "file_mapped", "inactive_file")
 GAP = 0.10        # a class counts only if both systems' shares with hits are within 10 points
 MIN_CLASSES = 3   # fewer comparable classes in a set: that set's latency row goes to the owner
 MEMORY = {"pss": "all in use", "held": "own and shared only"}  # both are recorded and told, for both systems
-MEMORY_GATE = "pss"  # the one that gates; the other is reported. The owner's choice: change only this line
+MEMORY_GATE = "held"  # the one that gates; the other is reported. The owner's choice (owner-decisions §2.149)
 REFUSED = ("http_401", "http_403")
 now = time.perf_counter
 # Straight to loopback, whatever proxy the shell's environment names.
