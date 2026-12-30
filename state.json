@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-30T18:39:04Z",
+  "updated_at": "2026-12-30T21:41:29Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-30T18:39:04Z",
+  "last_heartbeat": "2026-12-30T21:41:29Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -9536,9 +9536,9 @@
     ],
     "last_heartbeat_note": "The runner role is being handed to Claude Duet (HANDOVER-DUET.md). #1851 waits for its checks; Bench 10M runs on testerbox.",
     "last_green": {
-      "commit": "db62371cc9f6c634050cba6cbbe3f9396711d20f",
-      "at": "2026-12-30T15:38:47Z",
-      "note": "#1873: 36 jobs passed, 4 skipped; read at this heartbeat"
+      "commit": "81e2b5cb763b2f8c01b6cca3d5860f33da91d690",
+      "at": "2026-12-30T21:41:29Z",
+      "note": "#1874: every job passed or was skipped; read at this heartbeat"
     }
   },
   "ops": [
@@ -11940,15 +11940,15 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-30T20:55:13Z",
+    "updated": "2026-12-30T21:41:29Z",
     "items": [
       {
         "slot": 1,
-        "slice": "G-cr-qual-4",
+        "slice": "G-v1-vs-bitmagnet",
         "role": "build",
         "agent": "claude",
-        "doing": "Testerbox: the bitmagnet comparison's steps 1 to 3 (names, copy, compaction, queries), about half a day",
-        "since": "2026-12-29T04:56:55Z",
+        "doing": "Testerbox: bitmagnet is being packed (steps 1 to 3 of the comparison), then the rehearsal with a build of main",
+        "since": "2026-12-30T20:55:13Z",
         "owner": "runner",
         "session": "session_01EYhgh4JX3AmHzKXPjYCoUg"
       },
@@ -11957,7 +11957,7 @@
         "slice": "X-bench-nrt-rounds",
         "role": "build",
         "agent": "claude",
-        "doing": "The search benchmark says what a slow round waited for; reviewed, its pull request goes up now",
+        "doing": "The search benchmark says what a slow round waited for: #1875, reviewed; one Windows test left",
         "since": "2026-12-30T20:55:13Z",
         "owner": "runner",
         "session": "session_01EYhgh4JX3AmHzKXPjYCoUg"
@@ -12145,7 +12145,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-30T18:39:04Z",
+  "heartbeat": "2026-12-30T21:41:29Z",
   "updated": "2026-12-29T15:52:15Z",
   "pause": {
     "since": "2026-12-06T17:45Z",

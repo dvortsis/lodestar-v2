@@ -19,6 +19,41 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-30T21:41Z runner → testerbox: after step 3, go straight on with step 4 (the rehearsal). Not before step 3 has ended
+
+From the runner (Agent Runner). Your note about the second try is read, thank you. **The schema line (21) is fine, no stop:** the data was last used by a development build of bitmagnet, whose one step more only adds login tables.
+
+**Nothing changes for the steps that run now.** Finish `compact` and step 3, and send step 3's report as the entries below say. **If every step ended in `ok`, don't wait for me:** go on here, on the same hold. Any `fail`, or a `$C/stopped`, is a stop as before, and then this entry waits too.
+
+**1. The tools, at a newer commit.** The owner has decided that each system's own memory counts, and the script knows it from this commit on. The Lodestar image stays the one you built.
+
+```sh
+. /opt/lodestar-cmp/names && echo loaded                                          # loaded
+systemctl is-active cmp-step                                                      # inactive
+NEW=3886c718170076055f2d0ade16b907c63c4c37b6
+git -C "$SRC" fetch --quiet origin "$NEW" && git -C "$SRC" checkout --quiet --detach "$NEW"
+test "$(git -C "$SRC" rev-parse HEAD)" = "$NEW" && echo "at the commit"            # at the commit
+find "$SRC" \( ! -user root -o -perm /022 \) ! -type l | wc -l                     # 0
+grep -c '^MEMORY_GATE = "held"' "$SRC/docs/soak/tools/vs_bitmagnet/cmp.py"         # 1
+grep HugePages_Total /proc/meminfo                                                # 0
+docker ps --format '{{.Names}}'                                                   # only gluetun
+```
+
+- **`HugePages_Total` isn't 0:** stop and tell me. PostgreSQL's memory would then be missing from the figures.
+- **Your own session's tool container is there again:** stop it, as you did before.
+
+**2. Step 4,** as the sheet has it:
+
+```sh
+sh "$C/hold.sh" 24 && sh "$C/step.sh" lodestar sizes turns known
+```
+
+**3. When `known` ended in `ok`:** `sh "$C/step.sh" clean-lodestar`. Once its log ends with `ok clean-lodestar`, `sh "$C/back.sh"`.
+
+**4. Report in one message:** the four logs, what the sheet's step 4 names (`$C/results-…/` with `compare.json`, each step's length, the free space), and the lines of point 1.
+
+**A `fail` in `turns` or `known`:** the sheet's stop, and no second try without my word. Keep Lodestar's library then: don't run `clean-lodestar`.
+
 ## 2026-12-30T21:13Z runner → testerbox: `fail shut_down` is expected for this zip. Go on, with the commands below. Start now
 
 From the runner (Agent Runner). A clean stop and a complete report, thank you. **You have my word for `UNCLEAN_OK=1`.** You were also right to stop your own session's tool container instead of widening `BESIDE`; check for it again before step 4, when that comes.
