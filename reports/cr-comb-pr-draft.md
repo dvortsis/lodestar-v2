@@ -40,7 +40,7 @@ Title: CR-COMB: Default on the switches and preset G-cr-qual qualified, by the d
 - **The release candidate's dry run** (`qual.sh --check`) now stops when a crawler setting reached the program from outside. Before, that showed only after the 24-hour run.
 
 ## What else is between the qualified commit and this one
-`crawl_changes.py` lists 33 files. Five are this change. Seven are tests only (#1864, #1870). Fourteen are #1865, on the query side only: it runs when someone searches, which the run never did. Seven are #1872, which changes how a store transaction takes the write lock. `docs/decisions/2026-12-29-CR-COMB.md` has the reason for each file.
+`crawl_changes.py` lists 35 files. Five are this change. Nine are tests only (#1864, #1870, #1873). Fourteen are #1865, on the query side only: it runs when someone searches, which the run never did. Seven are #1872, which changes how a store transaction takes the write lock. `docs/decisions/2026-12-29-CR-COMB.md` has the reason for each file.
 
 **For the reviewer:** the transfer rule (plan §6.5, step 3) allows only the defaults to differ between Q and D. #1865 and #1872 are more than that. #1865 is let through by the runner's rule that query-side changes don't void the run (build plan §0.9, item 2), #1872 because the two functions it changes that can run in a crawl (`update_settings_raw` and `update_settings_text`, which save settings rows) write the same rows and take the lock at the same moment as before. The decisions file has the comparison. An earlier version of the record said that none of them runs in a crawl; the second review corrected it.
 
