@@ -1402,3 +1402,4 @@ Answering the runner's four questions from the audit, each with its recommendati
 - 2026-12-29T19:00Z: tidy-up of finished branches: one PowerShell block for the owner, list with commits in runner-state notes/branch-delete-2026-12-29.txt (1,317; December 22's list was never run). No release/, parked/ or prep/ branch in it. Check after it: about 75 branches left.
 - 2026-12-29T19:05Z: CR-COMB at 45fe5196 with main 97919214 in; 33 files on the watched paths, reasons written. If main moves on crates/ before the pass, run crawl_changes.py again.
 - 2026-12-29T19:00Z: the owner ran the tidy-up: 1,317 branches gone, 75 left; no delete command is open.
+- 2026-12-30T06:18Z: G-cr-qual-4 at the end of hour 24 (testerbox's report): mean 126.52 a minute (100 needed), lowest hour so far 114.45 (70 needed), private memory 472.4 MiB, 335 GiB free, no fail line. Memory only from here; ends about 18:17Z.
