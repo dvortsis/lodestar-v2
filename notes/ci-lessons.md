@@ -1,6 +1,9 @@
 # What red checks taught us
 The runner's running list: one line per cause, newest first, with the rule that prevents a repeat. A cause that comes back a second time gets a fix in the tests or the workflow, not another re-run.
 
+## 2026-12-27T12:40Z to 2026-12-30T12:40Z
+- **A Windows update test in the nightly found a failure told twice.** The test pretends a restart by opening a second copy of a part in the same process; the first copy's background task lived on, and on a busy machine it told the same thing as the second. The app is right: a real restart ends the process. Fixed by X-flake-rollback-restart (#1873), in the helper all these tests use; the Unix update tests don't have the fault. Rule: a test that pretends a restart ends everything the old copy started, its background tasks included, before it opens the new one.
+
 ## 2026-12-27T09:45Z to 2026-12-27T12:40Z
 - **Two new tests of the Prowlarr source failed in the macOS nightly.** They wait for Lodestar to send a key to a program on 127.0.0.1. macOS doesn't say which program is listening, so Lodestar refuses there, as it's meant to. Pull requests don't run macOS, so nothing showed it before the merge. Fixed by X-macos-local-login-tests: they run on Linux, as the companions' tests already do. Rule: a test in which Lodestar sends a login to a program on this computer names the platforms it can run on, and a new one looks at how its neighbours split them.
 
