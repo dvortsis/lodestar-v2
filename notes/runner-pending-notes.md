@@ -1403,3 +1403,4 @@ Answering the runner's four questions from the audit, each with its recommendati
 - 2026-12-29T19:05Z: CR-COMB at 45fe5196 with main 97919214 in; 33 files on the watched paths, reasons written. If main moves on crates/ before the pass, run crawl_changes.py again.
 - 2026-12-29T19:00Z: the owner ran the tidy-up: 1,317 branches gone, 75 left; no delete command is open.
 - 2026-12-30T06:18Z: G-cr-qual-4 at the end of hour 24 (testerbox's report): mean 126.52 a minute (100 needed), lowest hour so far 114.45 (70 needed), private memory 472.4 MiB, 335 GiB free, no fail line. Memory only from here; ends about 18:17Z.
+- 2026-12-30T07:10Z: CR-COMB's second review: FIX, one important (two of #1872's functions can run in a crawl; my reason was wrong). Ruled: the run counts, same statements, rows and lock moment, compared side by side; the candidate's 24 h run covers it again. Record and draft corrected.
