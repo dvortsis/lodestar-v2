@@ -1172,11 +1172,14 @@ fn nrt(
     )?;
     // Another seed: torrents the corpus doesn't have.
     let mut generator = Generator::new(a.seed ^ 0x6e72_7400);
+    let stats = live.stats();
     let mut times = Vec::with_capacity(NRT_ROUNDS);
+    let mut rounds = Vec::with_capacity(NRT_ROUNDS);
     for _ in 0..NRT_ROUNDS {
         let t = generator.next_torrent();
         let info = Info::parse(&t.info)?;
         let want = index.num_docs() + 1;
+        let (stalled, storing) = (Stalled::now(), Instant::now());
         store.insert(&[NewTorrent {
             info: &info,
             raw_info: None,
@@ -1185,6 +1188,7 @@ fn nrt(
             extra_flags: 0,
             source: SourceId::new(0).expect("valid"),
         }])?;
+        let stored = storing.elapsed();
         let started = Instant::now();
         while index.num_docs() < want {
             if started.elapsed() > NRT_GIVE_UP {
@@ -1193,7 +1197,14 @@ fn nrt(
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        times.push(started.elapsed());
+        let took = started.elapsed();
+        times.push(took);
+        rounds.push(format!(
+            "{:.2}+{:.2} s{}",
+            stored.as_secs_f64(),
+            took.as_secs_f64(),
+            stalled.since(Stalled::now())
+        ));
     }
     // Its merges end too: the scratch copy is removed after (X-bench-scratch-race).
     live.stop_and_finish()?;
@@ -1218,7 +1229,62 @@ fn nrt(
         NRT_MAX.as_secs(),
         if pass { "PASS" } else { "FAIL" }
     );
+    // What a slow round was waiting for (X-bench-nrt-rounds).
+    println!(
+        "  each round, storing + searchable{}: {}",
+        if Stalled::now().0.is_some() {
+            " (the machine's waits for disk, processor)"
+        } else {
+            ""
+        },
+        rounds.join(", ")
+    );
+    let errors = stats.errors.load(std::sync::atomic::Ordering::Relaxed);
+    let last = stats
+        .last_error
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    println!(
+        "  the indexer's errors: {errors}{}",
+        last.as_ref()
+            .map_or(String::new(), |e| format!(", last: {e}"))
+    );
     Ok(pass)
+}
+
+/// How long, in all, some task on this machine has waited for its disk
+/// and for its processor (Linux's `/proc/pressure`): it tells a machine
+/// that paused from an indexer that did. `None` where the system doesn't
+/// say. Read only: it adds no load.
+#[derive(Clone, Copy)]
+struct Stalled(Option<[u64; 2]>);
+
+impl Stalled {
+    fn now() -> Stalled {
+        let read = |what: &str| {
+            std::fs::read_to_string(format!("/proc/pressure/{what}"))
+                .ok()
+                .and_then(|text| some_total(&text))
+        };
+        Stalled(read("io").zip(read("cpu")).map(|(io, cpu)| [io, cpu]))
+    }
+
+    /// The waits from `self` to `end`, for a line of rounds.
+    fn since(self, end: Stalled) -> String {
+        match (self.0, end.0) {
+            (Some(a), Some(b)) => {
+                let s = |i: usize| b[i].saturating_sub(a[i]) as f64 / 1e6;
+                format!(" ({:.2}, {:.2})", s(0), s(1))
+            }
+            _ => String::new(),
+        }
+    }
+}
+
+/// The microseconds in a pressure file's `some … total=` field.
+fn some_total(text: &str) -> Option<u64> {
+    let line = text.lines().find(|l| l.starts_with("some "))?;
+    line.split_once("total=")?.1.trim().parse().ok()
 }
 
 /// The classes as `/search` runs them: a lease and its first page (gated
@@ -3083,6 +3149,20 @@ mod tests {
     }
 
     const MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn a_round_names_the_waits_of_its_own_time() {
+        let file = "some avg10=0.00 avg60=0.10 avg300=0.02 total=3153640\n\
+                    full avg10=0.00 avg60=0.09 avg300=0.02 total=3107958\n";
+        assert_eq!(some_total(file), Some(3_153_640));
+        assert_eq!(some_total("full avg10=0.00 total=1\n"), None);
+        assert_eq!(some_total("some avg10=0.00\n"), None);
+        let from = Stalled(Some([1_000_000, 40_000]));
+        let to = Stalled(Some([8_260_000, 60_000]));
+        assert_eq!(from.since(to), " (7.26, 0.02)");
+        assert_eq!(from.since(Stalled(None)), "");
+        assert_eq!(Stalled(None).since(to), "");
+    }
 
     /// The limits as the decisions set them (X-bench-10m-honest): a change
     /// here is a change of a §3 figure or of a runner's guard.
