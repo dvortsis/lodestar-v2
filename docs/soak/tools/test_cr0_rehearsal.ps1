@@ -1,4 +1,4 @@
-# -ServiceOnly runs just the attached service's dry runs, a few simulated minutes each: CI does.
+# -ServiceOnly runs just the attached service's cases, most a few simulated minutes each: CI does.
 param([string]$OutputRoot = (Join-Path ([IO.Path]::GetTempPath()) ('cr0-rehearsal-' + [guid]::NewGuid().ToString('N'))), [switch]$ServiceOnly)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false  # a nonzero exit is read here, not thrown
@@ -44,7 +44,11 @@ $serviceCases = [ordered]@{
     service_wrong_gauge=@('baseline_window_complete', 1); service_no_gauges=@('baseline_window_complete', 1)
     service_over_queue=@('three_consecutive_capacity_violations', 1)
     service_own_memory=@('process_memory_over_1GiB_for_five_samples', 1)
+    service_sleep=@('sampling_gap_voids_memory_window', 2)
 }
+# The memory window is hours 12 to 24, so this one is a full run (the analyzer's dry run then exits
+# with 2, not judged). The replaced clock jumps to just before hour 12.
+$fullRuns = @('service_sleep')
 $outcomes = @()
 $previousScenario = $env:CR0_REHEARSAL_SCENARIO
 try {
@@ -53,8 +57,9 @@ try {
         $env:CR0_REHEARSAL_SCENARIO = $case.Key
         $root = Join-Path $OutputRoot $case.Key
         $log = Join-Path $OutputRoot "$($case.Key).log"
+        $dry = $case.Key -notin $fullRuns
         & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -NonInteractive -File (Join-Path $OutputRoot 'collector.ps1') `
-            -Exe $exe -Root $root -Commit ('b'*40) -Ui embedded -ServiceName Lodestar -DryRun *> $log
+            -Exe $exe -Root $root -Commit ('b'*40) -Ui embedded -ServiceName Lodestar -DryRun:$dry *> $log
         $code = $LASTEXITCODE
         $resultPath = Join-Path $root 'result.json'
         Assert (Test-Path -LiteralPath $resultPath) "$($case.Key): no result: $(Get-Content -LiteralPath $log -Raw)"
@@ -77,6 +82,11 @@ try {
         if ($case.Key -in @('service_wrong_slots','service_wrong_gauge')) {
             Assert ($events -like '*the build says 5000 lookup slots, its preset has 128*') "$($case.Key): the wrong number isn't named: $events"
             Assert ($verdict -like '*FAIL balanced: 5000 lookup slots; Balanced has 128*') "$($case.Key): $verdict"
+        }
+        if ($case.Key -eq 'service_sleep') {
+            Assert ($events -like '*no sample for 396?? s*') "an earlier gap is noted, and doesn't end the run: $events"
+            $rows = @(Get-Content -LiteralPath (Join-Path $root 'samples.jsonl') | ConvertFrom-Json)
+            Assert ($rows[-1].phase -eq 'baseline' -and $rows[-1].elapsed_seconds -gt 45100 -and $rows[-1].elapsed_seconds -lt 45400) "the run ends at the gap: $($rows[-1].elapsed_seconds)"
         }
         if ($case.Key -eq 'service_no_gauges') {
             $run = Get-Content -LiteralPath (Join-Path $root 'run.json') -Raw | ConvertFrom-Json
