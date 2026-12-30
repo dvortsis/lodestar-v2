@@ -2784,7 +2784,13 @@ mod stop_tests {
     async fn a_clean_stop_empties_the_wal_with_another_connection_open() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("t.db");
-        let other = Store::open(&db, StoreConfig::default()).unwrap();
+        let mut other = Store::open(&db, StoreConfig::default()).unwrap();
+        // Done before the start, so its own isn't due: the stop doesn't wait
+        // for that one, whose marks could land after the last checkpoint.
+        assert_eq!(
+            other.sweep_pairs(&|| false).unwrap(),
+            lodestar_store::pair_use::PairSweep::Done(0)
+        );
         assert_eq!(run_and_stop(&db, dir.path().join("hot")).await, Stop::Clean);
         assert_eq!(wal_bytes(&db), 0);
         let newest = other.last_event(&[event::START, event::STOP]).unwrap();
