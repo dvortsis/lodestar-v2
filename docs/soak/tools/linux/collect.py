@@ -1217,9 +1217,9 @@ SWITCH_ENV = {
     "preset_slots": "LODESTAR_DHT_PRESET_SLOTS",
     "hint_first": "LODESTAR_DHT_HINT_FIRST",
     "sampler_cooldown_split": "LODESTAR_DHT_SAMPLER_COOLDOWN_SPLIT",
-    # CR-SAMPLE-BACKOFF-ESCALATE (#1029): recorded, off unless set; not in a treatment yet.
+    # CR-SAMPLE-BACKOFF-ESCALATE (#1029): recorded; on by default since CR-COMB, off before; not in a treatment yet.
     "sample_backoff_escalate": "LODESTAR_DHT_SAMPLE_BACKOFF_ESCALATE",
-    # CR-SOFT-TIMEOUT (#1091): recorded, off unless set; the `soft` treatment (X-soft-key).
+    # CR-SOFT-TIMEOUT (#1091): recorded; on by default since CR-COMB, off before; the `soft` treatment (X-soft-key).
     "soft_timeout": "LODESTAR_DHT_SOFT_TIMEOUT",
 }
 # LODESTAR_DHT_* variables that aren't switches. Any other is reported by name (never its

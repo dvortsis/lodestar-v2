@@ -747,7 +747,7 @@ history. All absent measurements remain unknown.
 
 ## Coordinated admission (CR-ADM, 2026-10-30)
 
-These series count only with `dht.coordinated_admission` on ([the decision](decisions/2026-10-30-CR-ADM.md)); with it off they're exported and stay 0. A permit is one logical peer request's slot at one finder, covering every address family; the DHT has 32. These are event counts, not unique hashes, network attempts or cohort conversion. The existing admission counters keep their meaning.
+These series count only with `dht.coordinated_admission` on ([the decision](decisions/2026-10-30-CR-ADM.md)); with it off they're exported and stay 0. A permit is one logical peer request's slot at one finder, covering every address family; the DHT has as many as `dht_lookup_slots_capacity` says. These are event counts, not unique hashes, network attempts or cohort conversion. The existing admission counters keep their meaning.
 
 | Series | Meaning |
 |---|---|
@@ -887,7 +887,7 @@ With `dht.target_prefixes` on ([the decision](decisions/2026-11-01-CR-1b.md)), e
 
 ## uTP and address families (CR-4, 2026-11-02)
 
-Two switches, both off by default and read at start ([the decision](decisions/2026-11-02-CR-4.md)). With `dht.utp` on, metadata fetches try uTP first over a uTP socket that shares the DHT's port (6881), then fall back to TCP. With `dht.route_backoff` on, a fetch first asks the local routing table whether its address family has a route (a UDP `connect`, which sends nothing, cached per family for 2 s) and isn't dialled while it has none; a route that comes back is seen within 2 s. The same probe keeps `dht.utp` from trying uTP to a family with no route. The per-transport series are #51's and keep their names: `fetch_attempts_total`, `fetch_success_total` and `fetch_connect_timeouts_total{transport}`. No series has a peer, endpoint or infohash label.
+Two switches, read at start ([the decision](decisions/2026-11-02-CR-4.md)): `dht.utp`, on by default since [CR-COMB](decisions/2026-12-29-CR-COMB.md), and `dht.route_backoff`, off by default. With `dht.utp` on, metadata fetches try uTP first over a uTP socket that shares the DHT's port (6881), then fall back to TCP. With `dht.route_backoff` on, a fetch first asks the local routing table whether its address family has a route (a UDP `connect`, which sends nothing, cached per family for 2 s) and isn't dialled while it has none; a route that comes back is seen within 2 s. The same probe keeps `dht.utp` from trying uTP to a family with no route. The per-transport series are #51's and keep their names: `fetch_attempts_total`, `fetch_success_total` and `fetch_connect_timeouts_total{transport}`. No series has a peer, endpoint or infohash label.
 
 | Series | Type | Meaning |
 |---|---|---|
@@ -903,7 +903,7 @@ The uTP share of fetches is `fetch_attempts_total{transport="utp"}` over the sum
 
 ## Crawler switches (X-dht-switch-identity, 2026-11-27)
 
-One gauge says which crawler switches this process runs with ([the decision](decisions/2026-11-27-X-dht-switch-identity.md)). Each value is the switch's **effective** value: the compiled default, then `config.toml`'s `[dht]` key, then its `LODESTAR_DHT_*` variable, read from the same resolved config the DHT and the fetch pool are built from. It's set once at start and never changes while the process runs; none of these switches is in the Settings UI, so a change needs a restart. (Settings' `transport.utp` field is stored only, "not active yet": it doesn't drive `dht.utp`, and this gauge doesn't read it.) It's rendered by the serving process whether or not the DHT is enabled; with `dht.enabled = false` it still shows what the config resolved, but the DHT's switches then have nothing to act on. The intensity preset isn't in it: the settings can change it at runtime, so read it from the settings API.
+One gauge says which crawler switches this process runs with ([the decision](decisions/2026-11-27-X-dht-switch-identity.md)). By default every one is on but `route_backoff` ([CR-COMB](decisions/2026-12-29-CR-COMB.md)). Each value is the switch's **effective** value: the compiled default, then `config.toml`'s `[dht]` key, then its `LODESTAR_DHT_*` variable, read from the same resolved config the DHT and the fetch pool are built from. It's set once at start and never changes while the process runs; none of these switches is in the Settings UI, so a change needs a restart. (Settings' `transport.utp` field is stored only, "not active yet": it doesn't drive `dht.utp`, and this gauge doesn't read it.) It's rendered by the serving process whether or not the DHT is enabled; with `dht.enabled = false` it still shows what the config resolved, but the DHT's switches then have nothing to act on. The intensity preset isn't in it: the settings can change it at runtime, so read it from the settings API.
 
 | Series | Type | Meaning |
 |---|---|---|

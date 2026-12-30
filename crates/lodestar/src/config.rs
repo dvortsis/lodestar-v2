@@ -250,46 +250,46 @@ pub struct Dht {
     /// one.
     pub restart_witness_dir: Option<PathBuf>,
     /// CR-ADM: the fetch pool asks the DHT for peers only with one of its
-    /// 32 request permits, and queues for one otherwise. Off by default
-    /// (docs/decisions/2026-10-30-CR-ADM.md); not in the Settings UI.
+    /// request permits, and queues for one otherwise. On by default since
+    /// CR-COMB (docs/decisions/2026-10-30-CR-ADM.md); not in the Settings UI.
     pub coordinated_admission: bool,
     /// CR-1a-H: a peer lookup first asks the BEP 51 responder that listed
-    /// the hash. Off by default (docs/decisions/2026-10-30-CR-1a-H.md);
-    /// not in the Settings UI.
+    /// the hash. On by default since CR-COMB
+    /// (docs/decisions/2026-10-30-CR-1a-H.md); not in the Settings UI.
     pub responder_hints: bool,
     /// CR-HINT-FIRST: a hash captured from a BEP 51 reply waits for its
     /// first lookup in the fetch pool's T1 tier, one hash per responder,
-    /// and that lookup first asks the responder. Off by default
+    /// and that lookup first asks the responder. On by default since CR-COMB
     /// (docs/decisions/2026-11-21-CR-HINT-FIRST.md); not in the Settings UI.
     pub hint_first: bool,
     /// CR-LOOKUP-END: a peer lookup ends, and frees its slot, once it holds
     /// enough values or its closest set has answered, and starts as soon
-    /// as it's admitted. Off by default
+    /// as it's admitted. On by default since CR-COMB
     /// (docs/decisions/2026-11-20-CR-LOOKUP-END.md); not in the Settings UI.
     pub lookup_end: bool,
     /// CR-SOFT-TIMEOUT: a peer lookup stops waiting on a DHT query left
     /// unanswered for 1–2 s: it moves past it once a lane frees, never with
-    /// more queries out than before, and a late answer still counts. Off by default
-    /// (docs/decisions/2026-11-23-CR-SOFT-TIMEOUT.md); not in the Settings
-    /// UI.
+    /// more queries out than before, and a late answer still counts. On by
+    /// default since CR-COMB (docs/decisions/2026-11-23-CR-SOFT-TIMEOUT.md);
+    /// not in the Settings UI.
     pub soft_timeout: bool,
     /// CR-1c: the DHT runs up to the intensity preset's count of peer
     /// lookups at once (32, 128 or 256 for Low, Balanced, Aggressive) instead
-    /// of 32, for the intensity it starts with. Off by default
+    /// of 32, for the intensity it starts with. On by default since CR-COMB
     /// (docs/decisions/2026-11-21-CR-1c.md); not in the Settings UI.
     pub preset_slots: bool,
     /// CR-1a-S: a peer lookup hands the fetch pool its peers in bounded
-    /// batches as they arrive. Off by default
+    /// batches as they arrive. On by default since CR-COMB
     /// (docs/decisions/2026-10-31-CR-1a-S.md); not in the Settings UI.
     pub streaming_peers: bool,
     /// CR-1b: BEP 51 sample and exploration targets sweep 256 eight-bit
-    /// prefixes instead of drawing uniformly. Off by default
+    /// prefixes instead of drawing uniformly. On by default since CR-COMB
     /// (docs/decisions/2026-11-01-CR-1b.md); not in the Settings UI.
     pub target_prefixes: bool,
     /// CR-4: metadata fetches try uTP first, over a uTP socket sharing
-    /// the DHT's port, and fall back to TCP. Off by default
+    /// the DHT's port, and fall back to TCP. On by default since CR-COMB
     /// (docs/decisions/2026-11-02-CR-4.md); not in the Settings UI (the
-    /// `transport` settings stay inactive until the A/B decides).
+    /// `transport` settings there are saved only and don't set it).
     pub utp: bool,
     /// CR-4: skip peers whose address family has no local route (a
     /// cached UDP-connect probe). Off by default
@@ -297,14 +297,15 @@ pub struct Dht {
     pub route_backoff: bool,
     /// X-sampler-cooldown-split: a full BEP 51 sampler table moves its
     /// soonest-ending cooldowns into a bounded filter instead of stopping
-    /// admission. Off by default
+    /// admission. On by default since CR-COMB
     /// (docs/decisions/2026-11-20-X-sampler-cooldown-split.md); not in the
     /// Settings UI.
     pub sampler_cooldown_split: bool,
     /// CR-SAMPLE-BACKOFF-ESCALATE: a node's first failed BEP 51 sample in a
-    /// row cools it briefly, and only a second in a row for six hours. Off
-    /// by default (docs/decisions/2026-11-21-CR-SAMPLE-BACKOFF-ESCALATE.md);
-    /// not in the Settings UI.
+    /// row cools it briefly, and only a second in a row for six hours. On by
+    /// default since CR-COMB
+    /// (docs/decisions/2026-11-21-CR-SAMPLE-BACKOFF-ESCALATE.md); not in the
+    /// Settings UI.
     pub sample_backoff_escalate: bool,
     /// X-vpn-bind: crawl only through this network interface (`wg0`,
     /// `tun0`; on Windows the adapter's name). Every DHT, peer and tracker
@@ -330,18 +331,21 @@ impl Default for Dht {
             read_only: d.read_only,
             safe_restart: true,
             restart_witness_dir: None,
-            coordinated_admission: false,
-            responder_hints: false,
-            hint_first: false,
-            lookup_end: false,
-            soft_timeout: false,
-            preset_slots: false,
-            streaming_peers: false,
-            target_prefixes: false,
-            utp: false,
+            // The settings G-cr-qual qualified at Balanced (CR-COMB,
+            // docs/decisions/2026-12-29-CR-COMB.md): changing one needs a
+            // fresh qualification run.
+            coordinated_admission: true,
+            responder_hints: true,
+            hint_first: true,
+            lookup_end: true,
+            soft_timeout: true,
+            preset_slots: true,
+            streaming_peers: true,
+            target_prefixes: true,
+            utp: true,
             route_backoff: false,
-            sampler_cooldown_split: false,
-            sample_backoff_escalate: false,
+            sampler_cooldown_split: true,
+            sample_backoff_escalate: true,
             interface: None,
         }
     }
@@ -2799,13 +2803,12 @@ mod tests {
         // 12 crawler switches and `safe_restart`, each named once.
         let names: std::collections::BTreeSet<_> = s.iter().map(|(n, _)| *n).collect();
         assert_eq!(names.len(), 13);
-        // `safe_restart` is on by default (CR-0w), the rest off.
+        // What G-cr-qual qualified (CR-COMB): every switch but `route_backoff`.
         for (name, on) in s {
-            assert_eq!(on, name == "safe_restart", "{name}");
+            assert_eq!(on, name != "route_backoff", "{name}");
         }
-        let d = Dht::default();
-        assert!(switch(&c, "safe_restart") == d.safe_restart && d.safe_restart);
-        assert!(switch(&c, "utp") == d.utp && !d.utp);
+        assert_eq!(c.dht.intensity, IntensityName::Balanced);
+        assert_eq!(Dht::default().switches(), s);
     }
 
     #[test]
@@ -2829,10 +2832,10 @@ mod tests {
             }
         }
         // The environment wins over the file, as for every other key.
-        std::fs::write(&path, "[dht]\nutp = true\nsafe_restart = false\n").unwrap();
-        let env = |k: &str| (k == "LODESTAR_DHT_UTP").then(|| "false".to_string());
+        std::fs::write(&path, "[dht]\nutp = false\nsafe_restart = false\n").unwrap();
+        let env = |k: &str| (k == "LODESTAR_DHT_UTP").then(|| "true".to_string());
         let c = Config::load(Some(&path), env).unwrap();
-        assert!(!switch(&c, "utp") && !switch(&c, "safe_restart"));
+        assert!(switch(&c, "utp") && !switch(&c, "safe_restart"));
     }
 
     /// What a worker's node is built with, by switch name.
@@ -2933,12 +2936,14 @@ mod tests {
             "LODESTAR_DHT_SAMPLE_BACKOFF_ESCALATE",
             "LODESTAR_DHT_ROUTE_BACKOFF",
         ];
+        let names = Dht::default()
+            .switches()
+            .map(|(name, _)| format!("LODESTAR_DHT_{}", name.to_uppercase()));
         let env = |k: &str| {
-            if on.contains(&k) {
-                Some("true".to_string())
-            } else {
-                (k == "LODESTAR_DHT_SAFE_RESTART").then(|| "false".to_string())
-            }
+            names
+                .iter()
+                .any(|n| n == k)
+                .then(|| on.contains(&k).to_string())
         };
         for c in [
             Config::load(None, no_env).unwrap(),
@@ -3048,22 +3053,22 @@ mod tests {
     }
 
     #[test]
-    fn target_prefixes_is_off_unless_asked_for() {
+    fn target_prefixes_is_on_unless_turned_off() {
         let c = Config::load(None, no_env).unwrap();
-        assert!(!c.dht.target_prefixes);
-        assert!(!c.dht_config().target_prefixes);
-        let env = |k: &str| (k == "LODESTAR_DHT_TARGET_PREFIXES").then(|| "true".to_string());
+        assert!(c.dht.target_prefixes);
+        assert!(c.dht_config().target_prefixes);
+        let env = |k: &str| (k == "LODESTAR_DHT_TARGET_PREFIXES").then(|| "false".to_string());
         assert!(
-            Config::load(None, env)
+            !Config::load(None, env)
                 .unwrap()
                 .dht_config()
                 .target_prefixes
         );
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        std::fs::write(&path, "[dht]\ntarget_prefixes = true\n").unwrap();
+        std::fs::write(&path, "[dht]\ntarget_prefixes = false\n").unwrap();
         let c = Config::load(Some(&path), no_env).unwrap();
-        assert!(c.dht_config().target_prefixes);
+        assert!(!c.dht_config().target_prefixes);
         std::fs::write(&path, "[dht]\ntarget_prefixes = 1\n").unwrap();
         assert!(Config::load(Some(&path), no_env).is_err());
         let bad = |k: &str| (k == "LODESTAR_DHT_TARGET_PREFIXES").then(|| "on".to_string());
@@ -3071,23 +3076,23 @@ mod tests {
     }
 
     #[test]
-    fn sampler_cooldown_split_is_off_unless_asked_for() {
+    fn sampler_cooldown_split_is_on_unless_turned_off() {
         let c = Config::load(None, no_env).unwrap();
-        assert!(!c.dht.sampler_cooldown_split);
-        assert!(!c.dht_config().sampler_cooldown_split);
+        assert!(c.dht.sampler_cooldown_split);
+        assert!(c.dht_config().sampler_cooldown_split);
         let env =
-            |k: &str| (k == "LODESTAR_DHT_SAMPLER_COOLDOWN_SPLIT").then(|| "true".to_string());
+            |k: &str| (k == "LODESTAR_DHT_SAMPLER_COOLDOWN_SPLIT").then(|| "false".to_string());
         assert!(
-            Config::load(None, env)
+            !Config::load(None, env)
                 .unwrap()
                 .dht_config()
                 .sampler_cooldown_split
         );
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        std::fs::write(&path, "[dht]\nsampler_cooldown_split = true\n").unwrap();
+        std::fs::write(&path, "[dht]\nsampler_cooldown_split = false\n").unwrap();
         let c = Config::load(Some(&path), no_env).unwrap();
-        assert!(c.dht_config().sampler_cooldown_split);
+        assert!(!c.dht_config().sampler_cooldown_split);
         std::fs::write(&path, "[dht]\nsampler_cooldown_split = 1\n").unwrap();
         assert!(Config::load(Some(&path), no_env).is_err());
         let bad = |k: &str| (k == "LODESTAR_DHT_SAMPLER_COOLDOWN_SPLIT").then(|| "on".to_string());
@@ -3095,23 +3100,23 @@ mod tests {
     }
 
     #[test]
-    fn sample_backoff_escalate_is_off_unless_asked_for() {
+    fn sample_backoff_escalate_is_on_unless_turned_off() {
         let c = Config::load(None, no_env).unwrap();
-        assert!(!c.dht.sample_backoff_escalate);
-        assert!(!c.dht_config().sample_backoff_escalate);
+        assert!(c.dht.sample_backoff_escalate);
+        assert!(c.dht_config().sample_backoff_escalate);
         let env =
-            |k: &str| (k == "LODESTAR_DHT_SAMPLE_BACKOFF_ESCALATE").then(|| "true".to_string());
+            |k: &str| (k == "LODESTAR_DHT_SAMPLE_BACKOFF_ESCALATE").then(|| "false".to_string());
         assert!(
-            Config::load(None, env)
+            !Config::load(None, env)
                 .unwrap()
                 .dht_config()
                 .sample_backoff_escalate
         );
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        std::fs::write(&path, "[dht]\nsample_backoff_escalate = true\n").unwrap();
+        std::fs::write(&path, "[dht]\nsample_backoff_escalate = false\n").unwrap();
         let c = Config::load(Some(&path), no_env).unwrap();
-        assert!(c.dht_config().sample_backoff_escalate);
+        assert!(!c.dht_config().sample_backoff_escalate);
         std::fs::write(&path, "[dht]\nsample_backoff_escalate = 1\n").unwrap();
         assert!(Config::load(Some(&path), no_env).is_err());
         let bad = |k: &str| (k == "LODESTAR_DHT_SAMPLE_BACKOFF_ESCALATE").then(|| "on".to_string());
@@ -3140,23 +3145,26 @@ mod tests {
     }
 
     #[test]
-    fn utp_and_route_backoff_are_off_unless_asked_for() {
+    fn utp_is_on_and_route_backoff_off_unless_changed() {
         let c = Config::load(None, no_env).unwrap();
-        assert!(!c.dht.utp && !c.dht.route_backoff);
+        assert!(c.dht.utp && !c.dht.route_backoff);
+        // `services` puts uTP in both where the DHT starts, not here.
         let fetch = c.pipeline_config().unwrap().fetch;
         assert_eq!(fetch.transport, lodestar_peer_wire::Transport::Tcp);
         assert!(fetch.utp.is_none() && !fetch.route_backoff);
         assert!(c.dht_config().utp.is_none());
-        let env = |k: &str| {
-            matches!(k, "LODESTAR_DHT_UTP" | "LODESTAR_DHT_ROUTE_BACKOFF").then(|| "true".into())
+        let env = |k: &str| match k {
+            "LODESTAR_DHT_UTP" => Some("false".into()),
+            "LODESTAR_DHT_ROUTE_BACKOFF" => Some("true".into()),
+            _ => None,
         };
         let c = Config::load(None, env).unwrap();
-        assert!(c.dht.utp && c.pipeline_config().unwrap().fetch.route_backoff);
+        assert!(!c.dht.utp && c.pipeline_config().unwrap().fetch.route_backoff);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        std::fs::write(&path, "[dht]\nutp = true\nroute_backoff = true\n").unwrap();
+        std::fs::write(&path, "[dht]\nutp = false\nroute_backoff = true\n").unwrap();
         let c = Config::load(Some(&path), no_env).unwrap();
-        assert!(c.dht.utp && c.dht.route_backoff);
+        assert!(!c.dht.utp && c.dht.route_backoff);
         std::fs::write(&path, "[dht]\nutp = 1\n").unwrap();
         assert!(Config::load(Some(&path), no_env).is_err());
         let bad = |k: &str| (k == "LODESTAR_DHT_UTP").then(|| "on".to_string());
@@ -3164,22 +3172,22 @@ mod tests {
     }
 
     #[test]
-    fn responder_hints_is_off_unless_asked_for() {
+    fn responder_hints_is_on_unless_turned_off() {
         let c = Config::load(None, no_env).unwrap();
-        assert!(!c.dht.responder_hints);
-        assert!(!c.dht_config().responder_hints);
-        let env = |k: &str| (k == "LODESTAR_DHT_RESPONDER_HINTS").then(|| "true".to_string());
+        assert!(c.dht.responder_hints);
+        assert!(c.dht_config().responder_hints);
+        let env = |k: &str| (k == "LODESTAR_DHT_RESPONDER_HINTS").then(|| "false".to_string());
         assert!(
-            Config::load(None, env)
+            !Config::load(None, env)
                 .unwrap()
                 .dht_config()
                 .responder_hints
         );
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        std::fs::write(&path, "[dht]\nresponder_hints = true\n").unwrap();
+        std::fs::write(&path, "[dht]\nresponder_hints = false\n").unwrap();
         assert!(
-            Config::load(Some(&path), no_env)
+            !Config::load(Some(&path), no_env)
                 .unwrap()
                 .dht_config()
                 .responder_hints
@@ -3195,23 +3203,24 @@ mod tests {
     }
 
     #[test]
-    fn hint_first_is_off_unless_asked_for() {
+    fn hint_first_is_on_unless_turned_off() {
         let pool = |c: &Config| c.pipeline_config().unwrap().pool;
         let c = Config::load(None, no_env).unwrap();
-        assert!(!c.dht.hint_first);
-        assert!(!c.dht_config().hint_first);
-        assert!(!pool(&c).hint_first);
-        let env = |k: &str| (k == "LODESTAR_DHT_HINT_FIRST").then(|| "true".to_string());
-        let on = Config::load(None, env).unwrap();
-        assert!(on.dht_config().hint_first && pool(&on).hint_first);
-        // It doesn't turn CR-1a-H's switch on, or name sources itself.
-        assert!(!on.dht_config().responder_hints);
-        assert!(pool(&on).hint_sources.is_empty());
+        assert!(c.dht.hint_first);
+        assert!(c.dht_config().hint_first);
+        assert!(pool(&c).hint_first);
+        // It doesn't name sources itself.
+        assert!(pool(&c).hint_sources.is_empty());
+        let env = |k: &str| (k == "LODESTAR_DHT_HINT_FIRST").then(|| "false".to_string());
+        let off = Config::load(None, env).unwrap();
+        assert!(!off.dht_config().hint_first && !pool(&off).hint_first);
+        // CR-1a-H's switch is its own.
+        assert!(off.dht_config().responder_hints);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        std::fs::write(&path, "[dht]\nhint_first = true\n").unwrap();
+        std::fs::write(&path, "[dht]\nhint_first = false\n").unwrap();
         assert!(
-            Config::load(Some(&path), no_env)
+            !Config::load(Some(&path), no_env)
                 .unwrap()
                 .dht_config()
                 .hint_first
@@ -3227,17 +3236,17 @@ mod tests {
     }
 
     #[test]
-    fn soft_timeout_is_off_unless_asked_for() {
+    fn soft_timeout_is_on_unless_turned_off() {
         let c = Config::load(None, no_env).unwrap();
-        assert!(!c.dht.soft_timeout);
-        assert!(!c.dht_config().soft_timeout);
-        let env = |k: &str| (k == "LODESTAR_DHT_SOFT_TIMEOUT").then(|| "true".to_string());
-        assert!(Config::load(None, env).unwrap().dht_config().soft_timeout);
+        assert!(c.dht.soft_timeout);
+        assert!(c.dht_config().soft_timeout);
+        let env = |k: &str| (k == "LODESTAR_DHT_SOFT_TIMEOUT").then(|| "false".to_string());
+        assert!(!Config::load(None, env).unwrap().dht_config().soft_timeout);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        std::fs::write(&path, "[dht]\nsoft_timeout = true\n").unwrap();
+        std::fs::write(&path, "[dht]\nsoft_timeout = false\n").unwrap();
         assert!(
-            Config::load(Some(&path), no_env)
+            !Config::load(Some(&path), no_env)
                 .unwrap()
                 .dht_config()
                 .soft_timeout
@@ -3253,17 +3262,17 @@ mod tests {
     }
 
     #[test]
-    fn lookup_end_is_off_unless_asked_for() {
+    fn lookup_end_is_on_unless_turned_off() {
         let c = Config::load(None, no_env).unwrap();
-        assert!(!c.dht.lookup_end);
-        assert!(!c.dht_config().lookup_end);
-        let env = |k: &str| (k == "LODESTAR_DHT_LOOKUP_END").then(|| "true".to_string());
-        assert!(Config::load(None, env).unwrap().dht_config().lookup_end);
+        assert!(c.dht.lookup_end);
+        assert!(c.dht_config().lookup_end);
+        let env = |k: &str| (k == "LODESTAR_DHT_LOOKUP_END").then(|| "false".to_string());
+        assert!(!Config::load(None, env).unwrap().dht_config().lookup_end);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        std::fs::write(&path, "[dht]\nlookup_end = true\n").unwrap();
+        std::fs::write(&path, "[dht]\nlookup_end = false\n").unwrap();
         assert!(
-            Config::load(Some(&path), no_env)
+            !Config::load(Some(&path), no_env)
                 .unwrap()
                 .dht_config()
                 .lookup_end
@@ -3279,33 +3288,33 @@ mod tests {
     }
 
     #[test]
-    fn preset_slots_is_off_unless_asked_for() {
+    fn preset_slots_is_on_unless_turned_off() {
         let finders = |c: &Config| c.pipeline_config().unwrap().pool.finder_capacity;
         let c = Config::load(None, no_env).unwrap();
-        assert!(!c.dht.preset_slots);
-        assert!(!c.dht_config().preset_slots);
-        assert_eq!(finders(&c), dht::PEER_REQUEST_CAPACITY);
-        let env = |k: &str| (k == "LODESTAR_DHT_PRESET_SLOTS").then(|| "true".to_string());
-        let on = Config::load(None, env).unwrap();
-        assert!(on.dht_config().preset_slots);
+        assert!(c.dht.preset_slots);
+        assert!(c.dht_config().preset_slots);
         // The pool's permits are the DHT's slots, for the start preset.
-        assert_eq!(on.dht_config().peer_slots(), 128);
-        assert_eq!(finders(&on), 128);
+        assert_eq!(c.dht_config().peer_slots(), 128);
+        assert_eq!(finders(&c), 128);
+        let env = |k: &str| (k == "LODESTAR_DHT_PRESET_SLOTS").then(|| "false".to_string());
+        let off = Config::load(None, env).unwrap();
+        assert!(!off.dht_config().preset_slots);
+        assert_eq!(finders(&off), dht::PEER_REQUEST_CAPACITY);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         for (name, slots) in [("low", 32), ("balanced", 128), ("aggressive", 256)] {
-            std::fs::write(
-                &path,
-                format!("[dht]\npreset_slots = true\nintensity = \"{name}\"\n"),
-            )
-            .unwrap();
+            std::fs::write(&path, format!("[dht]\nintensity = \"{name}\"\n")).unwrap();
             let c = Config::load(Some(&path), no_env).unwrap();
             assert!(c.dht_config().preset_slots, "{name}");
             assert_eq!(finders(&c), slots, "{name}");
             assert_eq!(c.dht_config().peer_slots(), slots, "{name}");
         }
         // Off, every preset keeps 32.
-        std::fs::write(&path, "[dht]\nintensity = \"aggressive\"\n").unwrap();
+        std::fs::write(
+            &path,
+            "[dht]\npreset_slots = false\nintensity = \"aggressive\"\n",
+        )
+        .unwrap();
         assert_eq!(
             finders(&Config::load(Some(&path), no_env).unwrap()),
             dht::PEER_REQUEST_CAPACITY
@@ -3321,17 +3330,17 @@ mod tests {
     }
 
     #[test]
-    fn streaming_peers_is_off_unless_asked_for() {
+    fn streaming_peers_is_on_unless_turned_off() {
         let pool = |c: &Config| c.pipeline_config().unwrap().pool;
         let c = Config::load(None, no_env).unwrap();
-        assert!(!c.dht.streaming_peers);
-        assert!(!pool(&c).streaming_peers);
-        let env = |k: &str| (k == "LODESTAR_DHT_STREAMING_PEERS").then(|| "true".to_string());
-        assert!(pool(&Config::load(None, env).unwrap()).streaming_peers);
+        assert!(c.dht.streaming_peers);
+        assert!(pool(&c).streaming_peers);
+        let env = |k: &str| (k == "LODESTAR_DHT_STREAMING_PEERS").then(|| "false".to_string());
+        assert!(!pool(&Config::load(None, env).unwrap()).streaming_peers);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        std::fs::write(&path, "[dht]\nstreaming_peers = true\n").unwrap();
-        assert!(pool(&Config::load(Some(&path), no_env).unwrap()).streaming_peers);
+        std::fs::write(&path, "[dht]\nstreaming_peers = false\n").unwrap();
+        assert!(!pool(&Config::load(Some(&path), no_env).unwrap()).streaming_peers);
         std::fs::write(&path, "[dht]\nstreaming_peers = 1\n").unwrap();
         assert!(Config::load(Some(&path), no_env).is_err());
         assert!(
@@ -3343,19 +3352,22 @@ mod tests {
     }
 
     #[test]
-    fn coordinated_admission_is_off_unless_asked_for() {
+    fn coordinated_admission_is_on_unless_turned_off() {
         let pool = |c: &Config| c.pipeline_config().unwrap().pool;
         let c = Config::load(None, no_env).unwrap();
-        assert!(!c.dht.coordinated_admission);
-        assert!(!pool(&c).coordinated_admission);
-        let env = |k: &str| (k == "LODESTAR_DHT_COORDINATED_ADMISSION").then(|| "true".to_string());
-        let on = pool(&Config::load(None, env).unwrap());
-        assert!(on.coordinated_admission);
-        assert_eq!(on.finder_capacity, dht::PEER_REQUEST_CAPACITY);
+        assert!(c.dht.coordinated_admission);
+        assert!(pool(&c).coordinated_admission);
+        assert_eq!(
+            pool(&c).finder_capacity,
+            dht::Intensity::Balanced.peer_slots()
+        );
+        let env =
+            |k: &str| (k == "LODESTAR_DHT_COORDINATED_ADMISSION").then(|| "false".to_string());
+        assert!(!pool(&Config::load(None, env).unwrap()).coordinated_admission);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        std::fs::write(&path, "[dht]\ncoordinated_admission = true\n").unwrap();
-        assert!(pool(&Config::load(Some(&path), no_env).unwrap()).coordinated_admission);
+        std::fs::write(&path, "[dht]\ncoordinated_admission = false\n").unwrap();
+        assert!(!pool(&Config::load(Some(&path), no_env).unwrap()).coordinated_admission);
         assert!(
             Config::load(None, |k: &str| {
                 (k == "LODESTAR_DHT_COORDINATED_ADMISSION").then(|| "maybe".to_string())

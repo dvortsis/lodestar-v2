@@ -35,7 +35,7 @@ fn metrics_report_each_switch_as_the_process_resolved_it() {
     let witness = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("config.toml"),
-        "[scrape]\ntrackers = [\"udp://127.0.0.1:9\"]\n\n[dht]\ntarget_prefixes = true\nutp = false\n",
+        "[scrape]\ntrackers = [\"udp://127.0.0.1:9\"]\n\n[dht]\ntarget_prefixes = false\nutp = false\n",
     )
     .unwrap();
     let mut serve = Serve(
@@ -92,9 +92,9 @@ fn metrics_report_each_switch_as_the_process_resolved_it() {
         "lodestar_dht_switch{switch=\"utp\"} 1",
         "lodestar_dht_switch{switch=\"safe_restart\"} 0",
         // The file.
-        "lodestar_dht_switch{switch=\"target_prefixes\"} 1",
+        "lodestar_dht_switch{switch=\"target_prefixes\"} 0",
         // Compiled defaults.
-        "lodestar_dht_switch{switch=\"coordinated_admission\"} 0",
+        "lodestar_dht_switch{switch=\"coordinated_admission\"} 1",
         "lodestar_dht_switch{switch=\"route_backoff\"} 0",
     ] {
         assert!(

@@ -233,6 +233,56 @@ fn get_set_reset_round_trip() {
     says(&out, "nothing changed");
 }
 
+/// Nothing reads the two transport settings, so no answer may promise that
+/// a change applies: each says that the value is only saved, and what
+/// decides instead.
+#[test]
+fn the_unused_transport_settings_say_so() {
+    let data = Data::new();
+    let honest = |args: &[&str]| {
+        let out = data.run(args);
+        status(&out, 0);
+        for what in [
+            "only saved",
+            "nothing uses",
+            "[dht] utp",
+            "LODESTAR_DHT_UTP",
+        ] {
+            says(&out, what);
+        }
+        assert!(!text(&out).contains("next start"), "{}", text(&out));
+        out
+    };
+    for (name, value) in [("utp", "false"), ("fallback_to_tcp", "false")] {
+        let at = format!("transport.{name}");
+        honest(&["get", &at]);
+        let out = honest(&["set", &at, value]);
+        says(&out, &format!("Saved {at} = {value}."));
+        assert_eq!(
+            data.saved(&format!("settings.{at}")).as_deref(),
+            Some(value)
+        );
+        // Saved already, and then listed.
+        honest(&["set", &at, value]);
+        says(&honest(&["get", &at]), "source: saved");
+        let out = honest(&["get", "transport"]);
+        let line = text(&out)
+            .lines()
+            .find(|l| l.starts_with(&at))
+            .expect("listed")
+            .to_string();
+        assert!(
+            line.contains("[saved]  (only saved, nothing uses it"),
+            "{line}"
+        );
+        honest(&["reset", &at]);
+    }
+    // Every other setting keeps its own line.
+    let out = data.run(&["set", "network.http_bind", "127.0.0.1:9321"]);
+    says(&out, "It applies at the next start.");
+    assert!(!text(&out).contains("only saved"), "{}", text(&out));
+}
+
 /// Moving a secret's server resets the saved secret, as the API does,
 /// and the command says so.
 #[test]

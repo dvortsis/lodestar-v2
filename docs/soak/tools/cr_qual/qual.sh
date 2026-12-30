@@ -185,7 +185,7 @@ CHECK_VERDICT='def among($names): if type == "array" then . as $seen | $names[] 
   else error("no list") end;
 [(if (.invalid | index("rehearsal")) != null then empty else "not_a_rehearsal" end), (if .lines == null then "no_lines" else empty end),
   (.invalid | among(["other_version", "run_record_unusable", "wrong_image", "wrong_commit", "records_dont_match",
-    "settings_not_confirmed", "evidence_unreadable", "evidence_unforeseen"])),
+    "settings_not_confirmed", "settings_from_outside", "evidence_unreadable", "evidence_unforeseen"])),
   (.failed_checks | among(["declared_preset", "declared_switches", "safe_restart_on", "preset_stayed_declared",
     "switches_stayed_declared", "effective_switches_recorded", "configuration_identity_recorded", "declaration_entry_found",
     "witness_host_mounted_outside_data_dir", "host_checklist_complete", "ntp_synchronized", "required_series_present"]))

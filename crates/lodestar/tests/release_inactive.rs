@@ -1,7 +1,9 @@
-//! What a default install must leave off (the 0.6.0 feature manifest,
-//! `docs/plan/2026-12-22-sec-release-manifest.md` §3), as the real binary
-//! reports it with no config file: the crawler switches, remote workers
-//! and automatic updates. The sources are `webhooks_e2e.rs`'s
+//! What a default install crawls with, and what it must leave off, as the
+//! real binary reports it with no config file and no crawler setting in the
+//! environment: the preset and the switches G-cr-qual qualified (CR-COMB,
+//! `docs/plan/2026-11-27-revised-path-to-100.md` §6.5 step 4), and no
+//! remote workers and no automatic updates (the 0.6.0 feature manifest,
+//! `docs/plan/2026-12-22-sec-release-manifest.md` §3). The sources are `webhooks_e2e.rs`'s
 //! `the_binary_registers_only_its_four_sources` and `consent_gate.rs`;
 //! adult enrichment and the verification cursor are `release_defaults.rs`.
 //!
@@ -17,6 +19,25 @@ mod common;
 mod session;
 
 const DEADLINE: Duration = Duration::from_secs(60);
+
+/// Each switch as the passed run had it in effect (`SWITCHES` in
+/// `docs/soak/tools/cr_qual/verdict.py`). Another value needs a fresh
+/// qualification run.
+const QUALIFIED: [(&str, &str); 13] = [
+    ("coordinated_admission", "1"),
+    ("hint_first", "1"),
+    ("lookup_end", "1"),
+    ("preset_slots", "1"),
+    ("responder_hints", "1"),
+    ("route_backoff", "0"),
+    ("safe_restart", "1"),
+    ("sample_backoff_escalate", "1"),
+    ("sampler_cooldown_split", "1"),
+    ("soft_timeout", "1"),
+    ("streaming_peers", "1"),
+    ("target_prefixes", "1"),
+    ("utp", "1"),
+];
 
 struct Serve(Child);
 
@@ -57,7 +78,7 @@ fn ok(port: u16, head: &str) -> (String, String) {
 }
 
 #[test]
-fn a_default_install_leaves_the_later_features_off() {
+fn a_default_install_crawls_as_qualified_and_leaves_the_rest_off() {
     let dir = tempfile::tempdir().unwrap();
     // The runner's own environment mustn't decide a default.
     let mut command = Command::new(env!("CARGO_BIN_EXE_lodestar"));
@@ -104,21 +125,15 @@ fn a_default_install_leaves_the_later_features_off() {
     }
     let (port, token) = (port.unwrap(), token.unwrap());
 
-    // Every crawler switch, by name: only safe restart is on.
+    // The 12 crawler switches and safe restart, by name.
     let (_, metrics) = ok(port, "GET /metrics HTTP/1.0");
-    let mut on = Vec::new();
-    let mut count = 0;
-    for line in metrics.lines() {
-        if let Some(rest) = line.strip_prefix("lodestar_dht_switch{switch=\"") {
-            let (name, value) = rest.split_once("\"} ").unwrap();
-            count += 1;
-            if value != "0" {
-                on.push(name);
-            }
-        }
-    }
-    assert_eq!(count, 13, "{metrics}");
-    assert_eq!(on, ["safe_restart"]);
+    let mut switches: Vec<_> = metrics
+        .lines()
+        .filter_map(|l| l.strip_prefix("lodestar_dht_switch{switch=\""))
+        .map(|rest| rest.split_once("\"} ").unwrap())
+        .collect();
+    switches.sort_unstable();
+    assert_eq!(switches, QUALIFIED, "{metrics}");
 
     let (head, body) = request(
         port,
@@ -136,6 +151,11 @@ fn a_default_install_leaves_the_later_features_off() {
         serde_json::from_str(&body).unwrap_or_else(|e| panic!("{path}: {e}: {body}"))
     };
 
+    // The preset, from the program itself.
+    let crawler = get("/api/v1/settings/crawler");
+    let intensity = &crawler["fields"]["intensity"];
+    assert_eq!(intensity["value"], "balanced", "{crawler}");
+    assert_eq!(intensity["source"], "default", "{crawler}");
     // Remote workers: not allowed, none joined.
     let workers = get("/api/v1/workers");
     assert_eq!(workers["allowed"], false, "{workers}");

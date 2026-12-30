@@ -26,6 +26,9 @@ mod session;
 const DEADLINE: Duration = Duration::from_secs(30);
 /// The DHT's `pipeline.dht_started` line: logged once it has bound.
 const DHT_STARTED: &str = "pipeline.dht_started";
+/// Logged once the DHT knows its earlier state, about a second after
+/// [`DHT_STARTED`]. A stop before it can leave `dht-state.bin` unwritten.
+const DHT_CHECKED: &str = "dht.restart_check";
 
 fn request(port: u16, head: &str, body: &str) -> Option<String> {
     let mut s = TcpStream::connect(("127.0.0.1", port)).ok()?;
@@ -450,6 +453,9 @@ fn the_crawler_waits_for_setup_across_a_restart_then_starts() {
             .contains(r#""crawler":{"paused":false,"reason":null}"#)
             .then_some(())
     });
+    until("the DHT's restart check", || {
+        server.log().contains(DHT_CHECKED).then_some(())
+    });
     server.stop();
     assert!(dir.path().join("dht-state.bin").exists());
 
@@ -476,7 +482,12 @@ fn a_pause_the_user_chose_stays_after_setup() {
     let cookie = server.setup();
     let paused = server.post("/api/v1/crawler/pause", &cookie);
     assert!(paused.starts_with("HTTP/1.0 200"), "{paused}");
+    // The proof that this folder has crawled is saved from here on.
+    until("the DHT's restart check", || {
+        server.log().contains(DHT_CHECKED).then_some(())
+    });
     server.stop();
+    assert!(dir.path().join("dht-state.bin").exists());
     // …then the password reset (`auth.json` removed): held for setup
     // again (a paused DHT still binds, so a node that ran would show), but
     // not for the question, since this folder has crawled…

@@ -67,7 +67,7 @@ A slower computer takes longer. Memory peaked at about 7.2 GiB at 10 million, mu
 
 | Feature | Kept off by | Acceptance |
 |---|---|---|
-| The 12 crawler switches | defaults in `crates/lodestar/src/config.rs` | `crates/lodestar/tests/release_inactive.rs::a_default_install_leaves_the_later_features_off` |
+| The 12 crawler switches | defaults in `crates/lodestar/src/config.rs` | `crates/lodestar/tests/release_inactive.rs::a_default_install_crawls_as_qualified_and_leaves_the_rest_off` (its name since CR-COMB, which turns 11 of the 12 on for 1.0) |
 | Update checks and automatic installs | `updates.mode = off` | the same test |
 | The torrent cache, and Prowlarr or Jackett | the consent gate refuses both | `crates/lodestar/tests/consent_gate.rs` |
 | Sonarr and Radarr webhooks | off; a user can turn them on, as intended | `crates/lodestar/tests/webhooks_e2e.rs::the_binary_registers_only_its_four_sources` |

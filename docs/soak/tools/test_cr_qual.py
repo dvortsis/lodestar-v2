@@ -3354,6 +3354,7 @@ class ScriptTests(unittest.TestCase):
         hidden = f"198.51.100.9 {self.tmp}"  # run_it looks for both in what's printed
         for change, said in (({"failed_checks": ["declared_switches", "utp_evidence"]}, ["saw check_verdict: declared_switches"]),
                              ({"invalid": ["rehearsal", "wrong_image", hidden]}, ["saw check_verdict: wrong_image"]),
+                             ({"invalid": ["rehearsal", "settings_from_outside"]}, ["saw check_verdict: settings_from_outside"]),
                              ({"invalid": ["segment_void"]}, ["saw check_verdict: not_a_rehearsal"]),
                              ({"lines": None}, ["saw check_verdict: no_lines"]),
                              ({"invalid": None}, ["saw check_verdict: report_unreadable"]),

@@ -304,8 +304,9 @@ bridge mode on Docker/Unraid IPv6 needs host networking or a v6-enabled
 network.
 
 ### 4.5 Home routers and connection tracking
-The crawler opens hundreds of short outbound TCP connections at once
-(about 400 at `balanced`, about 1000 at `aggressive`). It also asks other
+The crawler opens hundreds of short outbound connections at once
+(about 400 at `balanced`, about 1000 at `aggressive`), over TCP and, newer
+than v0.6.1, over UDP from the DHT's port (uTP). It also asks other
 BitTorrent users questions over UDP: up to 50 a second at `low`, 250 at
 `balanced` (200 up to v0.6.1) and 1000 at `aggressive`, most of them to a
 different address. A router often remembers each address for 30 seconds or
@@ -314,6 +315,12 @@ routers have small connection-tracking tables. When one fills, the whole
 household's network gets slow or drops connections. Start at `low`, raise the intensity
 step by step, and watch the router's connection count. The VPN variant avoids
 this on the home side because the tunnel carries the load.
+
+**To turn uTP off** (after v0.6.1 it's on by default), set
+`LODESTAR_DHT_UTP=false`, or `utp = false` under `[dht]` in `config.toml`, and
+restart Lodestar. It then fetches over TCP only. The variable wins over the
+file. `lodestar settings set transport.utp false` doesn't do it: that value is
+only saved, and nothing uses it.
 
 ## 5. Unraid Storage
 
