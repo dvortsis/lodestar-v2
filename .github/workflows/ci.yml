@@ -1271,9 +1271,12 @@ jobs:
       # cargo-deny finds the root deny.toml from here too, so the same rules apply.
       - run: cargo deny --manifest-path fuzz/Cargo.toml --locked check advisories
 
-  # The Windows collector's own fault-injection test: PID reuse, bounded
-  # retries, safe binds. The rehearsal script needs a real crawler and stays
-  # on the owner's PC.
+  # The Windows collector's own test: PID reuse, bounded retries, safe binds,
+  # the limits by build, the upgrade and uninstall records. Then the attached
+  # service from start to verdict: sound runs, and several that must stop, with
+  # the clock, Windows and Lodestar replaced (test_cr0_rehearsal.ps1
+  # -ServiceOnly). The rehearsal's other cases run by hand; a real service and
+  # a real Lodestar meet the collector only on the owner's PC.
   soak-collector-windows:
     name: soak collector (Windows)
     # HEAVY: on a push to main, one group per job across runs. A newer merge
