@@ -4077,10 +4077,10 @@ mod tests {
         std::fs::write(updates.join(super::super::msi::RESULT), a.to_string()).unwrap();
     }
 
-    /// The next start: this notifier gone (its lock with it), a new one.
-    /// What it handed over goes too: its task that waits for the helper's
-    /// answer ends with the process, and here it would outlive the handle and
-    /// tell what the new one tells.
+    /// The next start: this notifier gone (its lock with it, but for a task
+    /// that waits for the helper's answer), a new one. What it handed over
+    /// goes too: a process takes that task with it, and here it would outlive
+    /// the handle and tell what the new one tells.
     fn restart(e: &mut Env) {
         *lock(&e.n().inner.handed) = None;
         e.n = None;
