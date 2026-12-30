@@ -1114,7 +1114,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
        - **What it changes:** §2.107 item 66 had the crawler first re-measured on the release candidate. Now the defaults are qualified first, and the cut waits for them. G-v1-crawler on the release candidate still stands.
        - **A second DHT run on testerbox:** it comes beside the one recovery-rate run the owner allowed on 2026-12-19 (`docs/decisions/2026-12-19-X-import-recovery-sheet.md`).
        - **Runner's reading:**
-         - G-cr-qual is the run, and CR-COMB makes the preset it qualifies the default.
+         - G-cr-qual is the run, and CR-COMB makes the preset it qualifies the default. *It passed on 2026-12-30, and the owner accepted it (§2.148).*
          - The run passes with a net mean of at least 100 a minute, no hour under 70, §2.115's two latency lines, and a memory slope whose upper bound is at most 2.0 MiB/h.
          - If the mean is 85 to 100, Aggressive runs alone for 24 h. If both are under 85, the choice to ship or hold comes to the owner before the cut.
          - testerbox is a physical machine, so round 1's CPU steal limit doesn't apply. CPU contention is recorded instead.
@@ -1261,6 +1261,16 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
       - The role passed at 2026-12-29T15:52Z. Agent Runner's session is "the runner" wherever `CLAUDE.md`, `runner/README.md`, `runner/standards.md` and this file say so: it merges, and keeps the records, `runner-state` and testerbox. This replaces §2.143's first point.
       - Duet's session finishes the four slices it had open: X-cut-ready (#1868), X-win-soak-limits (#1869), X-v07-gates (#1870) and CR-COMB. Each slot goes to the runner when its slice merges. After the last one, Duet pauses.
     - **Unchanged:** at most six build sessions (§2.143), tests at any hour (§2.144), fail early (§2.145), and only the runner merges (§2.22).
+
+148. **The crawl test of 2026-12-30 counts** (owner, 2026-12-30T19:14Z, in Agent Runner's session: "Accept the crawl test").
+    - **What the owner had been told:** G-cr-qual-4 passed. Two changes, #1865 and #1872, came into `main` after its commit, and parts of #1872 can run during a crawl. The runner had judged that they don't change the result. The other choice was a second run of about 38 hours.
+    - **What changes:** this one run qualifies 1.0's crawler defaults (§2.123), although CR-COMB's image isn't the qualified commit with only the defaults changed. The reasons are in `docs/decisions/2026-12-29-CR-COMB.md`.
+    - **Unchanged:** the rule for any later run, and the release candidate's own 24 hours (G-v1-crawler).
+
+149. **The bitmagnet comparison counts only each system's own memory** (owner, 2026-12-30T21:09Z, in Agent Runner's session, asked "Which memory figure should decide the bitmagnet comparison?": "Own memory only").
+    - **What the owner had been told:** this counts what each program holds for itself, as §2.146 does for the 1 GB limit. The other choice also counts the loaded parts of each program's files. It leaves out the files that bitmagnet's database keeps in memory, so it works against Lodestar.
+    - **What changes:** G-v1-vs-bitmagnet's memory row goes by `held`, own and shared memory. It went by all memory in use (`pss`), which is still measured and reported for both. *The runner's reading:* shared memory counts as a program's own, as in §2.146, so what bitmagnet's database reserves for itself is in its figure. No figure of the comparison existed yet.
+    - **Unchanged:** Lodestar's higher turn is still held against bitmagnet's lower one.
 
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.

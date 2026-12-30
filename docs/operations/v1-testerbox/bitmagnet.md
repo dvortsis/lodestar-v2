@@ -178,7 +178,7 @@ sh "$C/hold.sh" 24 && sh "$C/step.sh" copy serve bitmagnet compact
 
 **PostgreSQL's own upkeep (autovacuum) is off, and bitmagnet loses nothing by it.** It would write in the middle of Lodestar's import, which then stops. `compact` does the same work in full, and afterwards bitmagnet only answers searches, which change nothing. So its statistics and page marks are as good as autovacuum would leave them.
 
-**`fail shut_down`** means that the zip was made while its server ran, or after a crash. PostgreSQL can often repair that by itself. Tell the runner; with the runner's word, `clean-all`, add the line `UNCLEAN_OK=1` to `$C/config` and start again. The two counts in `serve` then show whether the data is whole.
+**`fail shut_down`** means that the zip was made while its server ran, or after a crash. PostgreSQL can often repair that by itself. Tell the runner; with the runner's word, `clean-all`, add the line `UNCLEAN_OK=1` to `$C/config` and start this step again. (This happened on 2026-12-30: the zip is from a running server.) The two counts in `serve` then show whether the data is whole.
 
 `fail unchanged` means that bitmagnet changed what Lodestar will import. Stop: the two systems wouldn't hold the same torrents.
 
@@ -272,8 +272,8 @@ docker start bitmagnet-restore bitmagnet-restore-a
 The rules were fixed before any run. A change to one is made in a pull request before the candidate's day, never after its figures exist.
 - **Valid:** all four turns ran in order on one day with no stop. A set that ran out of time still counts, with what wasn't asked as errors.
 - **Speed:** p95 of the searches, with 1 client and with 4: Lodestar's worse turn against bitmagnet's better one. Only kinds of query count where both systems find something equally often (within 10 percentage points). With fewer than 3 of 5 such kinds, the owner decides that row.
-- **Memory:** two peaks, each of them Lodestar's higher turn against bitmagnet's lower one. **One gates and the other is reported:** `MEMORY_GATE` in `cmp.py` names it, and so do the `memory` lines at the end of `turns.log` and `memory_gate` in `compare.json`.
-  - **`pss`:** all the memory the processes use, with the parts of their files that are loaded. PostgreSQL's page cache isn't counted, so this leans against Lodestar.
+- **Memory:** two peaks, each of them Lodestar's higher turn against bitmagnet's lower one. **`held` gates and `pss` is reported** (owner, `docs/owner-decisions.md` §2.149). `MEMORY_GATE` in `cmp.py` says so, and so do the `memory` lines at the end of `turns.log` and `memory_gate` in `compare.json`.
   - **`held`:** only their own and shared memory, which the system can't take back.
+  - **`pss`:** all the memory the processes use, with the parts of their files that are loaded. PostgreSQL's page cache isn't counted, so this leans against Lodestar.
 - **Storage:** each system's whole data folder divided by the torrents in it.
 - **Search quality,** reported only: the 200 torrents are the first in a fixed random order that Lodestar shows by default and whose name has at least two words. The query is the name's first four words and its first year. How many had to be passed over is in the same file.

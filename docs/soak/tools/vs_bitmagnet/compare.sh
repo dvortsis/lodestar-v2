@@ -338,6 +338,7 @@ clean-all)  # everything but the results and the logs
   docker rm -f cmp-lodestar cmp-bitmagnet cmp-postgres cmp-import cmp-vacuum >/dev/null
   docker volume rm cmp-socket cmp-secrets >/dev/null
   rm -rf -- "${C:?}/lodestar" "${C:?}/postgres" "${C:?}/private" "${C:?}/secret" "${C:?}/done"
+  rmdir -- "$C/results" 2>/dev/null  # only an empty one, which would stop the next `copy`
   rm -f -- "$C/original.list" "$C/original.now"  # last: a clean-up that was cut short can run again
   none_left || die cleaned
   ok clean-all

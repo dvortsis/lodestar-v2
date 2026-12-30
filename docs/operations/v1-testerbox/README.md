@@ -36,7 +36,7 @@ Lodestar has to beat bitmagnet in each. The rules for reading them are [in its s
 | Number | Lodestar's value is | Gate | Source |
 |---|---|---|---|
 | Search, p95 with 1 client and with 4 | lower | G-v1-vs-bitmagnet | `docs/owner-decisions.md` §2.85 D13 B; plan `2026-11-26-fastest-1.0-proposal.md` §4.8 |
-| Peak memory under search load | lower | G-v1-vs-bitmagnet | `docs/owner-decisions.md` §2.123 |
+| Peak memory under search load, each system's own memory only | lower | G-v1-vs-bitmagnet | `docs/owner-decisions.md` §2.123, §2.149 |
 | Bytes on disk for each torrent | lower | G-v1-vs-bitmagnet | §4.8, as above |
 | 200 known torrents found first, in the first 5, in the first 10 | reported, no limit | G-v1-relevance | runner, 2026-12-25 |
 

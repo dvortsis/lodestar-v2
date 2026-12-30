@@ -133,7 +133,7 @@ class Verdict(unittest.TestCase):
                 self.assertEqual(self.said[-2:], [
                     f"memory pss (all in use), {words[0]}: lodestar higher 950.0 MiB, bitmagnet lower 700.0 MiB",
                     f"memory held (own and shared only), {words[1]}: lodestar higher 410.0 MiB, bitmagnet lower 600.0 MiB"])
-        self.assertIn(c.MEMORY_GATE, c.MEMORY)
+        self.assertEqual(c.MEMORY_GATE, "held")  # the owner's choice, owner-decisions §2.149
 
     def test_a_turn_tells_both_memory_peaks(self):
         system = mock.Mock()
@@ -503,7 +503,7 @@ class Guards(unittest.TestCase):
             said = self.lines("copy")
             self.assertIn(f"count shut_down_cleanly {want}\n", said)
             self.assertTrue(said.endswith("ok copy\n" if want == "1" else "fail shut_down\n"), said)
-            self.clear()
+            self.assertEqual(self.step("clean-all"), "ok clean-all")  # all that a second try needs
             with open(self.work / "config", "a") as f:
                 f.write("UNCLEAN_OK=1\n")
             self.assertEqual(self.step("copy"), "ok copy")
