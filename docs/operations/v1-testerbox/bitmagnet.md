@@ -157,7 +157,7 @@ printf '%s=%q\n' ORIGINAL "$ORIGINAL" LI "$LI" BI "$BI" COMMIT "$COMMIT" BESIDE 
 
 - **The two restore containers stay stopped, also after the comparison,** with their folders kept: this sheet never starts them again. The runs that follow need the memory. The 50M import, which can still come in 1.0.x, reads both; its own steps start them. They go only on the runner's word.
 - **The steps that measure refuse to start** beside any other running container (`fail others_run`). The VPN's may stay: it's idle.
-- **bitmagnet v0.10.1 fits the data,** which v0.10.0 wrote. It adds one step of its own to the database at its first start (`schema_before 19`, `schema_after 20`).
+- **bitmagnet v0.10.1 fits the data,** and adds nothing to the database at its first start: `schema_before` and `schema_after` both read 21 (testerbox, 2026-12-30). A development build of bitmagnet (its branch `next`) ran on this data last. It has the same steps 1 to 20 as v0.10.1, and one more that only adds tables for logins.
 
 **In every new shell** first: `. /opt/lodestar-cmp/names && echo loaded`.
 
