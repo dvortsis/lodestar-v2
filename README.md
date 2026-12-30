@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="brand/source/logos/horizontal_dark_transparent.png">
     <source media="(prefers-color-scheme: light)" srcset="brand/source/logos/horizontal_light_transparent.png">
-    <img src="brand/source/logos/horizontal_light_transparent.png" alt="Lodestar horizontal logo" width="420">
+    <img src="brand/source/logos/horizontal_light_transparent.png" alt="Lodestar: every node is a new discovery" width="420">
   </picture>
 </p>
 

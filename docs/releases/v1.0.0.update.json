@@ -1,0 +1,9 @@
+{
+  "level": "major",
+  "security": true,
+  "manual_steps": false,
+  "min_from": "0.6.0",
+  "migrates": true,
+  "reindex": true,
+  "reindex_bytes": 11743500000
+}
