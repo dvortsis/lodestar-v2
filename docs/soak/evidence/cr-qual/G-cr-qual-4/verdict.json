@@ -1,0 +1,162 @@
+{
+  "commit": "69618c90d7d6ececc7efc10bd59f0d8bc55a4e77",
+  "entry_id": "G-cr-qual-4",
+  "exit_code": 0,
+  "failed_checks": [],
+  "headline": "PASS, p95 line not exercised",
+  "health_checks": {
+    "failed": 0,
+    "readings": 2218,
+    "share": 0.0
+  },
+  "hourly_net_per_min": [
+    146.87933425797502,
+    139.44857428159327,
+    140.13979031452823,
+    133.45352675228133,
+    126.87283317154348,
+    124.29688800133141,
+    127.13909305228124,
+    127.92477949742049,
+    141.19605014978376,
+    135.5080302904217,
+    127.58863847911336,
+    123.65472095861519,
+    126.97620236312218,
+    123.38501650348088,
+    115.38013480154208,
+    114.4513480528127,
+    121.17160846531486,
+    124.82942253286757,
+    122.6955074875208,
+    117.90974398801755,
+    115.39357630221353,
+    122.27800970326035,
+    120.85517011895888,
+    117.2339186152948
+  ],
+  "image_id": "sha256:40027ce8b577bcc0e51991b8ad763149ed50a4c1133e797dfd9a89874ee375b4",
+  "invalid": [],
+  "judged_at_step": 5,
+  "kind": "cr_qual_verdict",
+  "leak_tests": {
+    "first": "pass",
+    "second": "pass",
+    "second_retest": "missing"
+  },
+  "lines": {
+    "mean": {
+      "limit": 100.0,
+      "status": "met",
+      "value": 126.52962028129112
+    },
+    "memory_slope": {
+      "limit": 2.0,
+      "lower_bound": 0.5868920646087865,
+      "slope": 0.7585382891148331,
+      "status": "met",
+      "value": 0.9301845136208797
+    },
+    "p50_backlog": {
+      "coverage": 1.0,
+      "dropped": 0.0,
+      "limit": 120,
+      "samples": 182446.0,
+      "share": 0.5,
+      "status": "met",
+      "value": 30
+    },
+    "p95_clear": {
+      "coverage": null,
+      "dropped": 0.0,
+      "limit": 600,
+      "samples": 0.0,
+      "share": 0.95,
+      "status": "not_exercised",
+      "value": null
+    },
+    "worst_hour": {
+      "hours_under": 0,
+      "limit": 70.0,
+      "status": "met",
+      "value": 114.4513480528127
+    }
+  },
+  "lines_judged": true,
+  "lodestar_failure": null,
+  "memory_context": {
+    "after_24": {
+      "lowest_hour": 105.06199206723427,
+      "stored_per_min": 110.26884395940144
+    },
+    "hours_12_to_24": {
+      "lower_bound": 0.9494901506169022,
+      "slope": 1.4399283332571828,
+      "upper_bound": 1.9303665158974634
+    },
+    "hours_to": 36,
+    "mib_per_1000_stored": 0.1107421362034314,
+    "mib_per_1000_stored_ci95": [
+      0.08580816262205503,
+      0.13567610978480776
+    ],
+    "slope_from_time_alone": -6.011687002668075,
+    "stored_per_hour": 6880.3572876107855
+  },
+  "next": "promote_balanced",
+  "notes": [
+    "first_reading_after_first_torrents"
+  ],
+  "notice_version": 7,
+  "other_version": null,
+  "preset": "balanced",
+  "resources": {
+    "host": {
+      "coverage": 1.0,
+      "cpu_mean": 0.0871,
+      "cpu_p95": 0.1369,
+      "cpu_p95_by_hour": [
+        0.1834,
+        0.1107,
+        0.1115,
+        0.1104,
+        0.1112,
+        0.1119,
+        0.1083,
+        0.1151,
+        0.1385,
+        0.1346,
+        0.1177,
+        0.1412,
+        0.1188,
+        0.1137,
+        0.1194,
+        0.1238,
+        0.1244,
+        0.144,
+        0.1405,
+        0.1193,
+        0.1239,
+        0.1399,
+        0.1352,
+        0.1736
+      ],
+      "disk_write_p99_ms": 0.693,
+      "logical_cpus": 4,
+      "steal_p95": 0.0
+    },
+    "lodestar_cpu_cores_mean": 0.2649301125928292,
+    "lodestar_peak_private_mib": 525.4
+  },
+  "schema": 1,
+  "security_findings": [],
+  "stopped_early": null,
+  "tools_commit": "69618c90d7d6ececc7efc10bd59f0d8bc55a4e77",
+  "verdict": "PASS",
+  "vpn_pauses": {
+    "count": 0,
+    "longest_seconds": 0
+  },
+  "window_end_utc": "2026-12-30T06:17:35.067126Z",
+  "window_start_utc": "2026-12-29T06:17:26.367126Z"
+}
