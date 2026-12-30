@@ -759,6 +759,7 @@ placement:
   - X-flake-companion-start
   - X-flake-torrent-cache-promoted
   - X-flake-peer-check-port
+  - X-flake-rollback-restart
   - X-flake-insights-table-toggle
   - X-flake-axe-fade
   - X-flake-drawer-slide

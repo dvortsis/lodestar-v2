@@ -4078,7 +4078,11 @@ mod tests {
     }
 
     /// The next start: this notifier gone (its lock with it), a new one.
+    /// What it handed over goes too: its task that waits for the helper's
+    /// answer ends with the process, and here it would outlive the handle and
+    /// tell what the new one tells.
     fn restart(e: &mut Env) {
+        *lock(&e.n().inner.handed) = None;
         e.n = None;
         e.n = Some(e.open(InstallKind::Msi));
     }
