@@ -32,7 +32,7 @@ Status as of `main` at `6d182769` (2026-12-22T03:27Z). This is a snapshot and go
 | **Imports** | The 1M and 10M imports and the 10M rebuild passed on testerbox | The 50M import's second run ended on 2026-12-22 (`docs/operations/imports/pilots/50m/RESULTS.md`); then CR-3. Neither gates 1.0 |
 | **v0.7 / M7** | Everything kept for 1.0 is merged | The tails moved to 1.1 (§2.93) |
 | **v0.8** | The five parser slices are merged and ship switched off | The rest is in 1.1 (§2.93) |
-| **M8 hardening** | M8-CI, M8-DR, M8-PERF-2, M8-PERF-2b, M8-DOC-3a-3 and the chaos tests are merged | The 10M benchmark's misses (§0.9), M8-DOC-3b-5 and M8-DOC-4 |
+| **M8 hardening** | M8-CI, M8-DR, M8-PERF-2, M8-PERF-2b, M8-DOC-3a-3 and the chaos tests are merged | M8-DOC-3b-5 and M8-DOC-4 |
 | **Held security fixes** | Every blocking one is merged | The important ones without a merged fix: `R-v1-cut` in `runner/slices.yaml` and `docs/gates/v1/security/early-check.md` have the list |
 | **1.0 release candidate and gates** | Not cut; none of its gates has run | §0.9 |
 

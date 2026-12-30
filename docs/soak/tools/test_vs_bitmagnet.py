@@ -503,7 +503,7 @@ class Guards(unittest.TestCase):
             said = self.lines("copy")
             self.assertIn(f"count shut_down_cleanly {want}\n", said)
             self.assertTrue(said.endswith("ok copy\n" if want == "1" else "fail shut_down\n"), said)
-            self.clear()
+            self.assertEqual(self.step("clean-all"), "ok clean-all")  # all that a second try needs
             with open(self.work / "config", "a") as f:
                 f.write("UNCLEAN_OK=1\n")
             self.assertEqual(self.step("copy"), "ok copy")

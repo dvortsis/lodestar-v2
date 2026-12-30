@@ -1269,7 +1269,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
 
 149. **The bitmagnet comparison counts only each system's own memory** (owner, 2026-12-30T21:09Z, in Agent Runner's session, asked "Which memory figure should decide the bitmagnet comparison?": "Own memory only").
     - **What the owner had been told:** this counts what each program holds for itself, as §2.146 does for the 1 GB limit. The other choice also counts the loaded parts of each program's files. It leaves out the files that bitmagnet's database keeps in memory, so it works against Lodestar.
-    - **What changes:** G-v1-vs-bitmagnet's memory row goes by `held`, own and shared memory. It went by all memory in use (`pss`), which is still measured and reported for both. No figure of the comparison existed yet.
+    - **What changes:** G-v1-vs-bitmagnet's memory row goes by `held`, own and shared memory. It went by all memory in use (`pss`), which is still measured and reported for both. *The runner's reading:* shared memory counts as a program's own, as in §2.146, so what bitmagnet's database reserves for itself is in its figure. No figure of the comparison existed yet.
     - **Unchanged:** Lodestar's higher turn is still held against bitmagnet's lower one.
 
 ## 3. Points still open (not decided by the owner)

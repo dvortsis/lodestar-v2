@@ -27,9 +27,9 @@ Covers the crawl test's result, the owner's two answers of 2026-12-30, and the s
 
 - **New in this table:** one common word 19.8 / 8.3 ms and two words 19.6 / 12.8 ms (limit 30); filter counts, slowest class, 57.5 ms (limit 100); Insights, slowest view, 38.3 ms (limit 50); a new torrent is searchable within 2.3 s while 100 a second come in (limit 5 s).
 - **Lodestar's own memory** was at most 390 MB in the steady part of this run (limit 1,000 MB, §2.146).
-- **One row is over the figure we want, not over its limit:** a word with a file clause, where 30 ms is wanted.
+- **One row that gates is over the figure we want, not over its limit:** a word with a file clause, where 30 ms is wanted.
 - **It's a rehearsal.** G-v1-10m itself runs on the release candidate, with the parts this run left out.
 
 ## testerbox
-- **The bitmagnet comparison:** steps 1 to 3 of its sheet were posted on 2026-12-30T20:55Z. Step 4, its rehearsal, uses the tools with §2.149 in them.
+- **The bitmagnet comparison:** steps 1 to 3 of its sheet were posted on 2026-12-30T20:55Z. The copy stopped once, as the sheet foresees: the zip was made while its server ran. The runner allowed it (`UNCLEAN_OK=1`), because `serve` counts the torrents and files. The clean-up left an empty results folder, which would have stopped the second copy; `clean-all` removes it now. Step 4, its rehearsal, uses the tools with §2.149 in them.
 - **Then the recovery run again,** with 1.0's crawler settings.

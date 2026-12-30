@@ -178,7 +178,7 @@ sh "$C/hold.sh" 24 && sh "$C/step.sh" copy serve bitmagnet compact
 
 **PostgreSQL's own upkeep (autovacuum) is off, and bitmagnet loses nothing by it.** It would write in the middle of Lodestar's import, which then stops. `compact` does the same work in full, and afterwards bitmagnet only answers searches, which change nothing. So its statistics and page marks are as good as autovacuum would leave them.
 
-**`fail shut_down`** means that the zip was made while its server ran, or after a crash. PostgreSQL can often repair that by itself. Tell the runner; with the runner's word, `clean-all`, add the line `UNCLEAN_OK=1` to `$C/config` and start again. The two counts in `serve` then show whether the data is whole.
+**`fail shut_down`** means that the zip was made while its server ran, or after a crash. PostgreSQL can often repair that by itself. Tell the runner; with the runner's word, `clean-all`, add the line `UNCLEAN_OK=1` to `$C/config` and start this step again. (This happened on 2026-12-30: the zip is from a running server.) The two counts in `serve` then show whether the data is whole.
 
 `fail unchanged` means that bitmagnet changed what Lodestar will import. Stop: the two systems wouldn't hold the same torrents.
 

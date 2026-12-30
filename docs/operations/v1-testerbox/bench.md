@@ -38,7 +38,9 @@ It shows how long it really takes, and whether a figure is over its limit while 
 
 **Done on 2026-12-28: it failed** on search speed and memory; the sizes passed (`docs/decisions/2026-12-28-runner-records-r67.md`). Each miss is fixed, or decided by the owner, before the candidate is cut.
 
-**Again on 2026-12-29: three search speeds missed by a little,** and everything else passed, memory included by the owner's way of counting it (`docs/decisions/2026-12-29-runner-records-r68.md`). X-search-headroom is to bring them under; then only the search part is repeated.
+**Again on 2026-12-29: three search speeds missed by a little,** and everything else passed, memory included by the owner's way of counting it (`docs/decisions/2026-12-29-runner-records-r68.md`). X-search-headroom brought them under.
+
+**The search part alone on 2026-12-30: every search speed that gates passed** (`docs/decisions/2026-12-30-runner-records-r70.md`).
 
 ### The library now, and after a new index format
 
