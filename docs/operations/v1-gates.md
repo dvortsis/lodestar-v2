@@ -143,6 +143,7 @@ The fresh session's brief has only this (the sheet has it in full, with the firs
 - the password it chooses goes into one named file and nowhere else, so that the script can look for it in the report;
 - "Write down each place where you were stuck, had to guess or saw something other than the guide says, with the page and the words.";
 - no torrent name, magnet link, password, token, address or path in the report;
+- other notes or instructions about Lodestar that it was given aren't used, and the report says what they told it that the guide didn't;
 - nobody can answer questions, and it stops after 90 minutes at the latest.
 
 It passes when the magnet is copied and every finding is fixed or placed by the runner. It uses Docker because the Windows files aren't public before the final tag. G-v1-design reads its report.

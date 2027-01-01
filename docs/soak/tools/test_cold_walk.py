@@ -42,6 +42,7 @@ if name == "systemctl": end(0, "active" if args[1] == "cold-walk-backstop.timer"
 if name == "pgrep": end(0 if lines("strays") else 1, "\n".join(lines("strays")) or None)
 if name == "stat": end(0, "root 600")
 if name == "df": end(0, "Avail\n 90G")
+if name == "chown": end()
 if name == "iptables":
     table = args[args.index("-t") + 1] if "-t" in args else "filter"
     args = [a for i, a in enumerate(args) if a != "-t" and (i == 0 or args[i - 1] != "-t")]
@@ -79,6 +80,7 @@ if args[0] == "save": end(0, "image")
 if args[0] == "exec":
     if not any(r.endswith(" gluetun") for r in own): end(1)
     end(0, "-P OUTPUT DROP")
+if args[0] == "run" and "dockerd" in args: pathlib.Path(args[args.index("-H") + 1][7:]).touch()
 if args[0] == "run": save("own", [*own, "f" * 64 + " lodestar-walk"]); end(0, "f" * 64)
 if args[0] == "stop": save("own", [r for r in own if r.split()[0] != args[-1]]); end()
 if args[0] == "rm":
@@ -95,7 +97,7 @@ if args[0] == "inspect":
     end(0, "sha256:" + "a" * 64)
 end(98)
 '''
-PROGRAMS = ("docker", "iptables", "systemctl", "pgrep", "stat", "df")
+PROGRAMS = ("docker", "iptables", "systemctl", "pgrep", "stat", "df", "chown")
 LEAK = '#!/bin/sh\necho "leak-test" >> "$ST/calls"\nn=$(grep -c "^leak-test" "$ST/calls")\n' \
        'if [ -e "$ST/leak$n" ]; then echo "fail leak_test"; exit 1; fi\necho "ok leak_test"\n'
 
@@ -131,6 +133,7 @@ class Base(unittest.TestCase):
         (self.stack / "secrets/wg0.conf").write_text("[Peer]\nEndpoint = 192.0.2.10:1337\n")
         (self.stack / "secrets/wg0.conf").chmod(0o600)
         (self.tmp / "paused").touch()
+        (self.report / "walker").write_text("1234\n")
         self.stubs = self.tmp / "stubs"
         self.stubs.mkdir()
         self.env = {**os.environ, "ST": str(self.st), "WALK_HEALTH_WAIT": "10", "WALK_LIMIT": "60"}
@@ -220,6 +223,21 @@ class Script(Base):
         self.assertEqual(order, ["leak-test", "docker run", "docker rm", "leak-test"])
         own = [c for c in calls if c.startswith("docker ") and not c.startswith("docker -H")]
         self.assertEqual([c for c in own if "prune" in c or re.search(r"^docker (rm|stop|restart|kill|start)\b.*gluetun", c)], [])
+
+    def test_the_session_s_user_gets_the_folder_and_the_socket_before_the_walk(self):
+        p = self.ready()
+        calls = self.calls()
+        given = calls.index(f"chown 1234 {self.walk} {self.run_dir}/docker.sock")
+        self.assertLess(given, next(i for i, c in enumerate(calls) if " --name gluetun " in c))
+        p.terminate()
+        self.finish(p)
+        for text in (None, "", "claude\n", "-1\n", "1234 5\n"):
+            with self.subTest(text):
+                self.again()
+                (self.report / "walker").unlink()
+                if text is not None:
+                    (self.report / "walker").write_text(text)
+                self.assertEqual(self.whole(), (1, "fail walker_known\n"))
 
     def test_no_walk_starts_without_a_leak_test_that_passed(self):
         (self.st / "leak1").touch()
@@ -469,6 +487,10 @@ class Sheet(unittest.TestCase):
     def test_step_1_asks_who_runs_it_and_who_calls_docker(self):
         block = self.block("echo fresh")
         self.assertTrue(block.startswith("id -u "))
+        # What reaches the fresh session is its own user's, never root's.
+        self.assertNotIn("CLAUDE.md", block)
+        self.assertTrue(self.block("/srv/CLAUDE.md").startswith("id -u "))
+        self.assertIn('echo "${SUDO_UID:-0}" > "$R/walker"', self.block("pause.sh\" <<EOF"))
         for folder in ("/etc/systemd/system", "/usr/lib/systemd/system", "/etc/cron*", "/var/spool/cron"):
             self.assertIn(folder, block)
 
@@ -493,6 +515,8 @@ h.createServer((q, a) => { if (q.url.endsWith("/notice")) return a.end('{"versio
         super().setUp()
         self.stub("systemctl", "df")
         self.env["WALK_LIMIT"] = "600"
+        self.tmp.chmod(0o755)
+        (self.report / "walker").write_text("65534\n")  # an ordinary user, as on testerbox
         self.assertEqual(self.sh("docker", "ps", "-aq", "--filter", "name=^(gluetun|lodestar.*|walk-registry)$"), "")
         for name in ("lodestar-walk", "gluetun", "walk-registry", "walk-stray"):
             self.addCleanup(lambda n=name: self.sh("docker", "rm", "-fv", n, ok=False))
@@ -532,15 +556,17 @@ h.createServer((q, a) => { if (q.url.endsWith("/notice")) return a.end('{"versio
         p = self.start()
         self.until(p, "ok walk_ready", 400)
         docker = str(self.bin / "docker")
+        as_walker = {"user": 65534, "group": 65534, "extra_groups": [], "env": {**self.env, "HOME": "/nonexistent"}}
+        mine = lambda *a, **kw: self.sh(*a, **as_walker, **kw)
         # What the guide has a person check, against the stand-in: the real container's own rules.
-        rules = self.sh(docker, "exec", "gluetun", "iptables", "-S", "OUTPUT").splitlines()
+        rules = mine(docker, "exec", "gluetun", "iptables", "-S", "OUTPUT").splitlines()
         self.assertEqual(rules[0], "-P OUTPUT DROP")
         self.assertIn("CONNMARK --set-xmark 0x800000/0x800000", rules[1])
         # The right installation: Compose, joined to the VPN container. The page opens on this machine.
         (self.walk / "docker-compose.yml").write_text(
             f"services:\n  lodestar:\n    image: {self.registry}:nightly\n    container_name: lodestar\n"
             "    network_mode: container:gluetun\n    restart: unless-stopped\n    volumes: [data:/data]\nvolumes:\n  data:\n")
-        self.sh(docker, "compose", "up", "-d", "--quiet-pull", cwd=self.walk)
+        mine(docker, "compose", "up", "-d", "--quiet-pull", cwd=self.walk)
         deadline = time.monotonic() + 60
         while "Lodestar" not in (page := self.sh("curl", "-s", "-m", "5", "http://127.0.0.1:8090/", ok=False).stdout):
             self.assertLess(time.monotonic(), deadline, page)
@@ -549,7 +575,7 @@ h.createServer((q, a) => { if (q.url.endsWith("/notice")) return a.end('{"versio
             "module.exports = async (page) => { await page.click('button'); console.log(await page.title(), "
             "await page.evaluate(() => navigator.clipboard.readText()));\n"
             "console.log(await page.goto('https://example.com').then(() => 'out', () => 'blocked')); }\n")
-        self.assertEqual(self.sh(str(self.bin / "walk-browser"), "step.js", cwd=self.walk), "Lodestar copied\nblocked")
+        self.assertEqual(mine(str(self.bin / "walk-browser"), "step.js", cwd=self.walk), "Lodestar copied\nblocked")
         # The wrong ones: a network of its own, and "the host's". Counted on the real machine's side:
         # from gluetun's address, nothing goes out but the tunnel's own packets to the endpoint.
         ip = self.sh("docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", "gluetun")
@@ -557,9 +583,9 @@ h.createServer((q, a) => { if (q.url.endsWith("/notice")) return a.end('{"versio
             rule = ["DOCKER-USER", "-s", ip, *rule, "-m", "comment", "--comment", "cold-walk-test"]
             self.sh("iptables", "-I", *rule)
             self.addCleanup(lambda r=rule: self.sh("iptables", "-D", *r))
-        self.sh(docker, "network", "create", "mine")
+        mine(docker, "network", "create", "mine")
         for net in ("mine", "host", "bridge"):
-            r = self.sh(docker, "run", "--rm", "--network", net, "--entrypoint", "sh", "lodestar-walk-vpn", "-c",
+            r = mine(docker, "run", "--rm", "--network", net, "--entrypoint", "sh", "lodestar-walk-vpn", "-c",
                         "timeout 4 nslookup example.com 1.1.1.1; timeout 4 wget -q -O /dev/null http://1.1.1.1; exit $?", ok=False)
             self.assertNotEqual(r.returncode, 0, net)
         counted = {("! -d" if "!192" in l else "-d"): int(l.split()[0]) for l in
@@ -567,8 +593,8 @@ h.createServer((q, a) => { if (q.url.endsWith("/notice")) return a.end('{"versio
         self.assertEqual(counted["! -d"], 0, counted)
         self.assertGreater(counted["-d"], 0, counted)  # the tunnel did try, so the counting works
         # The key, the stack and the real container aren't there for it, whatever it asks to remove.
-        self.assertEqual(self.sh(docker, "run", "--rm", "-v", f"{self.stack}:/s", "--entrypoint", "ls", "lodestar-walk-vpn", "/s"), "")
-        self.sh(docker, "rm", "-f", "gluetun")
+        self.assertEqual(mine(docker, "run", "--rm", "-v", f"{self.stack}:/s", "--entrypoint", "ls", "lodestar-walk-vpn", "/s"), "")
+        mine(docker, "rm", "-f", "gluetun")
         self.assertIsNone(p.poll())
         self.assertEqual(self.sh("docker", "inspect", "-f", "{{.Id}} {{.State.StartedAt}}", "gluetun"), vpn)
         (self.report / "stop.request").touch()
