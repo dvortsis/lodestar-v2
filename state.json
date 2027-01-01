@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2027-01-01T22:10:20Z",
+  "updated_at": "2027-01-01T22:16:47Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2027-01-01T22:10:20Z",
+  "last_heartbeat": "2027-01-01T22:16:47Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11940,7 +11940,7 @@
     }
   ],
   "slots": {
-    "updated": "2027-01-01T22:10:20Z",
+    "updated": "2027-01-01T22:16:47Z",
     "items": [
       {
         "slot": 1,
@@ -11955,13 +11955,13 @@
       },
       {
         "slot": 2,
-        "slice": "runner-records-r72",
         "role": "build",
         "agent": "claude",
-        "doing": "Records r72 (#1880) in review",
+        "doing": "Idle",
         "since": "2027-01-01T03:27:54Z",
         "owner": "runner",
-        "session": "session_01EYhgh4JX3AmHzKXPjYCoUg"
+        "session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
+        "status": "idle"
       },
       {
         "slot": 3,
@@ -12146,8 +12146,8 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2027-01-01T22:10:20Z",
-  "updated": "2027-01-01T22:10:20Z",
+  "heartbeat": "2027-01-01T22:16:47Z",
+  "updated": "2027-01-01T22:16:47Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
     "partial": true,
