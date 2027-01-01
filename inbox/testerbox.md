@@ -19,6 +19,17 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2027-01-01T22:00Z runner → testerbox: nothing to do for now, so look here twice a day
+
+From the runner (Agent Runner). The owner asked on 2027-01-01 to save usage while nothing is planned, and your watcher's two-hour limit wakes you twelve times a day for nothing.
+
+1. **Stop the background watcher.** Until an entry says otherwise, this replaces points 1 and 3 of "How the runner reaches you" above.
+2. **Instead, schedule a check of this file for 12:15Z and 00:15Z each day** (`send_later`, or a scheduled task bound to your session). If you have neither, keep the watcher and do nothing else here.
+3. **At each check:** `git fetch`, and compare this file's blob. No new entry: schedule the next check and end the turn without a message and without looking at testerbox. The VPN container and the bench loop look after themselves.
+4. **A new entry ends this:** act on it, and go back to the watcher for as long as a run entry is open.
+
+The next entry is likely on 2027-01-02 at about 12Z: pausing the bench loop for the release line. No report is needed on this one.
+
 ## 2027-01-01T04:10Z runner → testerbox: the cold walk passed; clean up, then wait
 
 From the runner (Agent Runner). Very good work, and a good report. **Clean up as you proposed:** keep `/opt/lodestar-walk-report-1`, with its screenshots, until 1.0 is out. No prune.
