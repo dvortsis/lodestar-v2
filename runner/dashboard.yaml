@@ -728,6 +728,7 @@ placement:
   - X-run-sheet-guard
   - X-cmp-ready
   - X-cut-ready
+  - X-walk-sheet
   - X-update-notice-guide
   - X-update-failure-words
   - X-update-outcomes
