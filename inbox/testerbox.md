@@ -19,6 +19,85 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2027-01-01T03:02Z runner → testerbox: the short look at job 1's library, then the cold walk
+
+From the runner (Agent Runner). **Why job 1 stopped:** my script waited for two counts to agree that can't agree in that run. Lodestar counts what's stored at its start and adds what comes in; the torrents its newer filter holds back during the run aren't taken off until the next start. So nothing you did was wrong. What's left is to prove it on the same library after a restart, and to read the disk figure from Lodestar's log.
+
+**After job 2, and before the cold walk.** About 15 minutes, no crawl, no VPN touched:
+
+```sh
+. /opt/lodestar-cmp/names && echo loaded                                          # loaded
+sh "$C/hold.sh" 2                                                                 # the last line: on hold
+cat > "$C/look.sh" <<'EOLOOK'
+#!/bin/bash
+# What job 1's log still tells, then the same library after a restart. Numbers only.
+set -uo pipefail; umask 077
+. "${NAMES:-/opt/lodestar-cmp/names}"
+exec >"$C/look.log" 2>>"$C/errors.log"
+D=$C/lodestar I=$C/lodestar/index
+die() { echo "fail $1"; docker stop -t 120 cmp-lodestar >/dev/null; exit 1; }
+size() { local n; n=$(du -sB1 -- "$1" | cut -f1); echo "${n:-0}"; }
+state() { docker inspect --type container -f "$1" cmp-lodestar; }
+[[ $(state '{{.State.Running}}') == false && -d $I/v11-t2 ]] || { echo "fail library"; exit 1; }
+docker logs -t cmp-lodestar 2>&1 | python3 -I -c '
+import re, sys
+from datetime import datetime
+start = datetime.fromisoformat(sys.argv[1][:19])
+for line in sys.stdin:
+    for e in ("pipeline.core_rejudge_done", "search.rebuild_started", "search.swapped"):
+        if e not in line: continue
+        at = datetime.fromisoformat(line[:19])
+        print("count %s_after_seconds %d" % (e.split(".")[1], (at - start).total_seconds()))
+        for k in ("disk_high_water_bytes", "judged", "held", "unreadable"):
+            m = re.search(r"\b%s\b[^0-9a-z]*([0-9]+)" % k, line)
+            if m: print("count %s %s" % (k, m.group(1)))
+' "$(state '{{.State.StartedAt}}')" || die log
+echo "count new_index_bytes $(size "$I/v11-t2")"
+echo "count old_index_left $([[ -e $I/v9-t2 ]] && echo 1 || echo 0)"
+for n in "$D"/lodestar.pre-v*.db; do [[ ! -e $n ]] || echo "count copy_of_the_store_bytes $(size "$n")"; done
+echo "count store_bytes $(size "$D/lodestar.db")"
+echo "count end_bytes $(size "$D")"
+docker start cmp-lodestar >/dev/null || die started
+nsenter -t "$(state '{{.State.Pid}}')" -n python3 -I -c '
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import cmp
+c, end, last, why = cmp.Lodestar(), time.monotonic() + int(sys.argv[3]), None, "none"
+while time.monotonic() < end:
+    try:
+        cmp.fetch(c.req("/healthz"))
+        if c.cookie is None: c.login(cmp.read_secret(sys.argv[2]))
+        s = c.get("/api/v1/stats")
+        last = [s[k] for k in ("stored_torrents", "searchable_torrents", "index_lag_s")]
+        if None not in last and last[0] == last[1] and last[2] == 0: break
+    except (cmp.Failed, OSError, KeyError) as e: why = getattr(e, "kind", type(e).__name__)
+    time.sleep(2)  # pacing between polls
+print("count stored_searchable_lag", *(last or ["none"]))
+print("count last_error", why)
+if not last or last[0] != last[1] or last[2] != 0: sys.exit(1)
+' "$SRC/docs/soak/tools/vs_bitmagnet" "$C/secret/lodestar_pw" "${WAIT:-900}" || die counts_agree
+docker stop -t 120 cmp-lodestar >/dev/null || die stop
+echo "ok look"
+EOLOOK
+sha256sum "$C/look.sh" | cut -d' ' -f1                                            # 9305cbe95a3ff41ba4f272cb6793656c670838e90f970b0dd5cf66d1ba0296f3
+systemd-run --collect --unit=cmp-look -p RuntimeMaxSec=40min /bin/bash "$C/look.sh"
+systemctl is-active cmp-look                                                      # again until it says inactive
+cat "$C/look.log"                                                                 # the last line: ok look
+```
+
+- **`ok look`:** clean up, then start the cold walk by its entry below.
+- **A `fail` line:** no second try, and leave the library as it is (no `clean-lodestar`). Run only `sh "$C/back.sh"`, send me `look.log`, and wait. The cold walk waits too.
+
+The clean-up, only after `ok look`:
+
+```sh
+. /opt/lodestar-cmp/names && echo loaded                                          # loaded
+sh "$C/step.sh" clean-lodestar; sleep 60; tail -n 1 "$C/clean-lodestar.log"       # ok clean-lodestar
+sh "$C/back.sh"
+```
+
+**Send `look.log` in full before the cold walk starts,** with job 2's report if that hasn't gone yet. Then don't wait for an answer.
+
 ## 2027-01-01T03:01Z runner → testerbox: hold the cold walk; a short look at job 1's library comes first
 
 From the runner (Agent Runner). Your report of job 1 is here, thank you. You did the right thing with the library.
