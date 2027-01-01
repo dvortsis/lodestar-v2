@@ -22,7 +22,10 @@
 # container and the stack's files are compared with those from before, the guard is released, and the
 # second leak test runs. The walk's folder stays until the sheet's last step.
 #
-# It stops mistakes, not an attack: the walk's daemon is privileged, and the session runs as root.
+# The fresh session runs as the user that REPORT/walker names (the sheet writes its number there). That
+# user gets the walk's folder and the daemon's socket.
+#
+# It stops mistakes, not an attack: the walk's daemon is privileged, and the session can become root.
 #
 # Output is fixed names and counts only: no address, port, path or torrent name (--report prints
 # the session's own report, once nothing in it looks like one).
@@ -225,6 +228,7 @@ preflight() {
   done
   [[ ! -e $W && ! -L $W && ! -e $RUN && ! -e $REPORT/started ]] || die walk_fresh
   [[ ! -e /usr/local/bin/docker && ! -e /usr/local/bin/walk-browser ]] || die wrappers_free
+  walker=$(cat "$REPORT/walker") && [[ $walker =~ ^(0|[1-9][0-9]{0,8})$ ]] || die walker_known
   [[ -e $PAUSED ]] || die bench_paused
   for timer in apt-daily.timer apt-daily-upgrade.timer; do
     [[ $(systemctl is-active "$timer") != active ]] || die updates_paused
@@ -262,6 +266,7 @@ start_daemon() {
     "$DIND_IMAGE" dockerd -H "unix://$RUN/docker.sock" --iptables=false --ip6tables=false --ip-forward=false \
     --ip-masq=false --bridge=none >"$REPORT/daemon-id" || die daemon_started
   until_true 60 walk version || die daemon_up
+  chown "$walker" "$W" "$RUN/docker.sock" || die walker_allowed
   give "$(docker inspect --type container -f '{{.Image}}' gluetun)" "$NAME-vpn" &&
     give "$BROWSER_IMAGE" "$NAME-browser" && give "$IMAGE" "$REPO:$TAG" || die images_given
   # The stand-in. NET_ADMIN is what `iptables -S` needs, the check the guide asks for.
@@ -269,7 +274,7 @@ start_daemon() {
   ok daemon
 }
 
-held="" pulling=""
+held="" pulling="" walker=""
 # shellcheck disable=SC2329 # run by the trap
 leave() {
   local rc=$?

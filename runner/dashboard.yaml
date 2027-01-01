@@ -729,6 +729,7 @@ placement:
   - X-cmp-ready
   - X-cut-ready
   - X-walk-sheet
+  - X-walk-user
   - X-update-notice-guide
   - X-update-failure-words
   - X-update-outcomes
