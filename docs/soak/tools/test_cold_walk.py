@@ -487,6 +487,9 @@ class Sheet(unittest.TestCase):
     def test_step_1_asks_who_runs_it_and_who_calls_docker(self):
         block = self.block("echo fresh")
         self.assertTrue(block.startswith("id -u "))
+        # What reaches the fresh session is its own user's, never root's.
+        self.assertNotIn("CLAUDE.md", block)
+        self.assertTrue(self.block("/srv/CLAUDE.md").startswith("id -u "))
         self.assertIn('echo "${SUDO_UID:-0}" > "$R/walker"', self.block("pause.sh\" <<EOF"))
         for folder in ("/etc/systemd/system", "/usr/lib/systemd/system", "/etc/cron*", "/var/spool/cron"):
             self.assertIn(folder, block)

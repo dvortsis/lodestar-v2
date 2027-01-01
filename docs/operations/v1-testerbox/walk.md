@@ -50,7 +50,6 @@ stat -c '%U %a' "$S/secrets/wg0.conf"                                   # root 6
 docker inspect -f '{{.State.Health.Status}}' gluetun                    # healthy
 pgrep -x lodestar || echo none                                          # none
 command -v docker curl iptables tcpdump jq git flock                    # seven paths; the first is /usr/bin/docker
-found=$(ls -d /CLAUDE.md /srv/CLAUDE.md ~/.claude/CLAUDE.md ~/.claude/rules 2>/dev/null); echo "${found:-no instructions}"   # no instructions
 grep -rls docker /etc/systemd/system /usr/lib/systemd/system /etc/cron* /var/spool/cron 2>/dev/null   # only Docker's own files and the bench loop's
 ```
 
@@ -58,9 +57,15 @@ grep -rls docker /etc/systemd/system /usr/lib/systemd/system /etc/cron* /var/spo
 
 **Another name in the last line** is a job of testerbox that may call `docker` during the walk, and would reach the walk's. Report it first.
 
-**The line before it is about what the fresh session would be told without you knowing.** Look also at your own working folder: a `CLAUDE.md` there or above it, or a memory about Lodestar, reaches a subagent. If there's one you can't avoid by starting your session from an empty folder, go on, and say so in the report.
+**Then outside the root shell,** as the user your own session runs as, root or not. The fresh session is that user too, and gets the walk's Docker and folder:
 
-**Who the fresh session is:** the user your own session runs as, root or not. The walk's Docker and its folder are given to that user. Run `id -u` once outside the root shell, and start one subagent with only this prompt: "Run `id -u` and tell me the number." **Both have to say the same number,** and the next block shows it again. If one differs, stop and tell the runner.
+```sh
+id -u                                                                   # a number
+found=$(ls -d /CLAUDE.md /srv/CLAUDE.md ~/.claude/CLAUDE.md ~/.claude/rules 2>/dev/null); echo "${found:-no instructions}"   # no instructions
+```
+
+- **Start one subagent** with only this prompt: "Run `id -u` and tell me the number." **It has to say the same number,** and so does the next block. If one differs, stop and tell the runner. After the next block, run `sh "$R/back.sh"` first.
+- **The second line is about what the fresh session would be told without you knowing.** Look also at your own working folder: a `CLAUDE.md` there or above it, or a memory about Lodestar, reaches a subagent. If there's one you can't avoid by starting your session from an empty folder, go on, and say so in the report.
 
 **Pause testerbox.** The backstop takes the walk down and brings testerbox back after 4 hours, if the machine wasn't restarted. Two things wait for you even then, because a subagent may still be at work: `docker` keeps refusing, and the bench loop stays paused, until you have done step 5:
 
