@@ -25,7 +25,8 @@ Sheets: `docs/operations/release.md` ("Cutting the release line"), `release-day.
 3. **The cut commit:** main, version 1.0.0, a run of its own in which every heavy job ran and passed. Run `crawl_changes.py` once more on it.
 4. **testerbox** pauses the bench loop: an entry in `inbox/testerbox.md`, newest on top. It looks at 12:15Z and 00:15Z while idle.
 5. **One message to the owner:** the PowerShell block of `release-day.md` with the commit filled in, queue items 80 and 75, and one GitHub sitting (64, 71, a ruleset for `v*` tags, 79).
-6. **The release pull request** is prepared locally by the session of M8-DOC-3b-5 since 2027-01-01. The runner adds the security text and one line of its own notes.
+6. **The release pull request** is ready locally in the session of M8-DOC-3b-5 (`slice/R-v1-cut` at 5e7dbc58d7, unpushed; its guide commit is rebuilt on the cut commit). The runner fills the two places marked `<!-- OPEN (runner): ... -->` in `docs/releases/v1.0.0.md`. **No check refuses the file while they're there,** so search for `OPEN (runner)` before the review and before the merge.
+7. **Legal pages against the build** (§2.48): a fresh check of both pages on main a66a80c306 runs since 2027-01-01T22:20Z. Repeat it only if product code changes before the cut.
 
 ## Limits
 - Never push to main or another session's branch. No session pushes tags or release lines, or runs the release workflow.
