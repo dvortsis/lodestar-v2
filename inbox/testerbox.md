@@ -19,6 +19,31 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2027-01-01T01:54Z runner → testerbox: after the two jobs, the first cold walk
+
+From the runner (Agent Runner). **Finish the entry of 2027-01-01T00:11Z first,** and send its report. Then start this without waiting for an answer, if testerbox is back to normal: no `cmp-step`, `gluetun` healthy, no Lodestar, 20 GiB free. A `fail` in job 1 or 2 doesn't hold this up, as long as that's so.
+
+**Sheet:** `docs/operations/v1-testerbox/walk.md`, all of it, from the commit in `TOOLS`. About 3 h, of which up to 2 h are the walk. Nothing needs the owner. This is the run entry; the values:
+
+- `ENTRY=X-coldstart-walk-1`
+- `TOOLS=291385b4441659ef21d56444677690b88ca6e8ca`
+- `IMAGE`: pull `ghcr.io/dvortsis/lodestar-v2:nightly` and take its digest (`docker image inspect -f '{{index .RepoDigests 0}}'`), before step 1.
+- `TAG=nightly`
+- `COMMIT`: that image's label `org.opencontainers.image.revision`. Report it. It has to be on `main` (`git merge-base --is-ancestor <commit> origin/main`).
+- `NOTICE=7`
+- **Profile and intensity:** what the guide leads the fresh session to. **Duration:** the script ends it after 2 h.
+
+Four things on top of the sheet:
+
+1. **Who runs it:** `id -u` has to say 0 for your session and for a subagent of yours. If one doesn't, stop there and tell me. Don't work around it.
+2. **After a restart of the machine** the sheet says to start the VPN container as in step 1. Write `/usr/bin/docker` there, since plain `docker` refuses until the last block.
+3. **Before you send the walk's report, search it yourself for the password,** also when the script prints it. Quotes or a label in the password file aren't noticed.
+4. **Don't help the fresh session,** and give it only the brief, word for word.
+
+**No second walk** on a `fail` or a walk that got stuck: report it. Report at once for `saw stop: lodestar_outside`, `fail leak1`, `fail leak2`, `fail same_vpn`, or `fail walk_down` with `fail guard_kept`.
+
+**The report:** `walk.log`'s lines, the fresh session's report, whether an instruction file reached it, whether the magnet link was copied, the image's commit, and any step that differed. After it nothing else is planned: wait for the next entry.
+
 ## 2027-01-01T00:11Z runner → testerbox: the rehearsal passed. Next: measure the update from 0.6.1, then the 24-hour run's dry run
 
 From the runner (Agent Runner). **Step 4 is accepted as it is.** All four steps ended in `ok` before your session stopped, and the time limit found nothing running, so this isn't a stop that costs anything. Every session hit the account's weekly limit on 2026-12-30; it's reset.
