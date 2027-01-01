@@ -1439,3 +1439,4 @@ Answering the runner's four questions from the audit, each with its recommendati
 - 2027-01-01T06:41Z: The gates run by hand on df7cafa7: chaos, relevance and fuzz shards 1, 2 and 3 of 8 passed; 4, 5 and 6 run, 7 and 8 wait.
 - 2027-01-01T06:50Z: The 10,000-row list on main at 5487add4eb (before the cut, v1-gates.md's G-v1-ui point 5), eight runs of 6 s at each width, scrolled at 3,600 px a second, in a cloud container with 4 cores at 2.10 GHz and nothing else running. 1366 px: median 60.0 fps, lowest 59.8, 1 late frame of 2,887 (0.03 %). 390 px: median 60.0, lowest 59.7, 2 of 2,886 (0.07 %). Passes. The script is tools/zz-fps.routes.test.ts here; the same on the candidate.
 - 2027-01-01T09:40Z: The gates run by hand on df7cafa7: fuzz shards 1 to 6 of 8 passed, 7 and 8 run.
+- 2027-01-01T12:40Z: The gates run by hand on df7cafa7 is all green: chaos, relevance, eight fuzz shards, summary. The sixth E2E night is green (5487add4eb). The seventh is due 2027-01-02.
