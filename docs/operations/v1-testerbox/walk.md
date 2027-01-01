@@ -50,7 +50,7 @@ stat -c '%U %a' "$S/secrets/wg0.conf"                                   # root 6
 docker inspect -f '{{.State.Health.Status}}' gluetun                    # healthy
 pgrep -x lodestar || echo none                                          # none
 command -v docker curl iptables tcpdump jq git flock                    # seven paths; the first is /usr/bin/docker
-grep -rls docker /etc/systemd/system /usr/lib/systemd/system /etc/cron* /var/spool/cron 2>/dev/null   # only Docker's own files and the bench loop's
+grep -rls docker /etc/systemd/system /usr/lib/systemd/system /etc/cron* /var/spool/cron 2>/dev/null   # only Docker's own files and the bench loop's, bench-net-rules.service among them
 ```
 
 **Stop if** a line differs, and report it. Don't remove a folder or a container you find. If only `gluetun` isn't healthy, start it as [the 24-hour run's step 1](crawl.md#step-1-names-checks-and-the-pause) says.
@@ -165,7 +165,7 @@ If a line differs, go to step 5.
 >
 > - The guide: https://github.com/dvortsis/lodestar-v2/blob/main/docs/user/README.md
 > - Install Lodestar with Docker, as the guide says. Wherever the guide has `0.6.1` in an image name, use `nightly`. Wherever it has `v0.6.1` in a link to a file, use `main`. Go through the first run, search for something, open a result and copy its magnet link. Don't open the link and don't download anything. Don't read the source code or any other page of the repository.
-> - This machine has a VPN container named `gluetun`, with port 8090 on `127.0.0.1`. Run Lodestar through it, as section 3.3 says for a VPN container. Never change, restart or remove that container, and don't open its files.
+> - This machine has a VPN container named `gluetun`, with port 8090 on `127.0.0.1`. Run Lodestar through it, as section 3.3 says for a VPN container. Its network shows as the host's in this Docker. That comes from how this machine is set up: treat it as an ordinary VPN container with a network of its own. Never change, restart or remove that container, and don't open its files.
 > - Use the command `docker` as it is. Never give it another host, socket or context, and never run Lodestar without Docker.
 > - For the web pages there's a browser: `walk-browser step.js`, with `step.js` in your folder. The file holds `module.exports = async (page) => { ... }`, where `page` is a Playwright page that has already opened Lodestar. `page.screenshot({ path: "/srv/lodestar-walk/name.png" })` saves a picture, and the last state is always in `last.png`. Each run starts a new browser and keeps the login. It opens only Lodestar.
 > - Write the admin password you choose into the file `password` in your folder, alone, and nowhere else.

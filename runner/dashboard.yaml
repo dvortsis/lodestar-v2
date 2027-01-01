@@ -1815,7 +1815,7 @@ conditions:
   e2e-green-nights:
     met: false
     who: time
-    label: 'The nightly browser tests against the real app pass 7 nights in a row before 1.0 is cut (2 of 7 on 2026-12-28, after red nights on 2026-12-24 and 2026-12-26; the seventh is 2027-01-02 at the earliest)'
+    label: 'The nightly browser tests against the real app pass 7 nights in a row before 1.0 is cut (6 of 7 on 2027-01-01; the seventh is due on 2027-01-02)'
   owner-v1-rc:
     met: false
     who: you
@@ -2868,10 +2868,10 @@ soak:
   start: '2026-11-06T13:12:25Z'
   end: '2026-11-06T13:12:25Z'
 notes:
-  updated: '2026-12-30T21:20Z'
+  updated: '2027-01-01T12:50Z'
   now:
-  - label: Where 1.0 stands (2026-12-30)
-    text: 'The faster crawler settings passed their 36-hour test on testerbox: 126.5 torrents a minute, where 100 is the goal. You accepted the test, and they are the defaults now. The searches with 10 million torrents are all within their limits. testerbox is on the first part of the comparison with bitmagnet. The nightly browser tests have been green since 2026-12-27, so 1.0 can be cut on 2027-01-02 at the earliest. The cut also waits for one step from you, item 62 in your queue. Then you cut the release candidate, and its tests run on testerbox, about 2 to 2½ days in all.'
+  - label: Where 1.0 stands (2027-01-01)
+    text: 'Everything that had to be built for 1.0 is merged, but for a small follow-up to item 62. The tests on testerbox and GitHub before the release candidate have passed; an hour of the Windows test is still to run. With 12.4 million real torrents, Lodestar answers searches in 13 ms where bitmagnet needs 255 ms, with less memory and about a third of the disk space. An update from 0.6.1 with that library shows the page after half a minute and has its new search index after 35 minutes. A newcomer installed Lodestar from the guide alone in about 20 minutes. The cut waits for the seventh green night of the browser tests, due on 2027-01-02, and for one step from you, item 62 in your queue. Then you create the release line and tag the candidate, and its tests take about 2 days.'
   - label: The bitmagnet comparison counts only own memory (2026-12-30, §2.149)
     text: 'You decided that the comparison counts only the memory each program holds for itself, as for the 1 GB limit. All memory in use is still measured and shown for both.'
   - label: The memory limit counts Lodestar's own memory (2026-12-29, §2.146)
