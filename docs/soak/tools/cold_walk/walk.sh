@@ -16,7 +16,8 @@
 # runs in testerbox's own Docker (it stops that container), or when a Lodestar runs without Docker
 # (it kills nothing by name: `saw stop: lodestar_outside` means that somebody has to, at once).
 #
-# The end: the wrappers and the daemon go, with every container, image, network and volume of the
+# The end: the wrappers only say that the walk has ended, until back.sh (the sheet) removes them, so a
+# session that still works can't reach testerbox's own Docker by them. The daemon goes, with every container, image, network and volume of the
 # walk, because they are all in the daemon's one volume. Then testerbox's own lists, the VPN
 # container and the stack's files are compared with those from before, the guard is released, and the
 # second leak test runs. The walk's folder stays until the sheet's last step.
@@ -55,7 +56,8 @@ exec 2>>"$REPORT/errors.log"  # raw errors can name paths and addresses
 
 bad=0
 ok() { echo "ok $1"; }
-fail() { echo "fail $1"; bad=1; }
+flag() { bad=1; [[ $mode == report || ! -e $REPORT/started ]] || : >"$REPORT/failed"; }  # --end remembers it
+fail() { echo "fail $1"; flag; }
 die() { fail "$1"; exit 1; }
 walk() { docker -H "unix://$RUN/docker.sock" "$@"; }  # the walk's daemon
 until_true() {  # seconds command...
@@ -67,28 +69,35 @@ until_true() {  # seconds command...
 vpn_is() { timeout 30 docker inspect --type container -f '{{.Id}} {{.State.StartedAt}} {{.State.Running}}' gluetun; }
 vpn_healthy() { [[ $(timeout 30 docker inspect --type container -f '{{.State.Health.Status}}' gluetun) == healthy ]]; }
 own_new() { timeout 30 docker ps -q --no-trunc | grep -vxF -f "$REPORT/before/running" -f "$REPORT/daemon-id"; }
-snapshot() {  # folder; testerbox's own Docker, the VPN container, its firewall, the stack's files (never a content)
-  local d=$1
-  mkdir -p "$d" &&
-    docker ps -a --no-trunc --format '{{.ID}} {{.Names}}' | sort >"$d/containers" &&
-    docker ps -q --no-trunc | sort >"$d/running" &&
-    docker volume ls -q | sort >"$d/volumes" &&
-    docker network ls --no-trunc --format '{{.ID}} {{.Name}}' | sort >"$d/networks" &&
-    docker image ls -a --no-trunc --format '{{.ID}} {{.Repository}}:{{.Tag}}' | grep -vF -f "$REPORT/pulled-ids" | sort >"$d/images" &&
-    vpn_is >"$d/vpn" &&
-    docker exec gluetun sh -c 'iptables -S && ip6tables -S' | sort >"$d/vpn_rules" &&  # its own VPN restart moves one
-    find "$STACK" -printf '%P %y %m %U %G %s %T@ %i\n' | sort >"$d/stack"
+LISTS=(containers volumes networks images vpn vpn_rules stack)
+read_list() {  # testerbox's own Docker, the VPN container, its firewall, the stack's files (never a content)
+  case $1 in
+    containers) docker ps -a --no-trunc --format '{{.ID}} {{.Names}}' | sort ;;
+    volumes) docker volume ls -q | sort ;;
+    networks) docker network ls --no-trunc --format '{{.ID}} {{.Name}}' | sort ;;
+    images) docker image ls -a --no-trunc --format '{{.ID}} {{.Repository}}:{{.Tag}}' | grep -vF -f "$REPORT/pulled-ids" | sort ;;
+    vpn) vpn_is ;;
+    vpn_rules) docker exec gluetun sh -c 'iptables -S && ip6tables -S' | sort ;;  # its own VPN restart moves one
+    stack) find "$STACK" -printf '%P %y %m %U %G %s %T@ %i\n' | sort ;;
+  esac
+}
+snapshot() {  # folder; each list by itself, so one that can't be read never hides another
+  local f rc=0
+  mkdir -p "$1" || return 1
+  for f in "${LISTS[@]}"; do read_list "$f" >"$1/$f" || { echo "not read" >>"$1/$f"; rc=1; }; done
+  return "$rc"
 }
 compare() {
   local f
-  snapshot "$REPORT/after" || { fail after_read; return; }
-  for f in containers volumes networks images vpn vpn_rules stack; do
+  snapshot "$REPORT/after"
+  for f in "${LISTS[@]}"; do
     if cmp -s "$REPORT/before/$f" "$REPORT/after/$f"; then ok "same_$f"; else
       echo "count changed_$f $(comm -3 "$REPORT/before/$f" "$REPORT/after/$f" | wc -l)"
       fail "same_$f"
     fi
   done
   if until_true "${WALK_HEALTH_WAIT:-90}" vpn_healthy; then ok vpn_healthy; else fail vpn_healthy; fi
+  : >"$REPORT/compared"
 }
 
 # A Lodestar that runs on testerbox itself, in no container. One in testerbox's own Docker is own_new's.
@@ -102,9 +111,10 @@ on_the_host() {
 
 # ---------------------------------------------------------------- down and the end
 down() {  # safe at any moment, and twice
-  local rc=0 id
-  if grep -qs "^# $NAME$" /usr/local/bin/docker; then rm -f /usr/local/bin/docker || rc=1; fi
-  if grep -qs "^# $NAME$" /usr/local/bin/walk-browser; then rm -f /usr/local/bin/walk-browser || rc=1; fi
+  local rc=0 id f
+  for f in docker walk-browser; do
+    if grep -qs "^# $NAME$" "/usr/local/bin/$f"; then wrapper "$f" "echo 'The walk has ended.' >&2; exit 1" || rc=1; fi
+  done
   if docker inspect --type container "$NAME" >/dev/null; then timeout 120 docker rm -fv "$NAME" >/dev/null || rc=1; fi
   # Only a clear "no such container" is an answer: a Docker that doesn't answer isn't a "no".
   [[ $(timeout 30 docker inspect --type container "$NAME" 2>&1 >/dev/null) == *[Nn]"o such container"* ]] || rc=1
@@ -118,6 +128,15 @@ down() {  # safe at any moment, and twice
   if on_the_host; then fail nothing_outside; fi
   if ((rc)); then fail walk_down; else ok walk_down; fi
   return "$rc"
+}
+wrapper() {  # name, its last lines; put in place in one move, so the name never falls back to the real one
+  printf '#!/bin/sh\n# %s\n%s\n' "$NAME" "$2" >"/usr/local/bin/.$1.new" && chmod 0755 "/usr/local/bin/.$1.new" &&
+    mv -f "/usr/local/bin/.$1.new" "/usr/local/bin/$1"
+}
+same_image() {  # the session may have pulled a newer image under the same tag, which nobody checked
+  local ran
+  ran=$(timeout 30 docker -H "unix://$RUN/docker.sock" inspect --type container -f '{{.Image}}' lodestar) || return 0
+  if [[ -s $REPORT/given && $ran == "$(<"$REPORT/given")" ]]; then ok same_lodestar; else fail same_lodestar; fi
 }
 release_guard() {  # as qual.sh: both chains are read first, so an iptables error is never "gone"
   local in mg
@@ -135,11 +154,14 @@ leak_test() {  # log
 }
 the_end() {
   trap '' HUP INT TERM
+  [[ -e $REPORT/stopped || $mode == run ]] || fail cut_off  # nobody watched it to its end
+  same_image
   if ! down; then fail guard_kept; exit 1; fi  # the walk may still crawl, in the tunnel: the guard stays
-  [[ ! -s $REPORT/before/stack ]] || compare  # before the leak test, which makes the VPN container again
+  # Once, and before the leak test, which makes the VPN container again.
+  if [[ -e $REPORT/compared ]]; then echo "saw compared_before"; elif [[ -e $REPORT/before/running ]]; then compare; fi
   release_guard
   if leak_test "$REPORT/leak2.log"; then ok leak2; else fail leak2; fi
-  if ((bad)); then echo "fail walk"; exit 1; fi
+  if ((bad)) || [[ -e $REPORT/failed ]]; then echo "fail walk"; exit 1; fi
   echo "ok walk"; exit 0
 }
 
@@ -148,15 +170,19 @@ the_end() {
 report() {
   local f=$W/report.md pw kind n
   [[ -f $f && ! -L $f ]] && (($(wc -c <"$f") < 65536)) || die report_there
-  [[ -f $W/password && ! -L $W/password ]] && pw=$(tr -d '\r\n' <"$W/password") && ((${#pw} >= 8)) || die password_file
+  if [[ ! -e $W/password && ! -L $W/password ]]; then
+    echo "saw no_password"; pw="no password was chosen $RANDOM$RANDOM"  # a walk that got stuck before it
+  else
+    [[ -f $W/password && ! -L $W/password ]] && pw=$(tr -d '\r\n' <"$W/password") && ((${#pw} >= 8)) || die password_file
+  fi
   while IFS=: read -r kind n; do fail "report_line $kind $n"; done < <(
     grep -nF -- "$pw" "$f" | sed 's/:.*//; s/^/password:/'
     grep -niE 'magnet:|xt=urn' "$f" | sed 's/:.*//; s/^/magnet:/'
     grep -niE '(^|[^0-9a-z])([0-9a-f]{40}|[0-9a-f]{64}|[a-z2-7]{32})([^0-9a-z]|$)' "$f" | sed 's/:.*//; s/^/hash:/'
-    grep -nE '[0-9A-F]{4}(-[0-9A-F]{4}){3}' "$f" | sed 's/:.*//; s/^/token:/'
+    grep -niE '[0-9A-F]{4}(-[0-9A-F]{4}){3}' "$f" | sed 's/:.*//; s/^/token:/'
     # Not addresses of anybody: this machine's own loopback, and the guide's examples.
     sed -E 's/\b(127\.0\.0\.1|0\.0\.0\.0|192\.168\.1\.20|172\.17\.0\.1)\b//g' "$f" |
-      grep -nE '([0-9]{1,3}\.){3}[0-9]{1,3}|([0-9a-fA-F]{1,4}:){3,}[0-9a-fA-F]{0,4}' | sed 's/:.*//; s/^/address:/'
+      grep -nE '([0-9]{1,3}\.){3}[0-9]{1,3}|([0-9a-fA-F]{1,4}:){3,}[0-9a-fA-F]{0,4}|[0-9a-fA-F]::|::[0-9a-fA-F]' | sed 's/:.*//; s/^/address:/'
     grep -nE '(^|[^[:alnum:]/.])/(home|root|opt|srv|run|var|tmp|mnt)/' "$f" | sed 's/:.*//; s/^/path:/'
   )
   if ((bad)); then echo "fail report"; exit 1; fi
@@ -199,7 +225,7 @@ have() {  # image; pulled by digest into testerbox's own Docker, and noted, only
 give() {  # image tag; hands it to the walk's daemon under that tag
   local id
   id=$(docker save "$(docker image inspect -f '{{.Id}}' "$1")" | walk load | sed -n 's/^Loaded image.*\(sha256:[0-9a-f]*\)$/\1/p' | tail -n 1)
-  [[ $id =~ ^sha256:[0-9a-f]{64}$ ]] && walk tag "$id" "$2"
+  [[ $id =~ ^sha256:[0-9a-f]{64}$ ]] && walk tag "$id" "$2" && echo "$id" >"$REPORT/given"  # Lodestar's is the last
 }
 notice_served() {  # the version the image's own notice has, asked without any network
   walk run -d --name notice --network none -e LODESTAR_DHT_ENABLED=false -e LODESTAR_SCRAPE_ENABLED=false "$REPO:$TAG" >/dev/null || return 1
@@ -209,9 +235,6 @@ notice_served() {  # the version the image's own notice has, asked without any n
       .catch(() => { if (Date.now() > until) process.exit(1); setTimeout(ask, 1000); });
     ask();'
   walk rm -fv notice >/dev/null
-}
-wrapper() {  # name, its last lines
-  printf '#!/bin/sh\n# %s\n%s\n' "$NAME" "$2" >"$RUN/$1" && install -m 0755 "$RUN/$1" "/usr/local/bin/$1"
 }
 start_daemon() {
   install -d -m 0755 "$W" "$RUN" && install -m 0644 "$HERE/browser.js" "$RUN/browser.js" || die folders
@@ -251,7 +274,7 @@ held=1  # from here on, every way out goes through the_end
 host_guard_hold && host_guard_held || die guard_held
 ok guard_held
 until_true "${WALK_HEALTH_WAIT:-90}" vpn_healthy || die gluetun_healthy
-snapshot "$REPORT/before" || die before_read
+snapshot "$REPORT/before" && docker ps -q --no-trunc | sort >"$REPORT/before/running" || die before_read
 start_daemon
 served=$(notice_served)
 if [[ $served != "$NOTICE" ]]; then  # a changed notice is never accepted for the owner
@@ -270,11 +293,12 @@ until [[ -n $why ]]; do
   sleep 1
   if [[ -e $REPORT/stop.request ]]; then why=asked
   elif ((SECONDS - ready >= LIMIT)); then why=time_limit
-  elif on_the_host; then why=lodestar_outside bad=1
-  elif [[ $(vpn_is) != "$(<"$REPORT/before/vpn")" ]]; then why=vpn_changed bad=1
+  elif on_the_host; then why=lodestar_outside; flag
+  elif [[ $(vpn_is) != "$(<"$REPORT/before/vpn")" ]]; then why=vpn_changed; flag
   elif [[ -n $(own_new) ]]; then
-    why=own_docker_used bad=1
+    why=own_docker_used; flag
     own_new | while read -r id; do timeout 60 docker stop -t 5 "$id" >/dev/null; done
-  elif ! running "$NAME"; then why=daemon_gone bad=1; fi
+  elif ! running "$NAME"; then why=daemon_gone; flag; fi
 done
+: >"$REPORT/stopped"
 echo "saw stop: $why, after $(((SECONDS - ready) / 60)) min"

@@ -60,6 +60,7 @@ if name != "docker": end(99)
 if args[0] == "-H":  # the walk's own daemon
     args = args[2:]
     if args[0] == "load": sys.stdin.read(); end(0, "Loaded image ID: sha256:" + "1" * 64)
+    if args[0] == "inspect": end(0, os.environ.get("WALKED", "sha256:" + "1" * 64))
     if "--entrypoint" in args and "node" in args: end(0, os.environ.get("NOTICE_SERVED", "7"))
     end()
 own = lines("own")
@@ -75,7 +76,9 @@ if args[:2] == ["image", "inspect"]:
 if args[0] == "pull": save("images", [*lines("images"), f"sha256:{len(lines('images')):064d} {args[-1]}"]); end()
 if args[0] == "rmi": save("images", [r for r in lines("images") if r.split()[1] != args[-1]]); end()
 if args[0] == "save": end(0, "image")
-if args[0] == "exec": end(0, "-P OUTPUT DROP")
+if args[0] == "exec":
+    if not any(r.endswith(" gluetun") for r in own): end(1)
+    end(0, "-P OUTPUT DROP")
 if args[0] == "run": save("own", [*own, "f" * 64 + " lodestar-walk"]); end(0, "f" * 64)
 if args[0] == "stop": save("own", [r for r in own if r.split()[0] != args[-1]]); end()
 if args[0] == "rm":
@@ -185,7 +188,9 @@ class Script(Base):
         return p
 
     def assert_clean(self):
-        self.assertEqual(sorted(x.name for x in self.bin.iterdir()), [])
+        for wrapper in self.bin.iterdir():  # what's left of them refuses, until back.sh takes it away
+            r = subprocess.run([str(wrapper), "ps"], capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stderr), (1, "The walk has ended.\n"))
         self.assertNotIn("lodestar-walk", (self.st / "own").read_text())
         self.assertEqual((self.st / "images").read_text().count("\n"), 1)
         self.assertEqual("".join(f.read_text() for f in self.st.glob("ipt.*")), "")
@@ -275,9 +280,41 @@ class Script(Base):
         code, said = self.whole("--down")
         self.assertEqual((code, said), (0, "ok walk_down\n"))
         self.assertIn("lodestar-leak-host", "".join(f.read_text() for f in self.st.glob("ipt.*")))  # until the end
-        code, said = self.whole("--end")
-        self.assertEqual((code, said.splitlines()[-1]), (0, "ok walk"), said)
+        code, said = self.whole("--end")  # all is in order again, but nobody watched it to its end
+        self.assertEqual((code, said.splitlines()[-1]), (1, "fail walk"), said)
+        for line in ("fail cut_off", "ok same_vpn", "ok guard_released", "ok leak2"):
+            self.assertIn(line, said)
         self.assert_clean()
+
+    def test_the_end_alone_remembers_a_finding_and_compares_once(self):
+        p = self.ready()
+        (self.st / "strays").write_text(f"{os.getpid()}\n")
+        self.finish(p)
+        (self.st / "strays").unlink()
+        # The second leak test has made the VPN container again.
+        (self.st / "own").write_text((self.st / "own").read_text().replace("a" * 64, "e" * 64))
+        code, said = self.whole("--end")
+        self.assertEqual((code, said.splitlines()[-1]), (1, "fail walk"), said)
+        self.assertIn("saw compared_before", said)
+        self.assertNotIn("fail same_vpn", said)
+
+    def test_a_vpn_container_that_is_gone_hides_no_other_list(self):
+        p = self.ready()
+        self.env["WALK_HEALTH_WAIT"] = "1"
+        (self.st / "own").write_text("b" * 64 + " other\n" + "f" * 64 + " lodestar-walk\n")
+        code, said = self.finish(p)
+        self.assertEqual(code, 1)
+        for line in ("saw stop: vpn_changed", "fail same_vpn", "fail same_vpn_rules", "fail same_containers", "ok same_stack",
+                     "ok same_images", "fail vpn_healthy"):
+            self.assertIn(line, said)
+
+    def test_an_image_the_session_pulled_itself_is_named(self):
+        self.env["WALKED"] = "sha256:" + "2" * 64
+        p = self.ready()
+        (self.report / "stop.request").touch()
+        code, said = self.finish(p)
+        self.assertEqual(code, 1)
+        self.assertIn("fail same_lodestar", said)
 
     def test_a_daemon_that_stays_keeps_the_guard(self):
         p = self.ready()
@@ -325,13 +362,19 @@ class Script(Base):
         self.assertEqual((code, said), (0, good))
         self.assertEqual((self.report / "report.md").read_text(), good)
         for text, kind in ((f"I chose {PASSWORD}.", "password"), ("magnet:?x", "magnet"), ("hash " + "ab" * 20, "hash"),
-                           ("token 12AB-34CD-56EF-7890", "token"), ("saw 203.0.113.9", "address"),
+                           ("token 12AB-34CD-56EF-7890", "token"), ("token 12ab-34cd-56ef-7890", "token"),
+                           ("at 2606:4700::1111", "address"), ("at fe80::1", "address"), ("at 2001:db8::5", "address"), ("saw 203.0.113.9", "address"),
                            ("at 2001:db8:1:2::1", "address"), ("in /srv/lodestar-walk/x", "path")):
             (self.walk / "report.md").write_text(good + text + "\n")
             code, said = self.whole("--report")
             self.assertEqual(code, 1, text)
             self.assertIn(f"fail report_line {kind} 3\n", said)
             self.assertNotIn(text, said)
+        (self.walk / "report.md").write_text(good)
+        (self.walk / "password").unlink()  # stuck before the password: the report still counts
+        self.assertEqual(self.whole("--report"), (0, "saw no_password\n" + good))
+        (self.walk / "password").write_text("short")
+        self.assertEqual(self.whole("--report"), (1, "fail password_file\n"))
 
 
 @unittest.skipUnless(os.environ.get("COLD_WALK_DOCKER"), "needs root, a real Docker and image pulls: by hand")
@@ -368,7 +411,6 @@ h.createServer((q, a) => { if (q.url.endsWith("/notice")) return a.end('{"versio
         self.sh("docker", "push", "-q", f"{self.registry}:x")
         ref = self.sh("docker", "image", "inspect", "-f", "{{index .RepoDigests 0}}", f"{self.registry}:x")
         self.sh("docker", "rmi", f"{self.registry}:x")
-        self.sh("docker", "rmi", ref)  # so the script has to pull it, and to take it away again
         self.args[3] = ref
         # The real gluetun image with a tunnel that leads nowhere, called healthy.
         (self.stack / "secrets/wg0.conf").write_text(
