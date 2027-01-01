@@ -54,7 +54,7 @@ If Claude is available again and the runner has stopped:
 ## 5. Path B: a single agent without the runner
 Use this path for any agent without Claude's cloud sessions, `send_message` or the runner's scheduled tasks, including agents from other vendors.
 
-**Path B starts only with an explicit handover.** A stale timestamp proves nothing: `updated_at` can be old because a state push failed, and the watchdog starts a new runner after 4 hours on its own. So:
+**Path B starts only with an explicit handover.** A stale timestamp proves nothing: `updated_at` can be old because a state push failed, and the watchdog starts a new runner on its own after 4 hours, or 17 while nothing is built or tested. So:
 1. **The owner hands over.** The owner disables the scheduled tasks "Lodestar runner watchdog" and the runner's scheduled task (claude.ai → scheduled tasks), and tells the runner to stop if it's still reachable.
 2. **The handover is recorded** in `HANDOVER.md` at the root of the `runner-state` branch, by the owner or by you on the owner's explicit instruction. It names who holds the build, since when, that the runner and watchdog are stopped, and the open claims (below).
 3. **Claims.** Before you start a slice, add a line for it to `HANDOVER.md` (`<slice id> · <your agent name> · <branch> · <owned paths> · <date> · <state>`) and push. Then branch, and open a **draft PR** as soon as the branch has its first real commit (the decisions-file stub is enough; never an empty commit). Update the state (`building`, `in review`) as it changes, and keep the line until the PR merges.
