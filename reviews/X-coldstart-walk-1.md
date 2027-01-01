@@ -9,8 +9,8 @@
 | 1 | A gap in the guide: section 3.3 gets steps for Docker Compose with a gluetun that already runs. M8-DOC-3b-5 |
 | 2 | Comes from the walk: its stand-in for the VPN container shares a network, so it shows "host". The brief of the second walk says so. Nothing for the guide |
 | 3 | Lodestar did the right thing: inside a VPN container's network, a loopback address can't be reached from outside. The real port is published on this machine only, so the page wasn't open to others. The guide says not to set it there. M8-DOC-3b-5 |
-| 4, 5, 7 to 9 | Small wordings. M8-DOC-3b-5 |
-| 6 | As built: whoever answers later goes back to the page they came from, without the wizard. **Search** has a line that crawling hasn't started, and **Waiting for you** opens the question. The guide gets both. M8-DOC-3b-5 |
+| 4, 5, 7 to 9 | Small wordings. The full notice does scroll in its own box once opened (checked in the code). M8-DOC-3b-5 |
+| 6 | As built: whoever answers later lands on **Search**, without the wizard. **Search** has a line that crawling hasn't started, and **Waiting for you** opens the question. The guide gets both. M8-DOC-3b-5 |
 | 10 | Harmless with Compose. The guide says so. M8-DOC-3b-5 |
 
 No fault in Lodestar was found. The project's instructions for developers and testerbox's notes reached the session. It says that it used none of them.
