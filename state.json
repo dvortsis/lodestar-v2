@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2027-01-01T01:54:38Z",
+  "updated_at": "2027-01-01T03:10:48Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2027-01-01T01:54:38Z",
+  "last_heartbeat": "2027-01-01T03:10:48Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -9536,9 +9536,9 @@
     ],
     "last_heartbeat_note": "The runner role is being handed to Claude Duet (HANDOVER-DUET.md). #1851 waits for its checks; Bench 10M runs on testerbox.",
     "last_green": {
-      "commit": "df7cafa78a4037a887f0a98be0c95868939b8c24",
-      "at": "2027-01-01T00:11:25Z",
-      "note": "#1875: every job passed or was skipped; the nightly runs of 2026-12-31 are green too"
+      "commit": "291385b4441659ef21d56444677690b88ca6e8ca",
+      "at": "2027-01-01T03:10:48Z",
+      "note": "#1877; every job of main's run green"
     }
   },
   "ops": [
@@ -11940,15 +11940,15 @@
     }
   ],
   "slots": {
-    "updated": "2027-01-01T01:54:38Z",
+    "updated": "2027-01-01T03:10:48Z",
     "items": [
       {
         "slot": 1,
-        "slice": "G-v1-vs-bitmagnet",
+        "slice": "X-coldstart-walk",
         "role": "build",
         "agent": "claude",
-        "doing": "testerbox: the update from 0.6.1 measured on 12.4 million torrents, the dry run of the 24-hour run, then a newcomer's installation from the guide alone",
-        "since": "2026-12-30T20:55:13Z",
+        "doing": "testerbox: a newcomer installs Lodestar from the guide alone, behind the VPN",
+        "since": "2027-01-01T03:10:48Z",
         "owner": "runner",
         "session": "session_01EYhgh4JX3AmHzKXPjYCoUg"
       },
@@ -11957,7 +11957,7 @@
         "slice": "M8-DOC-4",
         "role": "build",
         "agent": "claude",
-        "doing": "1.0's release notes and the README's logo, as a branch that waits for the cut",
+        "doing": "1.0's release notes: the last round, with the measured update from 0.6.1",
         "since": "2026-12-30T21:45:41Z",
         "owner": "runner",
         "session": "session_01MMjhn8nYbBdVCZVm7mN3LU"
@@ -12145,7 +12145,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2027-01-01T01:54:38Z",
+  "heartbeat": "2027-01-01T03:10:48Z",
   "updated": "2026-12-29T15:52:15Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
