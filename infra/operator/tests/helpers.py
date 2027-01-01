@@ -53,7 +53,7 @@ class FakeGitHub:
                  run_created=T0):
         self.calls, self.token, self.selection = [], token, selection
         self.run_created = run_created.strftime("%Y-%m-%dT%H:%M:%SZ") if run_created else None
-        self.perms = {"pull_requests": "write", "metadata": "read"} if perms is None else perms
+        self.perms = {"pull_requests": "write", "actions": "read", "metadata": "read"} if perms is None else perms
         self.repos = ["o/r"] if repos is None else repos
         self.lists = lists or {}
 
