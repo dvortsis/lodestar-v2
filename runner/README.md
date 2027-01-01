@@ -57,7 +57,7 @@ The list lives in `state.json` under `watched_sessions`.
 - for a PR title or body the operator's bot changed, the OP-4 tripwire flags it, and the runner checks the PR's head and diff itself.
 
 ## What it does on each wake (reconcile, then act)
-1. **Load state.** Fetch `runner-state` and `main`. Check `runner_session` (see "Who merges"), and make sure the marker file exists. **If `HANDOVER.md` exists at the root of `runner-state`, another agent holds the build** (`docs/handoff.md` §5). Launch nothing, merge nothing, and push nothing except to `runner-state` to register the claimed branches and draft PRs as slices. Only after the owner confirms: remove `HANDOVER.md`, re-enable the fixed watchdog trigger (it's long-lived; never recreate it), and recreate only your own session-bound tasks (the hourly check).
+1. **Load state.** Fetch `runner-state` and `main`. Check `runner_session` (see "Who merges"), and make sure the marker file exists. **If `HANDOVER.md` exists at the root of `runner-state`, another agent holds the build** (`docs/handoff.md` §5). Launch nothing, merge nothing, and push nothing except to `runner-state` to register the claimed branches and draft PRs as slices. Only after the owner confirms: remove `HANDOVER.md`, re-enable the fixed watchdog trigger (it's long-lived; never recreate it), and recreate only your own session-bound tasks (the scheduled check).
 2. **Keep `main` green.** If the latest push run of CI on `main` is red in `ci-ok`, find the merge that broke it. Fix it the fastest way:
    - **Revert:** open a revert PR. Its review checks only that it is a clean revert.
    - **Port a fix:** port the fix if one exists.

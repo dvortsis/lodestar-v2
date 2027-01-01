@@ -1274,11 +1274,11 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
 
 150. **Less usage and time, without less quality** (owner, 2027-01-01, in Agent Runner's session, after the runner's list of savings: "Go with your recommendations.").
     - **What changes:**
-      - **Idle times:** while nothing is built or tested, the runner and testerbox's session look in twice a day. The watchdog (§2.20) allows for it: 13 and 17 hours then, and 2 and 4 hours as before at every other time.
-      - **1.1's screens are built by Sonnet** (§1b), each with an Opus review. Security, search and crawler work stays with Opus.
+      - **Idle times:** while nothing is built or tested, the runner and testerbox's session look in twice a day. The watchdog (§2.22) allows for it: 13 and 17 hours then, and 2 and 4 hours as before at every other time.
+      - **Most of 1.1's screens are built by Sonnet** (§1b), each with an Opus review. Security, search and crawler work stays with Opus, and so do the screens for passwords and keys.
       - **One session builds a group of related screens.**
-      - **Finished work leaves the plan file** (`runner/slices.yaml`), which every session reads in part.
-      - **The two day-long tests of the release candidate run at the same time,** on testerbox and on the owner's Windows PC.
+      - **Finished work shrinks to one short line in the plan file** (`runner/slices.yaml`), which every session reads in part.
+      - **The two day-long tests of the release candidate run at the same time,** on testerbox and on the Windows PC the owner picks.
       - **The release pull request is prepared before the cut.**
     - **Unchanged:** the independent reviews, the day-long tests, and all checks on the release candidate.
 

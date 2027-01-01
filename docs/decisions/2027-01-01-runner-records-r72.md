@@ -8,7 +8,8 @@ The owner asked how to save usage and time without losing quality or features, a
 
 ## 1.1's screens
 - **Sonnet builds UI-4 to UI-9 and UI-11,** in three sessions: UI-4 with UI-5, UI-6 with UI-7, and UI-8, UI-9 and UI-11 together. Each pull request gets a fresh Opus review.
-- **Opus keeps** UI-0 to UI-3 and UI-13, which the other screens rest on or which judge them, UI-10 (the content filters) and UI-12 (sign-in and first setup).
+- **Opus keeps** UI-0 to UI-3 and UI-13, which the other screens rest on or which judge them, UI-10 (the content filters) and UI-12 (sign-in, first setup and Settings' security pages).
+- **If one of Sonnet's screens needs a change to how a password, key, login, consent or approval works,** that part stops and goes to Opus.
 
 ## Open-source parts
 The owner also asked whether ready-made libraries could save building time. Most of the large parts are ready-made already: search, the database, the web server, encryption, the charts of long series and the long lists. For what's left:
