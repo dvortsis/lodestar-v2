@@ -1282,6 +1282,11 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
       - **The release pull request is prepared before the cut.**
     - **Unchanged:** the independent reviews, the day-long tests, and all checks on the release candidate.
 
+151. **Two corrections to the Legal Notice before 1.0** (owner, 2027-01-01, in Agent Runner's session, asked "May I make these two corrections to the Legal Notice?" with the old and the new words of each: "Approve both corrections").
+    - **Searches:** the notice listed a query log among what Lodestar stores. Nothing writes one, so it now says that nothing about searches is stored, and that the setting does nothing yet.
+    - **Workers:** the list of what a worker keeps on its own computer now has what it knows of the DHT.
+    - **Unchanged:** version 7, which no release has shown yet, and the app's short summary of the notice.
+
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.
 - **First-load budget.** The approved plan said JS < 200 KB gzipped; the later UI plan (§10.1) uses ≤ 100 KB total first load (JS ≤ 45 KB). The stricter §10.1 figures apply until the owner says otherwise.
