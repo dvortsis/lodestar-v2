@@ -44,13 +44,14 @@ W=$SRC/docs/soak/tools/cold_walk/walk.sh
 ```
 
 ```sh
+id -u                                                                   # 0
 test ! -e "$R" && test ! -e "$SRC" && test ! -e /srv/lodestar-walk && test ! -e /usr/local/bin/docker && echo fresh   # fresh
 stat -c '%U %a' "$S/secrets/wg0.conf"                                   # root 600. Never read, print or copy it
 docker inspect -f '{{.State.Health.Status}}' gluetun                    # healthy
 pgrep -x lodestar || echo none                                          # none
 command -v docker curl iptables tcpdump jq git flock                    # seven paths; the first is /usr/bin/docker
 found=$(ls -d /CLAUDE.md /srv/CLAUDE.md ~/.claude/CLAUDE.md ~/.claude/rules 2>/dev/null); echo "${found:-no instructions}"   # no instructions
-grep -rls docker /etc/systemd/system /etc/cron* 2>/dev/null             # only Docker's own files and the bench loop's
+grep -rls docker /etc/systemd/system /usr/lib/systemd/system /etc/cron* /var/spool/cron 2>/dev/null   # only Docker's own files and the bench loop's
 ```
 
 **Stop if** a line differs, and report it. Don't remove a folder or a container you find. If only `gluetun` isn't healthy, start it as [the 24-hour run's step 1](crawl.md#step-1-names-checks-and-the-pause) says.
@@ -59,7 +60,9 @@ grep -rls docker /etc/systemd/system /etc/cron* 2>/dev/null             # only D
 
 **The line before it is about what the fresh session would be told without you knowing.** Look also at your own working folder: a `CLAUDE.md` there or above it, or a memory about Lodestar, reaches a subagent. If there's one you can't avoid by starting your session from an empty folder, go on, and say so in the report.
 
-**Pause testerbox.** The backstop takes the walk down and brings testerbox back after 4 hours, if the machine wasn't restarted:
+**The fresh session has to be root too,** because the walk's Docker and its folder are root's. Run `id -u` once without `sudo`, and start one subagent with only this prompt: "Run `id -u` and tell me the number." **Both have to say 0.** If one doesn't, stop and tell the runner.
+
+**Pause testerbox.** The backstop takes the walk down and brings testerbox back after 4 hours, if the machine wasn't restarted. Two things wait for you even then, because a subagent may still be at work: `docker` keeps refusing, and the bench loop stays paused, until you have done step 5:
 
 ```sh
 install -d -m 0700 -o root -g root "$R"
@@ -68,11 +71,9 @@ systemctl list-timers apt-daily.timer apt-daily-upgrade.timer --no-pager --no-le
 cat > "$R/back.sh" <<EOF
 #!/bin/sh
 systemctl stop cold-walk-backstop.timer 2>/dev/null
-for f in docker walk-browser; do
-  if grep -qs '^# lodestar-walk\$' "/usr/local/bin/\$f"; then rm -f "/usr/local/bin/\$f"; fi
-done
 systemctl start \$(cat "$R/timers")
-[ ! -e "$R/loop-paused" ] || rm -f /etc/lodestar-bench/paused "$R/loop-paused"
+# The bench loop needs docker, which refuses until the sheet's last step.
+[ ! -e "$R/loop-paused" ] || [ -e /usr/local/bin/docker ] || rm -f /etc/lodestar-bench/paused "$R/loop-paused"
 EOF
 cat > "$R/backstop.sh" <<EOF
 #!/bin/sh
@@ -134,6 +135,7 @@ Before it come `ok preflight`, `ok images_pulled`, `ok leak1`, `ok guard_held`, 
 Then check:
 
 ```sh
+hash -r                         # this shell may remember the real one
 command -v docker               # /usr/local/bin/docker
 docker ps --format '{{.Names}}' # gluetun, and nothing else: the stand-in
 ```
@@ -179,37 +181,44 @@ cat "$R/walk.log"                  # the last line: ok walk
 - **`fail walk_down` with `fail guard_kept`:** the walk's Docker may still run, in the tunnel. Tell the runner at once. Try `/usr/bin/docker rm -fv lodestar-walk`, then run the end alone.
 - **`fail guard_released`:** do what [the 24-hour run's step 4](crawl.md#step-4-the-run) says for that line.
 
-**If the log has `ok guard_held` but doesn't end with `ok walk` or `fail walk`** (it was cut off, the backstop fired, or testerbox was restarted), run the end alone. It ends with `fail walk`, because nobody watched the walk to its end; the other lines still count:
+**If the log has `ok guard_held` but doesn't end with `ok walk` or `fail walk`** (it was cut off, the backstop fired, or testerbox was restarted), run the end alone. It ends with `fail walk`, because nobody watched the walk to its end; the other lines still count. The backstop goes first, so that it can't bring testerbox back in the middle of the second leak test:
 
 ```sh
 . /opt/lodestar-walk-report-<n>/names && echo loaded   # loaded
+systemctl stop cold-walk-backstop.timer
+systemctl is-active cold-walk.service cold-walk-backstop.service                # inactive, twice; or wait
+systemctl stop apt-daily.timer apt-daily-upgrade.timer
 systemd-run --collect --unit=cold-walk-end -p StandardOutput=append:"$R/walk.log" bash "$W" --end "$S" "$R" "$ENTRY" "$IMAGE" "$TAG" "$COMMIT" "$NOTICE"
+systemctl is-active cold-walk-end      # again until it says inactive, about 15 min. Then go on below
 ```
 
-**After a restart of the machine,** nothing of the walk runs, but the backstop is gone too, and plain `docker` doesn't work until `back.sh` has run. The VPN container stays down by itself: start it as in step 1, then run the end alone. Its new start time shows as `fail same_vpn`.
+**After a restart of the machine,** nothing of the walk runs, but the backstop is gone too, and plain `docker` doesn't work until the block "Bring testerbox back" has run. The VPN container stays down by itself: start it as in step 1, then run the end alone. Its new start time shows as `fail same_vpn`.
 
 **If it was cut off before `ok guard_held`,** the first leak test may have left its guard. The check below shows it; take it off as for `fail guard_released`.
 
-**The report:**
+**The report. First be sure that the subagent has stopped:** it may still write.
 
 ```sh
 . /opt/lodestar-walk-report-<n>/names && echo loaded   # loaded
 bash "$W" --report "$S" "$R" "$ENTRY" "$IMAGE" "$TAG" "$COMMIT" "$NOTICE"
 ```
 
-- **It prints the report only if nothing in it looks private.** `fail report_line <kind> <n>` names the line: a password, magnet, hash, token, address or path. Replace only that word in `/srv/lodestar-walk/report.md` with `[removed]`, and run it again.
-- **`saw no_password`:** the session never got as far as a password. That's fine. `fail password_file` means that the file is unusable: look at it, and search the report for the password yourself.
+- **It prints the report only if nothing in it looks private.** `fail report_line <kind> <n>` names the line: a password, magnet, hash, key, token, address or path. `fail report_text` means that it isn't plain text, `fail report_size` that it's empty or over 64 KiB. Replace only that word in `/srv/lodestar-walk/report.md` with `[removed]`, and run it again.
+- **`saw no_password`:** there's no password file, so nothing was searched for one. Read the report for a password before you send it, and withhold it if there is one. It's only fine if the session never got as far as a password.
+- **`fail password_file`:** the file isn't one line with the password alone. Correct the file, and run it again.
 - **Read it yourself for torrent names,** which the script can't know. Replace them the same way.
 - **Look at `last.png` and the other pictures** to see that the magnet was copied. They stay on testerbox.
 
-**Bring testerbox back,** however the walk ended. **First be sure that the subagent has stopped:** `back.sh` makes `docker` testerbox's own again. And nothing may be left of the walk:
+**Bring testerbox back,** however the walk ended. **The subagent must have stopped:** this makes `docker` testerbox's own again. And nothing may be left of the walk:
 
 ```sh
 . /opt/lodestar-walk-report-<n>/names && echo loaded   # loaded
 ls /run/lodestar-walk                                                                                           # No such file or directory
 /usr/bin/docker ps -a --format '{{.Names}}' | grep -x lodestar-walk; pgrep -x lodestar                          # nothing
 iptables -S INPUT | grep -c lodestar-leak-host; iptables -t mangle -S POSTROUTING | grep -c lodestar-leak-host  # 0 and 0
-sh "$R/back.sh"; command -v docker                                                                              # /usr/bin/docker
+grep -ls '^# lodestar-walk$' /usr/local/bin/docker /usr/local/bin/walk-browser | xargs -r rm -f
+hash -r; command -v docker                                                                                      # /usr/bin/docker
+sh "$R/back.sh"
 /usr/bin/docker inspect -f '{{.State.Health.Status}}' gluetun                                                   # healthy: it stays
 ```
 

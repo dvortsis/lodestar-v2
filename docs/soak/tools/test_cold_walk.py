@@ -361,20 +361,116 @@ class Script(Base):
         code, said = self.whole("--report")
         self.assertEqual((code, said), (0, good))
         self.assertEqual((self.report / "report.md").read_text(), good)
-        for text, kind in ((f"I chose {PASSWORD}.", "password"), ("magnet:?x", "magnet"), ("hash " + "ab" * 20, "hash"),
-                           ("token 12AB-34CD-56EF-7890", "token"), ("token 12ab-34cd-56ef-7890", "token"),
-                           ("at 2606:4700::1111", "address"), ("at fe80::1", "address"), ("at 2001:db8::5", "address"), ("saw 203.0.113.9", "address"),
-                           ("at 2001:db8:1:2::1", "address"), ("in /srv/lodestar-walk/x", "path")):
-            (self.walk / "report.md").write_text(good + text + "\n")
+        key = "qK7" + "Zx9+/" * 8 + "="
+        for text, kind in ((f"I chose {PASSWORD}.", "password"), (PASSWORD.upper(), "password"), ("magnet:?x", "magnet"),
+                           ("hash " + "ab" * 20, "hash"), ("x" + "ab" * 34, "hash"), ("ab" * 20 + "c", "hash"),
+                           (f"key {key}", "key"), ("token 12AB-34CD-56EF-7890", "token"), ("token 12ab-34cd-56ef-7890", "token"),
+                           ("at 2606:4700::1111", "address"), ("at fe80::1", "address"), ("at 2001:db8::5", "address"),
+                           ("saw 203.0.113.9", "address"), ("at 2001:db8:1:2::1", "address"),
+                           ("in /srv/lodestar-walk/x", "path"), ("file:///srv/x", "path"), ("see `/etc/hosts`", "path"),
+                           ("(/usr/bin/docker)", "path"), ("I was in /root", "path"), ("/root", "path"), ("~/x", "path")):
+            self.report_is(good + text + "\n")
             code, said = self.whole("--report")
             self.assertEqual(code, 1, text)
             self.assertIn(f"fail report_line {kind} 3\n", said)
             self.assertNotIn(text, said)
-        (self.walk / "report.md").write_text(good)
-        (self.walk / "password").unlink()  # stuck before the password: the report still counts
-        self.assertEqual(self.whole("--report"), (0, "saw no_password\n" + good))
-        (self.walk / "password").write_text("short")
-        self.assertEqual(self.whole("--report"), (1, "fail password_file\n"))
+            self.assertEqual((self.report / "report.copy").read_text(), "")
+        # A link into the guide isn't a path on this machine.
+        link = good + "- https://github.com/dvortsis/lodestar-v2/blob/main/docs/user/03-keep-lodestar-safe.md and `./data:/data`\n"
+        self.report_is(link)
+        self.assertEqual(self.whole("--report"), (0, link))
+
+    def report_is(self, text):
+        (self.walk / "report.md").write_bytes(text if isinstance(text, bytes) else text.encode())
+
+    def test_bytes_that_blind_a_search_hide_nothing(self):
+        self.walk.mkdir()
+        (self.walk / "password").write_text(PASSWORD + "\n")
+        self.report_is(b"# Report\n\0\n" + PASSWORD.encode())
+        self.assertEqual(self.whole("--report"), (1, "fail report_text\n"))
+        self.report_is(b"# Report\ncut \xe2\x82 " + PASSWORD.encode() + b" \xff /etc/x\n")
+        for locale in ("C", "C.UTF-8"):
+            self.env["LC_ALL"] = locale
+            self.assertEqual(self.whole("--report"), (1, "fail report_line password 2\nfail report_line path 2\nfail report\n"))
+
+    def test_a_password_file_that_isnt_the_password_alone_is_refused(self):
+        self.walk.mkdir()
+        self.report_is(f"# Report\nI chose {PASSWORD}.\n")
+        for text in (f"{PASSWORD}\nadmin\n", f"Password: {PASSWORD}\n", f"Password:{PASSWORD}\n", f"{PASSWORD} \n",
+                     f"{PASSWORD}\r\n", f"{PASSWORD}\n\n", f"{PASSWORD}\0\n", "short\n", ""):
+            with self.subTest(text):
+                (self.walk / "password").write_text(text, newline="")
+                self.assertEqual(self.whole("--report"), (1, "fail password_file\n"))
+        (self.walk / "password").unlink()
+        self.report_is("# Report\nStuck before it.\n")
+        self.assertEqual(self.whole("--report"), (0, "saw no_password\n# Report\nStuck before it.\n"))
+
+    def test_what_is_printed_is_what_was_checked(self):
+        self.walk.mkdir()
+        (self.walk / "password").write_text(PASSWORD)
+        self.report_is("# Report\n")
+        # A session still at work writes right after the copy was made (`tr` is the first to read that).
+        (self.stubs / "tr").write_text(f'#!/bin/sh\necho "{PASSWORD}" >> "{self.walk}/report.md"\nexec /usr/bin/tr "$@"\n')
+        (self.stubs / "tr").chmod(0o755)
+        self.assertEqual(self.whole("--report"), (0, "# Report\n"))
+        self.assertIn(PASSWORD, (self.walk / "report.md").read_text())
+
+
+class Sheet(unittest.TestCase):
+    """walk.md's own commands, where a slip would undo what the script keeps."""
+
+    def setUp(self):
+        self.text = (REPO / "docs/operations/v1-testerbox/walk.md").read_text(encoding="utf-8")
+        self.blocks = re.findall(r"```sh\n(.*?)```", self.text, re.S)
+
+    def block(self, part):
+        found = [b for b in self.blocks if part in b]
+        self.assertEqual(len(found), 1, part)
+        return found[0]
+
+    def test_the_backstop_leaves_the_refusing_wrappers(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tmp = Path(temp)
+            here = lambda s: s.replace("/usr/local/bin", f"{tmp}/bin").replace("/etc/lodestar-bench", f"{tmp}/bench")
+            stubs = tmp / "stubs"
+            for d in (tmp / "bin", tmp / "bench", stubs):
+                d.mkdir()
+            for name in ("systemctl", "docker"):
+                (stubs / name).write_text("#!/bin/sh\n")
+                (stubs / name).chmod(0o755)
+            for f in ("bin/docker", "bin/walk-browser"):
+                (tmp / f).write_text("#!/bin/sh\n# lodestar-walk\necho 'The walk has ended.' >&2; exit 1\n")
+            for f in ("bench/paused", "loop-paused", "timers", "walk.sh"):
+                (tmp / f).touch()
+            env = {"PATH": f"{stubs}:/usr/bin:/bin", "R": str(tmp), "W": str(tmp / "walk.sh"),
+                   **{k: "x" for k in ("S", "ENTRY", "IMAGE", "TAG", "COMMIT", "NOTICE")}}
+            run = lambda *c: subprocess.run(c, env=env, check=True, capture_output=True, text=True)
+            made = "\n".join(re.findall(r'^cat > "\$R/back(?:stop)?\.sh" <<EOF\n.*?^EOF$', self.block("back.sh\" <<EOF"), re.S | re.M))
+            run("/bin/bash", "-c", here(made))
+            run("/bin/sh", str(tmp / "backstop.sh"))
+            self.assertTrue((tmp / "backstop-fired").exists())
+            self.assertEqual(len(list((tmp / "bin").iterdir())), 2)
+            self.assertTrue((tmp / "bench/paused").exists())
+            # The last step takes them away, and then the pause.
+            last = self.block("xargs -r rm -f")
+            run("/bin/bash", "-c", here("\n".join(l for l in last.splitlines() if l.startswith(("grep -ls", "hash -r", "sh ")))))
+            self.assertEqual(list((tmp / "bin").iterdir()), [])
+            self.assertFalse((tmp / "bench/paused").exists())
+
+    def test_no_shell_answers_from_memory_which_docker_it_has(self):
+        for part in ("docker ps --format '{{.Names}}' # gluetun", "xargs -r rm -f"):
+            block = self.block(part)
+            self.assertLess(block.index("hash -r"), block.index("command -v docker"))
+
+    def test_the_end_alone_stops_the_backstop_first(self):
+        block = self.block("--end")
+        self.assertLess(block.index("systemctl stop cold-walk-backstop.timer"), block.index("systemd-run"))
+
+    def test_step_1_asks_who_runs_it_and_who_calls_docker(self):
+        block = self.block("echo fresh")
+        self.assertTrue(block.startswith("id -u "))
+        for folder in ("/etc/systemd/system", "/usr/lib/systemd/system", "/etc/cron*", "/var/spool/cron"):
+            self.assertIn(folder, block)
 
 
 @unittest.skipUnless(os.environ.get("COLD_WALK_DOCKER"), "needs root, a real Docker and image pulls: by hand")

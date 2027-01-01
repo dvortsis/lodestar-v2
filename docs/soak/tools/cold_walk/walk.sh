@@ -16,7 +16,7 @@
 # runs in testerbox's own Docker (it stops that container), or when a Lodestar runs without Docker
 # (it kills nothing by name: `saw stop: lodestar_outside` means that somebody has to, at once).
 #
-# The end: the wrappers only say that the walk has ended, until back.sh (the sheet) removes them, so a
+# The end: the wrappers only say that the walk has ended, until the sheet's last step removes them, so a
 # session that still works can't reach testerbox's own Docker by them. The daemon goes, with every container, image, network and volume of the
 # walk, because they are all in the daemon's one volume. Then testerbox's own lists, the VPN
 # container and the stack's files are compared with those from before, the guard is released, and the
@@ -166,27 +166,46 @@ the_end() {
 }
 
 # ---------------------------------------------------------------- the report
-# Nothing of a line that may hold something private is printed: only the kind and the line's number.
+# Checked and printed is one copy, so a late write can't slip in. Of a line that may hold something
+# private only the kind and the line's number are printed. Bytes, not characters: a broken one hides nothing.
+look() {  # kind file grep-arguments...
+  local kind=$1 f=$2 out n
+  shift 2
+  out=$(grep -an "$@" -- "$f")
+  case $? in
+    0) while IFS=: read -r n _; do fail "report_line $kind $n"; done <<<"$out" ;;
+    1) ;;
+    *) die report_read ;;
+  esac
+}
 report() {
-  local f=$W/report.md pw kind n
-  [[ -f $f && ! -L $f ]] && (($(wc -c <"$f") < 65536)) || die report_there
-  if [[ ! -e $W/password && ! -L $W/password ]]; then
-    echo "saw no_password"; pw="no password was chosen $RANDOM$RANDOM"  # a walk that got stuck before it
+  local f=$REPORT/report.copy pw="" size
+  export LC_ALL=C
+  [[ -f $W/report.md && ! -L $W/report.md ]] && head -c 65537 -- "$W/report.md" >"$f" || die report_there
+  size=$(wc -c <"$f")
+  ((size > 0 && size <= 65536)) || die report_size
+  [[ $(tr -d '\0' <"$f" | wc -c) == "$size" ]] || die report_text
+  if [[ -e $W/password || -L $W/password ]]; then
+    # Exactly one line, the password alone: anything else would be looked for as it stands, and not found.
+    [[ -f $W/password && ! -L $W/password ]] || die password_file
+    pw=$(cat -- "$W/password"); size=$(($(wc -c <"$W/password") - ${#pw}))
+    [[ ${#pw} -ge 8 && $pw != *[[:space:][:cntrl:]]* && ! ${pw,,} =~ ^(admin)?(password|pass|pw)[:=] ]] && ((size == 0 || size == 1)) || die password_file
+    look password "$f" -iF -e "$pw"
   else
-    [[ -f $W/password && ! -L $W/password ]] && pw=$(tr -d '\r\n' <"$W/password") && ((${#pw} >= 8)) || die password_file
+    echo "saw no_password"
   fi
-  while IFS=: read -r kind n; do fail "report_line $kind $n"; done < <(
-    grep -nF -- "$pw" "$f" | sed 's/:.*//; s/^/password:/'
-    grep -niE 'magnet:|xt=urn' "$f" | sed 's/:.*//; s/^/magnet:/'
-    grep -niE '(^|[^0-9a-z])([0-9a-f]{40}|[0-9a-f]{64}|[a-z2-7]{32})([^0-9a-z]|$)' "$f" | sed 's/:.*//; s/^/hash:/'
-    grep -niE '[0-9A-F]{4}(-[0-9A-F]{4}){3}' "$f" | sed 's/:.*//; s/^/token:/'
-    # Not addresses of anybody: this machine's own loopback, and the guide's examples.
-    sed -E 's/\b(127\.0\.0\.1|0\.0\.0\.0|192\.168\.1\.20|172\.17\.0\.1)\b//g' "$f" |
-      grep -nE '([0-9]{1,3}\.){3}[0-9]{1,3}|([0-9a-fA-F]{1,4}:){3,}[0-9a-fA-F]{0,4}|[0-9a-fA-F]::|::[0-9a-fA-F]' | sed 's/:.*//; s/^/address:/'
-    grep -nE '(^|[^[:alnum:]/.])/(home|root|opt|srv|run|var|tmp|mnt)/' "$f" | sed 's/:.*//; s/^/path:/'
-  )
-  if ((bad)); then echo "fail report"; exit 1; fi
-  cp -- "$f" "$REPORT/report.md" && cat -- "$f" && exit 0
+  look magnet "$f" -iE -e 'magnet:|xt=urn|btih'
+  look hash "$f" -iE -e '[0-9a-f]{32,}|[a-z2-7]{32,}'
+  look key "$f" -E -e '[A-Za-z0-9+/]{42,}'
+  look token "$f" -iE -e '[0-9a-f]{4}(-[0-9a-f]{4}){3}'
+  # Not addresses of anybody: this machine's own loopback, and the guide's examples.
+  sed -E 's/\b(127\.0\.0\.1|0\.0\.0\.0|192\.168\.1\.20|172\.17\.0\.1)\b//g' "$f" >"$f.addresses" || die report_read
+  look address "$f.addresses" -E -e '([0-9]{1,3}\.){3}[0-9]{1,3}|([0-9a-fA-F]{1,4}:){3,}[0-9a-fA-F]{0,4}|[0-9a-fA-F]::|::[0-9a-fA-F]'
+  # A link's own path follows a letter, so it isn't one of these.
+  look path "$f" -iE -e 'file:/|(^|[^[:alnum:]])~/|(^|[^[:alnum:]_/-])/+(bin|boot|dev|etc|home|lib|lib64|media|mnt|opt|proc|root|run|sbin|snap|srv|sys|tmp|usr|var)([^[:alnum:]_-]|$)'
+  : >"$f.addresses"
+  if ((bad)); then : >"$f"; echo "fail report"; exit 1; fi
+  mv -f -- "$f" "$REPORT/report.md" && cat -- "$REPORT/report.md" && exit 0
   die report_read
 }
 

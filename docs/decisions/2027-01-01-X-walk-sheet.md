@@ -5,7 +5,7 @@ The cold walk on testerbox has its sheet, `docs/operations/v1-testerbox/walk.md`
 ## The fence
 - **The walk gets a Docker daemon of its own, in gluetun's network namespace** (runner, 2026-12-30). Access to testerbox's own Docker is root on testerbox: one wrong command could remove the VPN container, and a forgotten network setting would crawl with the home address. In the walk's daemon a wrong network has no way out, because its own iptables rules, NAT and forwarding are off and gluetun's firewall is the only one.
 - **No firewall rules beside it.** The host guard and both leak tests stay, as for every crawl.
-- **`docker` is the walk's for everyone while it runs,** by a wrapper in `/usr/local/bin`. A wrapper only in the session's folder would need a changed PATH, and an agent's shell forgets that between two commands. Once the walk has ended, the wrapper refuses instead of going: a session still at work would otherwise get the real one. The sheet takes it away after the session has stopped.
+- **`docker` is the walk's for everyone while it runs,** by a wrapper in `/usr/local/bin`. A wrapper only in the session's folder would need a changed PATH, and an agent's shell forgets that between two commands. Once the walk has ended, the wrapper refuses instead of going: a session still at work would otherwise get the real one. Only the sheet's last step takes it away, after the session has stopped. The backstop leaves it, and with it the bench loop's pause.
 - **The VPN container has a stand-in there,** the same image asleep on the same network. So the guide's two check commands show the real firewall rules and the real tunnel.
 - **It stops mistakes, not an attack.** The daemon is privileged and the session has root. So the script also watches, and compares testerbox's Docker, the VPN container, its firewall rules and the stack's file list before and after.
 - **A walk that was cut off never says `ok walk`,** and the end run alone remembers every earlier finding.
@@ -14,7 +14,7 @@ The cold walk on testerbox has its sheet, `docs/operations/v1-testerbox/walk.md`
 ## The fresh session
 - **It's a subagent of testerbox's own session** (runner, 2026-12-30): no new login, no token, no extra user. The sheet checks first that no instruction file about the project reaches it.
 - **It gets a browser,** because the first run is in the web UI. It opens only Lodestar's address, and keeps the login between runs.
-- **The password goes into one file,** so the script can look for it in the report. A report with a password, magnet, hash, token, address or path isn't printed, only the kind and the line's number. Torrent names are for a person to find.
+- **The password goes into one file,** so the script can look for it in the report. A report with a password, magnet, hash, key, token, address or path isn't printed, only the kind and the line's number. Torrent names are for a person to find.
 
 ## The leftovers
 - **A sample without a readable snapshot is held to the limits of the nearest sample of the same process** (`analyze_cr0.py`). It's still counted as a missing snapshot, and not as one that named its limits.
