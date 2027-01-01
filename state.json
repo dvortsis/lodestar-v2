@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2027-01-01T03:10:48Z",
+  "updated_at": "2027-01-01T03:16:21Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2027-01-01T03:10:48Z",
+  "last_heartbeat": "2027-01-01T03:16:21Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11940,14 +11940,14 @@
     }
   ],
   "slots": {
-    "updated": "2027-01-01T03:10:48Z",
+    "updated": "2027-01-01T03:16:21Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-coldstart-walk",
         "role": "build",
         "agent": "claude",
-        "doing": "testerbox: a newcomer installs Lodestar from the guide alone, behind the VPN",
+        "doing": "testerbox: waits for X-walk-user, then a newcomer installs Lodestar from the guide alone",
         "since": "2027-01-01T03:10:48Z",
         "owner": "runner",
         "session": "session_01EYhgh4JX3AmHzKXPjYCoUg"
@@ -11964,14 +11964,13 @@
       },
       {
         "slot": 3,
-        "slice": "X-walk-sheet",
+        "slice": "X-walk-user",
         "role": "build",
         "agent": "claude",
-        "doing": "Empty: #1877 has merged",
-        "since": "2027-01-01T01:54:38Z",
+        "doing": "The newcomer's test runs as testerbox's ordinary user",
+        "since": "2027-01-01T03:16:21Z",
         "owner": "runner",
-        "session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-        "status": "idle"
+        "session": "session_01EYhgh4JX3AmHzKXPjYCoUg"
       },
       {
         "slot": 4,
@@ -12145,7 +12144,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2027-01-01T03:10:48Z",
+  "heartbeat": "2027-01-01T03:16:21Z",
   "updated": "2026-12-29T15:52:15Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
