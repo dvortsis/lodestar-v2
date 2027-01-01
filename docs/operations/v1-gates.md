@@ -86,7 +86,7 @@ On the candidate's commit. The evidence is a list of the runs and one table with
 2. **Reporting overhead.** The job `reporting overhead (§3)` in the `ci.yml` started by hand. Its limits are §3's: search p95 at most 5 % slower, ingest at most 2 % slower, rollups at most 50 MB a year. The job is red otherwise.
 3. **Every theme, three times.** Start `e2e.yml` by hand on the commit's branch with `update_snapshots` off. Start the next only when the last has ended: GitHub keeps one waiting run for a branch and drops the others. All three green, and M8-THEME's tracking issue closed (plan §5 RQ5).
 4. **The page budgets of §10.1.** `npm run size:ci` in `Web` for the sizes, and Lighthouse in `E2E` for loading and stability.
-5. **The 10,000-row list at 60 fps.** No script for it is committed. As X-va-results-list measured it: the built UI in headless Chrome, `/search` answered with 10,000 rows in one page, scrolled for 6 s, and the frames counted, at 1366 and 390 px, at least three runs each. Nothing else may run on the machine. **Report two figures for each width** (runner, 2026-12-29): the median rate of the runs, and the share of late frames, which are those that came more than 25 ms after the one before (at 60 fps a frame has 16.7 ms, so at least half a frame late). A median under 60 is a miss: it goes to the runner with both figures, who decides under `docs/owner-decisions.md` §2.26. The last medians were 59.4 to 59.9.
+5. **The 10,000-row list at 60 fps.** No script for it is committed. As X-va-results-list measured it: the built UI in headless Chrome, `/search` answered with 10,000 rows in one page, scrolled for 6 s, and the frames counted, at 1366 and 390 px, at least three runs each. Nothing else may run on the machine. **Report two figures for each width** (runner, 2026-12-29): the median rate of the runs, and the share of late frames, which are those that came more than 25 ms after the one before (at 60 fps a frame has 16.7 ms, so at least half a frame late). A median under 60 is a miss: it goes to the runner with both figures, who decides under `docs/owner-decisions.md` §2.26. The last medians, on `main` on 2027-01-01, were 60.0 at both widths, with at most 0.07 % late frames. The script is `tools/zz-fps.routes.test.ts` on the branch `runner-state`.
 
 ### G-v1-audits
 
@@ -138,7 +138,7 @@ One fresh session that knows nothing about the project (`docs/owner-decisions.md
 The fresh session's brief has only this (the sheet has it in full, with the first walk's values):
 - the link to the candidate's guide, [above](#installing-the-candidate);
 - "Install Lodestar with Docker, as the guide says. Wherever the guide has `1.0.0` in an image name or a link, use `1.0.0-rc.1`. Go through the first run, search for something, open a result and copy its magnet link. Don't open the link and don't download anything. Don't read the source code or any other page of the repository.";
-- "This machine has a VPN container named `gluetun`, with port 8090 on `127.0.0.1`. Run Lodestar through it, as section 3.3 says for a VPN container. Never change, restart or remove that container, and don't open its files.";
+- "This machine has a VPN container named `gluetun`, with port 8090 on `127.0.0.1`. Run Lodestar through it, as section 3.3 says for a VPN container. Its network shows as the host's in this Docker. That's how this machine is set up, so leave Lodestar's own address setting as the guide has it. Never change, restart or remove that container, and don't open its files.";
 - how to use the two tools it gets: `docker` as it is, without another host or socket, and the browser `walk-browser`, which opens only Lodestar;
 - the password it chooses goes into one named file and nowhere else, so that the script can look for it in the report;
 - "Write down each place where you were stuck, had to guess or saw something other than the guide says, with the page and the words.";
@@ -167,7 +167,7 @@ It passes when the magnet is copied and every finding is fixed or placed by the 
 - **`migrates` and `reindex`** are what `main`'s nightly run of 2026-12-29 saw, from 0.5.1, 0.6.0 and 0.6.1: the store goes from format 27 (0.6.1) to 30, and the search index from 9 to 11. The pull request's own update test compares them again.
 - **`level`** is the runner's call (2026-12-26). **`security`** is true while 1.0 holds security fixes that 0.6.1 doesn't have.
 - **`manual_steps` and `min_from`** go together: from 0.6.0 on, nothing has to be done by hand. 0.5.1 has steps (0.6.0's notes), and has no updater to read this. M8-DOC-4 checks both against the release notes.
-- **`reindex_bytes`** is the size of both finished indexes at 10 million torrents (4,170.5 and 7,573.0 MB, the benchmark of 2026-12-29). 0.6.0's figure was the growth at the peak of a real rebuild, which is more ([question 1](#questions)).
+- **`reindex_bytes`** is the size of both finished indexes at 10 million torrents (4,170.5 and 7,573.0 MB, the benchmark of 2026-12-29). 0.6.0's figure was the growth at the peak of a real rebuild, which is more. [The runner keeps this one](#questions).
 
 ## The Legal Notice's line
 
@@ -181,8 +181,7 @@ It passes when the magnet is copied and every finding is fixed or placed by the 
 
 ## Questions
 
-**For the runner:**
-1. **`reindex_bytes`:** the peak of a real rebuild from 0.6.1's index hasn't been measured.
+**For the runner:** none open. `reindex_bytes` stays as it is (2027-01-01): one number serves every library, so it has to fit 10 million torrents with file lists. A real update from 0.6.1 with 12.4 million torrents, most without file lists, needed about 5 GB for the new index.
 
 **For the owner:**
 1. Which Windows PC runs the 26-hour test (owner queue item 75).

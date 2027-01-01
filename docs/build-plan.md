@@ -1,12 +1,12 @@
 # Lodestar v2 build plan: v0.5.1 → 1.0, with helper-agent orchestration
 
 > First written 2026-10-22, after M3. It plans the order of work and who does it: the main session or a helper agent, per the delegation policy in `CLAUDE.md`.
-> **§0 is the current plan: §0.0 and §0.9 are from 2026-12-30 (runner records r70), §0.1 from 2026-12-27, the rest from 2026-11-12 (r4) and later notes.** r4 replaced the 2026-11-02 r3 status, ladder, owner queue and next actions, which the build had outrun; the track tables, the crawler program and the gate definitions keep their r3 text. It rests on the owner's answers in `docs/owner-decisions.md` §2.25–§2.60, on the runner's choices in `docs/decisions/2026-10-30-master-plan.md`, `docs/decisions/2026-11-02-master-plan-r2.md` and `docs/decisions/2026-11-02-master-plan-r3.md`, and on `docs/decisions/2026-11-12-master-plan-r4.md` and `docs/decisions/2026-11-13-master-plan-r4-reviews.md` (r4.1). **r5 (2026-11-20, owner)** replaces the crawler's build order and testing in §0.5 ("Path to 100"), with matching lines in §0.1, §0.2, §0.7 and §0.9 (`docs/decisions/2026-11-20-path-to-100.md`). **r5.1 (same day, owner)** makes the host A/B faster without weakening it: the lookup-cost pair is one treatment, controls stack on earlier winners, and each stage's image is ready before the previous one is decided (`docs/decisions/2026-11-20-path-to-100-cr-spec.md`, amending CR-SPEC before any data). **r6 (2026-11-26, owner)** is [`docs/plan/2026-11-26-fastest-1.0-proposal.md`](plan/2026-11-26-fastest-1.0-proposal.md) (owner-decisions §2.85): performance first, the 1.0 scope freeze, `lodestar-host` as the experiment host and D13 B. **Its crawler sequence is amended (2026-11-27, owner)** by [`docs/plan/2026-11-27-revised-path-to-100.md`](plan/2026-11-27-revised-path-to-100.md) (§2.86): round 1 (CR-R1) replaces the r5/r5.1 serial stages and Checkpoint 1 (§0.5). The rest of §0 still reads as r5.1 until the runner's r6 follow-up brings it in line; where they differ, the two plans win.
+> **§0 is the current plan: §0.0 and §0.9 are from 2027-01-01 (runner records r71), §0.1 from 2026-12-27, the rest from 2026-11-12 (r4) and later notes.** r4 replaced the 2026-11-02 r3 status, ladder, owner queue and next actions, which the build had outrun; the track tables, the crawler program and the gate definitions keep their r3 text. It rests on the owner's answers in `docs/owner-decisions.md` §2.25–§2.60, on the runner's choices in `docs/decisions/2026-10-30-master-plan.md`, `docs/decisions/2026-11-02-master-plan-r2.md` and `docs/decisions/2026-11-02-master-plan-r3.md`, and on `docs/decisions/2026-11-12-master-plan-r4.md` and `docs/decisions/2026-11-13-master-plan-r4-reviews.md` (r4.1). **r5 (2026-11-20, owner)** replaces the crawler's build order and testing in §0.5 ("Path to 100"), with matching lines in §0.1, §0.2, §0.7 and §0.9 (`docs/decisions/2026-11-20-path-to-100.md`). **r5.1 (same day, owner)** makes the host A/B faster without weakening it: the lookup-cost pair is one treatment, controls stack on earlier winners, and each stage's image is ready before the previous one is decided (`docs/decisions/2026-11-20-path-to-100-cr-spec.md`, amending CR-SPEC before any data). **r6 (2026-11-26, owner)** is [`docs/plan/2026-11-26-fastest-1.0-proposal.md`](plan/2026-11-26-fastest-1.0-proposal.md) (owner-decisions §2.85): performance first, the 1.0 scope freeze, `lodestar-host` as the experiment host and D13 B. **Its crawler sequence is amended (2026-11-27, owner)** by [`docs/plan/2026-11-27-revised-path-to-100.md`](plan/2026-11-27-revised-path-to-100.md) (§2.86): round 1 (CR-R1) replaces the r5/r5.1 serial stages and Checkpoint 1 (§0.5). The rest of §0 still reads as r5.1 until the runner's r6 follow-up brings it in line; where they differ, the two plans win.
 > **Picking this up from another session or agent?** Start at [`docs/handoff.md`](handoff.md).
 
 ## 0. Status and plan
 
-### 0.0 Current state (2026-12-30, runner records r70)
+### 0.0 Current state (2027-01-01, runner records r71)
 This block is dated. Where the r4 text below disagrees with it, this block and the owner decisions it cites win. The live view is still the roadmap dashboard.
 - **Releases:** v0.5.1 (2026-11-07), v0.6.0 (2026-12-24) and v0.6.1 (2026-12-25), the last two as security releases (§2.131). v0.5.2 was never released (`docs/owner-decisions.md` §2.93). The next release is 1.0. Rung 2 of the ladder ("Ship v0.5.2") and §0.4's v0.5.2 text are history.
 - **The version on `main`** is the next planned release's: 1.0.0 now, 1.1.0 from the day `release/v1.0` is cut.
@@ -32,9 +32,9 @@ Status as of `main` at `6d182769` (2026-12-22T03:27Z). This is a snapshot and go
 | **Imports** | The 1M and 10M imports and the 10M rebuild passed on testerbox | The 50M import's second run ended on 2026-12-22 (`docs/operations/imports/pilots/50m/RESULTS.md`); then CR-3. Neither gates 1.0 |
 | **v0.7 / M7** | Everything kept for 1.0 is merged | The tails moved to 1.1 (§2.93) |
 | **v0.8** | The five parser slices are merged and ship switched off | The rest is in 1.1 (§2.93) |
-| **M8 hardening** | M8-CI, M8-DR, M8-PERF-2, M8-PERF-2b, M8-DOC-3a-3 and the chaos tests are merged | M8-DOC-3b-5 and M8-DOC-4 |
+| **M8 hardening** | M8-CI, M8-DR, M8-PERF-2, M8-PERF-2b, M8-DOC-3a-3 and the chaos tests are merged | M8-DOC-3b-5 and M8-DOC-4, both written for the release line |
 | **Held security fixes** | Every blocking one is merged | The important ones without a merged fix: `R-v1-cut` in `runner/slices.yaml` and `docs/gates/v1/security/early-check.md` have the list |
-| **1.0 release candidate and gates** | Not cut; none of its gates has run | §0.9 |
+| **1.0 release candidate and gates** | Not cut; none of its gates has run. Every rehearsal on `main` passed | §0.9 |
 
 **Code facts:** the store is at **V30** and search at `SCHEMA_VERSION` **11** (`crates/search/src/schema.rs`), so a user's index is rebuilt once. `release.yml` checks the tag against the workspace version in `Cargo.toml`.
 
@@ -513,18 +513,20 @@ flowchart LR
 | Owner answers arrive late | Owner actions (host, keys, tags) gate whole tracks | §2.28 delegates decisions to the runner's recommendation; ask once for actions, and fill the slots with the ladder's other rungs meanwhile |
 
 ### 0.9 Next actions
-As of 2026-12-30 (runner records r70). No two with overlapping `owns`; fill work waits behind these.
-1. **Done since r68:** the 10M benchmark's search part passes every row that gates (2026-12-30, on `db62371c`; the figures are in `docs/decisions/2026-12-30-runner-records-r70.md`), and CR-COMB (#1874) made the qualified crawler settings the defaults.
-2. **testerbox, one run at a time:**
-   - The comparison with bitmagnet: steps 1 to 3 (posted 2026-12-30T20:55Z), then its rehearsal (step 4). Its memory row goes by each system's own memory (§2.149).
-   - Then the recovery run again with 1.0's crawler settings.
-3. **The next small pull requests:** X-bench-nrt-rounds, and the leftovers of the last reviews.
-4. **What else the cut waits for:**
-   - **No known miss of the 10M benchmark is open.** The rehearsals aren't a gate: G-v1-10m itself runs on the release candidate.
+As of 2027-01-01 (runner records r71). Nothing is being built for 1.0 any more; what's left is tests, texts and the owner's steps.
+1. **Done since r70,** all on `main` and with its nightly image (figures in `docs/decisions/2027-01-01-runner-records-r71.md`):
+   - The comparison with bitmagnet, as a rehearsal: Lodestar is ahead in every row that gates.
+   - The update from 0.6.1, measured with 12.4 million torrents, and the way back tried.
+   - The dry run of the 24-hour run.
+   - The first cold walk: installed from the guide alone in about 20 minutes.
+   - `gates-v1.yml` by hand with all of the fuzzing, and the frame rate of the long list.
+2. **What the cut still waits for:**
+   - **Seven green real-backend E2E nights in a row** (`ext:e2e-green-nights`), counted from 2026-12-27; six so far. The seventh is due on 2027-01-02.
    - **Owner queue item 62,** for S5-08 (important, operator). Its fix slice, X-sec-S5-08-09, is merged (#1362). What's left is the owner's settings step, then a small follow-up in the operator's code.
-5. **Seven green real-backend E2E nights in a row** (`ext:e2e-green-nights`), counted from 2026-12-27; four so far. The seventh is 2027-01-02 at the earliest, and the cut can't come before it.
-6. **R-v1-cut,** then the 1.0 gates on the release candidate, on testerbox in the order of `docs/operations/v1-testerbox/README.md`, then the owner's tag.
-7. **From the cut on: the new design** for 1.1, UI-0 to UI-13 (§2.142).
+3. **R-v1-cut:** the owner creates `release/v1.0` at the commit the runner names, `main` goes to 1.1.0, and one pull request brings the guide's and the release's texts (M8-DOC-3b-5 and M8-DOC-4, both written).
+4. **The 1.0 gates on the release candidate,** in the order of `docs/operations/v1-gates.md`, then the owner's tag. Before them, an hour of the Windows test with the nightly's MSI on the owner's PC.
+5. **The recovery run with 1.0's crawler settings** comes after the candidate's tests. It isn't a gate, and testerbox hasn't the disk space for it beside the comparison's data.
+6. **From the cut on: the new design** for 1.1, UI-0 to UI-13 (§2.142).
 
 ### 0.10 History of this section
 - **2026-10-30:** the post-CR-0 plan: lanes L (land the owner's work), F (release blockers), C (crawler candidates behind switches), I (imports), S (Settings reconcile), D (docs), and the v0.5.1 gate. All lanes finished by 11-01. Its text is in git history (`git log -p docs/build-plan.md`) and its reasoning in `docs/decisions/2026-10-30-master-plan.md`.
