@@ -150,6 +150,34 @@ class Evidence(unittest.TestCase):
         self.write([(None, None, None)] * 23)  # older than the gauges: the limits it had
         self.assertEqual((self.bounds()["peer_requests"]["limit"], self.bounds()["sample_frontier"]["limit"]), (32, 20000))
 
+    def test_a_sample_without_its_snapshot_has_the_limits_of_the_nearest(self):
+        for lose in (Path.unlink, lambda p: p.write_bytes(b"\xff\xfe\xfa")):  # missing, and unreadable
+            self.write(self.CRCOMB)
+            for i in (9, 22):
+                lose(self.root / "metrics" / f"{i:05d}.prom")
+            b = self.bounds()
+            self.assertEqual((b["peer_requests"]["limit"], b["sample_frontier"]["limit"]), (128, 40000))
+            self.assertEqual((b["peer_requests"]["over_capacity_samples"], b["sample_frontier"]["over_capacity_samples"]), (0, 0))
+            self.assertEqual(self.failed(), ["metrics", "limits_known"])  # still named, and nothing counts as said
+
+    def test_a_snapshot_is_never_lent_to_another_process(self):
+        self.write(self.CRCOMB)
+        lines = (self.root / "samples.jsonl").read_text(encoding="utf-8").splitlines()
+        row = json.loads(lines[22])
+        row["process_identity"] = "7:10"
+        (self.root / "samples.jsonl").write_text("\n".join([*lines[:22], json.dumps(row)]) + "\n", encoding="utf-8")
+        (self.root / "metrics" / "00022.prom").unlink()
+        bound = self.bounds()["peer_requests"]
+        self.assertEqual((bound["limit"], bound["over_capacity_samples"]), (128, 1))  # held to 32, as before
+
+    def test_the_nearest_snapshot_counts_not_the_first(self):
+        rows = [{"process_id": 7, "values": {"start_time_seconds": 1}, "elapsed_seconds": t, **said}
+                for t, said in ((0, {"build": {"preset_slots": 0}}), (60, {}), (90, {"build": {"preset_slots": 1}}),
+                                (120, {"build": {}}))]
+        analyze_cr0.lend_builds(rows)
+        self.assertEqual(rows[1]["near_build"], {"preset_slots": 1})
+        self.assertNotIn("near_build", rows[3])  # read, and older than the gauges: that's an answer
+
     def test_a_wrong_slot_count_is_held_to_the_presets_and_named(self):
         for gauge, active in ((5000, 4000), (256, 256)):  # a fault, and Aggressive's numbers
             self.write([(gauge, 1, 1)] * 23, dht_peer_active=active, dht_peer_queued=0)

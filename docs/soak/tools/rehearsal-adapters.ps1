@@ -14,7 +14,16 @@ function New-SoakClock {
     return $fake
 }
 function Get-SoakUtcNow { $script:epoch.AddSeconds($script:seconds) }
-function Wait-SoakTick { $script:seconds += 10 }
+$script:sleeps = @()
+# Two sleeps of the PC: 11 hours that end before baseline hour 12, then 400 s inside hours 12 to 24.
+if ($script:scenario -eq 'service_sleep') { $script:sleeps = @(@(3600, 39600), @(45200, 400)) }
+function Wait-SoakTick {
+    $script:seconds += 10
+    if ($script:sleeps.Count -gt 0 -and $script:seconds -ge $script:sleeps[0][0]) {
+        $script:seconds += $script:sleeps[0][1]
+        $script:sleeps = @($script:sleeps | Select-Object -Skip 1)
+    }
+}
 function Get-SoakExecutableVersion { 'rehearsal: not an application executable' }
 function Enable-SoakChildCtrlC { }
 function Enable-SoakKeepAwake { }

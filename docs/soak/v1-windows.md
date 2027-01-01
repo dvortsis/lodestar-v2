@@ -112,7 +112,7 @@ python "$Tools\analyze_cr0.py" $Run --output C:\LodestarSoak\report.md
 
 Resume Windows Update (Settings → Windows Update → Resume updates).
 
-Open `report.md`. The **Memory gate** says "meets the bar", and the **Windows 1.0 checks** section shows `pass` on all four lines: service restart, build binding, upgrade and uninstall. `absent` or `fail` on any of them is not a pass. If the line **Gate evidence** near the top says `no`, send the report all the same and point the runner to that line.
+Open `report.md`. The **Memory gate** says "meets the bar", and the **Windows 1.0 checks** section shows `pass` on all four lines: service restart, build binding, upgrade and uninstall. `absent` or `fail` on any of them is not a pass. **A line "Lookup slots: the build says …" isn't a pass either:** the build's number of lookups isn't its preset's. Send the report to the runner. If the line **Gate evidence** near the top says `no`, send the report all the same and point the runner to that line.
 
 ## What to send back
 

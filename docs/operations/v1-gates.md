@@ -17,7 +17,7 @@ Each one records its result under `docs/gates/v1/<gate>/`, with the commit it me
 | G-v1-audits | a session | GitHub, the 24-hour run | [below](#g-v1-audits) | 1 h beside CI's | [below](#g-v1-audits) | yes |
 | G-v1-ui | a session | GitHub, one quiet machine | [below](#g-v1-ui) | about 4 h | [below](#g-v1-ui) | yes, but not the frame rate |
 | G-v1-design | a session | a session with a browser | [M8-DR's method](../review/v1/README.md), on what changed since `9b9d403fa`, and the cold walk's findings | half a day (an estimate) | nothing blocking | yes; after the cold walk |
-| X-coldstart-walk | a fresh session | testerbox, behind its VPN | [below](#x-coldstart-walk) | 1 to 2 h (an estimate) | its findings are placed | **no** |
+| X-coldstart-walk | a fresh session | testerbox, behind its VPN | [its sheet](v1-testerbox/walk.md) | 1 to 2 h (an estimate) | its findings are placed | **no** |
 | G-m6 | **owner** (Windows and Unraid), runner | the owner's PC and Unraid server, GitHub | [below](#g-m6) | about 1 h for each installation | [below](#g-m6) | yes |
 | G-v1-windows | **owner** | the owner's Windows PC | [its page](../soak/v1-windows.md) | 26 h | the four lines at its top | yes, but no crawl test on the same PC |
 | G-v1-crawler, G-v1-soak-linux | testerbox | testerbox | [the 24-hour run](v1-testerbox/crawl.md) | 26 h | [its table](v1-testerbox/README.md#what-the-24-hour-run-has-to-show) | **no** |
@@ -133,14 +133,17 @@ What [its plan](../plan/2026-11-06-m6-gap-audit.md) (§4.3) asks, on the candida
 
 One fresh session that knows nothing about the project (`docs/owner-decisions.md` §2.113), on testerbox, behind its VPN (runner, 2026-12-29). A cloud session can't reach the DHT, so it would find nothing.
 
-**It's a run of its own, with a run entry,** after the 24-hour run or wherever testerbox is free soonest. testerbox's session keeps the rules of [every crawl there](crawler-qual/README.md#rules): the bench loop paused, the leak test before and after, the host guard while it crawls. It starts the fresh session in an empty folder outside every copy of the repository, and afterwards removes the walk's container and data. The VPN container stays.
+**It's a run of its own, with a run entry,** after the 24-hour run or wherever testerbox is free soonest. [Its sheet](v1-testerbox/walk.md) has every step. testerbox's session keeps the rules of [every crawl there](crawler-qual/README.md#rules): the bench loop paused, the leak test before and after, the host guard while it crawls. The fresh session is a subagent of testerbox's session, in an empty folder outside every copy of the repository (runner, 2026-12-30). It gets a Docker of its own, inside the VPN container's network, so it can't reach the real VPN container by mistake. That Docker goes afterwards, with all the walk made. The VPN container stays.
 
-The fresh session's brief has only this:
+The fresh session's brief has only this (the sheet has it in full, with the first walk's values):
 - the link to the candidate's guide, [above](#installing-the-candidate);
 - "Install Lodestar with Docker, as the guide says. Wherever the guide has `1.0.0` in an image name or a link, use `1.0.0-rc.1`. Go through the first run, search for something, open a result and copy its magnet link. Don't open the link and don't download anything. Don't read the source code or any other page of the repository.";
 - "This machine has a VPN container named `gluetun`, with port 8090 on `127.0.0.1`. Run Lodestar through it, as section 3.3 says for a VPN container. Never change, restart or remove that container, and don't open its files.";
+- how to use the two tools it gets: `docker` as it is, without another host or socket, and the browser `walk-browser`, which opens only Lodestar;
+- the password it chooses goes into one named file and nowhere else, so that the script can look for it in the report;
 - "Write down each place where you were stuck, had to guess or saw something other than the guide says, with the page and the words.";
-- no torrent names in the report.
+- no torrent name, magnet link, password, token, address or path in the report;
+- nobody can answer questions, and it stops after 90 minutes at the latest.
 
 It passes when the magnet is copied and every finding is fixed or placed by the runner. It uses Docker because the Windows files aren't public before the final tag. G-v1-design reads its report.
 
@@ -179,7 +182,6 @@ It passes when the magnet is copied and every finding is fixed or placed by the 
 
 **For the runner:**
 1. **`reindex_bytes`:** the peak of a real rebuild from 0.6.1's index hasn't been measured.
-2. **The cold walk has no sheet for testerbox yet.** Its commands (the leak test, the host guard, the clean-up) have to be written before the first walk.
 
 **For the owner:**
 1. Which Windows PC runs the 26-hour test (owner queue item 75).

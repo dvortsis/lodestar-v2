@@ -5,7 +5,7 @@ testerbox runs these for 1.0's release candidate, one after another. This page h
 | | Test | Starts when | Takes about | Afterwards |
 |---|---|---|---|---|
 | 1 | [The 24-hour run](crawl.md): the Linux test and the crawl, measured again | the candidate's images are public, and G-cr-qual has passed | 26 h; less if it's too slow, because it then ends early | the run's library and passwords go; the VPN container stays |
-| 2 | [The cold walk](../v1-gates.md#x-coldstart-walk): a first installation from the guide alone | 1 is reported and cleaned up, or earlier if testerbox is free | 1 to 2 h (an estimate) | the walk's container and data go; the VPN container stays |
+| 2 | [The cold walk](walk.md): a first installation from the guide alone | 1 is reported and cleaned up, or earlier if testerbox is free | 1 to 2 h (an estimate) | the walk's own Docker goes, with all in it; the VPN container stays |
 | 3 | [The comparison with bitmagnet](bitmagnet.md), and the search-quality figures | 2 is reported and cleaned up | 3 to 15 h on the day; the preparation, about a day, is done before the candidate exists | both systems, the copy and the query lists go, once the runner has the results |
 | 4 | [The 10M benchmark](bench.md) | 3 is reported | under 1½ h with the kept library, else 4 to 6 h | the dataset stays for the weekly run |
 
