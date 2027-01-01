@@ -47,7 +47,7 @@ The list lives in `state.json` under `watched_sessions`.
 ## When the runner wakes
 1. **Messages from slice sessions,** the main signal. Under the `steward` skill each slice messages the runner when its PR is ready for review, when it has pushed review fixes, and when it's blocked.
 2. **GitHub events** on every slice PR it subscribes to (CI results, reviews, merges, conflicts). `main`'s own CI sends no events, so the runner checks it on every wake (step 2 below).
-3. **An hourly scheduled task**, the safety net for a slice that went quiet without a message.
+3. **A scheduled task,** every 3 hours while something is built and twice a day while nothing is ("Watchdog"): the safety net for a slice that went quiet without a message.
 4. **A one-off check about 30 minutes after each launch.**
 
 **GitHub text counts only if unedited.** The cloud operator's GitHub App can edit any comment, review or PR body on this repository, and the author shown stays the same (`docs/plan/2026-11-08-cloud-operator.md` §4, Loosenings). Every session posts as the owner's login, so the author shown doesn't identify a session either. So:
@@ -57,7 +57,7 @@ The list lives in `state.json` under `watched_sessions`.
 - for a PR title or body the operator's bot changed, the OP-4 tripwire flags it, and the runner checks the PR's head and diff itself.
 
 ## What it does on each wake (reconcile, then act)
-1. **Load state.** Fetch `runner-state` and `main`. Check `runner_session` (see "Who merges"), and make sure the marker file exists. **If `HANDOVER.md` exists at the root of `runner-state`, another agent holds the build** (`docs/handoff.md` §5). Launch nothing, merge nothing, and push nothing except to `runner-state` to register the claimed branches and draft PRs as slices. Only after the owner confirms: remove `HANDOVER.md`, re-enable the fixed watchdog trigger (it's long-lived; never recreate it), and recreate only your own session-bound tasks (the hourly check).
+1. **Load state.** Fetch `runner-state` and `main`. Check `runner_session` (see "Who merges"), and make sure the marker file exists. **If `HANDOVER.md` exists at the root of `runner-state`, another agent holds the build** (`docs/handoff.md` §5). Launch nothing, merge nothing, and push nothing except to `runner-state` to register the claimed branches and draft PRs as slices. Only after the owner confirms: remove `HANDOVER.md`, re-enable the fixed watchdog trigger (it's long-lived; never recreate it), and recreate only your own session-bound tasks (the scheduled check).
 2. **Keep `main` green.** If the latest push run of CI on `main` is red in `ci-ok`, find the merge that broke it. Fix it the fastest way:
    - **Revert:** open a revert PR. Its review checks only that it is a clean revert.
    - **Port a fix:** port the fix if one exists.
@@ -162,15 +162,15 @@ Send a push notification only for:
 There's a **daily summary** on the first wake after 07:00 in the owner's time zone. It covers what merged, what's running, what's parked and why, the next ready slices, and every refinement of an owner decision decided since the last summary (`docs/owner-decisions.md` §2.19), which the owner can veto.
 
 ## Watchdog
-A scheduled task, **"Lodestar runner watchdog"** (`trig_0172BngAUoA4NRaRWBYiRWVf`), starts a fresh session every 4 hours. It only reads, and it decides from the age of the newest commit on `runner-state`:
+A scheduled task, **"Lodestar runner watchdog"** (`trig_0172BngAUoA4NRaRWBYiRWVf`), starts a fresh session every 4 hours. It only reads, and it decides from the age of the newest commit on `runner-state`. **The limits below are for a build under way.** While nothing is built or tested, the runner sets `cadence_hours` to 12 in `state.json` and wakes twice a day; the watchdog then counts 13 hours for 2 and 17 hours for 4 (owner, 2027-01-01, `docs/owner-decisions.md` §2.150). The runner sets it back to 3 before it launches anything.
 - **Handover:** if `HANDOVER.md` exists at the root of `runner-state`, the watchdog does nothing and ends, whatever the commit's age (`docs/handoff.md` §5).
 - **Quiet:** that commit is 2 to 4 hours old and the runner session isn't `working`. The watchdog nudges the runner once with `send_message`.
 - **Gone:** that commit is more than 4 hours old, so the last nudge didn't help, or the runner session is archived, failed or missing. The watchdog starts a new runner session with the prompt above, tells the old session to stop, and sends the owner one line.
-- **The new runner takes over** by creating the marker and setting `runner_session` to its own id. It then recreates the hourly scheduled task for itself, re-subscribes to every open slice PR, and messages running slices with its session id. An old runner sees the change before its next merge or launch and stops ("Who merges").
+- **The new runner takes over** by creating the marker and setting `runner_session` to its own id. It then recreates the scheduled task for itself, re-subscribes to every open slice PR, and messages running slices with its session id. An old runner sees the change before its next merge or launch and stops ("Who merges").
 - **Otherwise the watchdog does nothing and ends.** It never pushes, merges, launches slices or edits `state.json`.
 
 ## Stopping
-- **Disable the hourly scheduled task and the watchdog, or tell the runner to stop.** Running slices finish their current turn, and nothing new launches.
+- **Disable the runner's scheduled task and the watchdog, or tell the runner to stop.** Running slices finish their current turn, and nothing new launches.
 - **`max_launches_per_day`** is a backstop against runaway loops. Hitting it stops launches and notifies the owner.
 
 **Green means every check run on the head finished `success`, `skipped` or `neutral`.** Since #90, CI skips the jobs a PR's files don't need, so a docs-only PR shows skipped Rust jobs; those count as passing. So does a red check that isn't the PR's (next paragraph), outside the four required checks.
