@@ -1,6 +1,6 @@
 # Runner records r73 decisions
 
-Before a version is tagged, the Legal Notice and the operator guidance are checked against that build (`docs/owner-decisions.md` §2.48). The check for 1.0 compared both with `main` at a66a80c306 and found six differences, none of them in substance.
+Before a version is tagged, the Legal Notice and the operator guidance are checked against that build (`docs/owner-decisions.md` §2.48). The check for 1.0 compared both with `main` at a66a80c306 and found differences in facts, none of them in substance. The change's own review made some of the new words exact.
 
 ## The notice
 The owner approved both corrections (§2.151).
@@ -13,10 +13,10 @@ Facts only, the runner's call (§2.19):
 
 | Was | Is |
 |---|---|
-| Any signed-in user can retrieve hidden items | Only someone with the admin password. API keys never see them |
-| A quarantined item leaves its hash and sealed name | The rule that matched and details of the files' sizes stay too |
-| Restoring a backup restores the records as they were | Later removals also reach the backups in Lodestar's own `backups` folder, which go after 90 days |
-| Searches and user accounts count as personal data kept | This version records no searches and has no user accounts |
+| Any signed-in user can retrieve hidden items | Only a signed-in session: the admin password, or a trusted proxy's sign-in. API keys never see them |
+| A quarantined item leaves its hash and sealed name | The rule that matched, the dates and details of the files' sizes stay too |
+| Restoring a backup restores the records as they were | Later removals also reach the backups in Lodestar's own `backups` folder, each deleted 90 days after it was made |
+| Searches and user accounts count as personal data kept | The server keeps only saved searches, each browser its own last eight, and there are no user accounts |
 | Private sources today are the Sonarr and Radarr webhooks | And the private indexers in Prowlarr or Jackett |
 
 ## Checked again only if needed
