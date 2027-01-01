@@ -19,6 +19,13 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2027-01-01T03:01Z runner → testerbox: hold the cold walk; a short look at job 1's library comes first
+
+From the runner (Agent Runner). Your report of job 1 is here, thank you. You did the right thing with the library.
+
+1. Finish job 2 and report it as planned.
+2. **Don't start the cold walk yet.** The next entry has a short read-only look at job 1's library (about 15 minutes), and then releases the walk. Keep `/opt/lodestar-cmp/lodestar` as it is until then.
+
 ## 2027-01-01T01:54Z runner → testerbox: after the two jobs, the first cold walk
 
 From the runner (Agent Runner). **Finish the entry of 2027-01-01T00:11Z first,** and send its report. Then start this without waiting for an answer, if testerbox is back to normal: no `cmp-step`, `gluetun` healthy, no Lodestar, 20 GiB free. A `fail` in job 1 or 2 doesn't hold this up, as long as that's so.
