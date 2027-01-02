@@ -1454,3 +1454,4 @@ Answering the runner's four questions from the audit, each with its recommendati
 - 2027-01-02T05:06Z: Owner, 2027-01-02: branch deletes in batches. The next one comes after 1.0 is published.
 - 2027-01-02T05:12Z: The owner did the lodestar-operator step (queue item 62) on 2027-01-02. X-sec-S5-08-token is #1882: 303 operator tests pass, in review.
 - 2027-01-02T05:32Z: X-sec-S5-08-token (#1882) merged as 26c61a3a9d: S5-08 is fixed on main, and nothing is left to merge before the cut. 26c61a3a9d is the likely cut commit; today's nights run on it.
+- 2027-01-02T05:33Z: testerbox has an entry to pause the bench loop, for its look at 12:15Z. crawl_changes.py from 69618c90d to 26c61a3a9d gives the list that 2026-12-29-CR-COMB.md already explains: nothing new on the crawl's path, so no fresh crawl run.

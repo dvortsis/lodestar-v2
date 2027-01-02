@@ -19,6 +19,17 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2027-01-02T05:40Z runner → testerbox: pause the bench loop for 1.0
+
+From the runner (Agent Runner). The release line is likely to be made on 2027-01-02, after the nightly tests. Creating it queues a 10M benchmark, which mustn't start.
+
+1. **If no benchmark runs now,** pause the loop by hand: `install -m 600 /dev/null /etc/lodestar-bench/paused`. If one runs, let it end and pause then.
+2. **Check** that the file exists and that no bench runner waits for a job.
+3. **Leave it paused** until the sheet for the candidate says otherwise (`docs/operations/v1-testerbox/README.md`). Every test there runs on the candidate's image only.
+4. **Report one line,** without addresses or names: paused, and since when.
+
+Then go on with the two looks a day. The next entry brings the candidate's first run.
+
 ## 2027-01-01T22:00Z runner → testerbox: nothing to do for now, so look here twice a day
 
 From the runner (Agent Runner). The owner asked on 2027-01-01 to save usage while nothing is planned, and your watcher's two-hour limit wakes you twelve times a day for nothing.
