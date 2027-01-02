@@ -1272,6 +1272,21 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
     - **What changes:** G-v1-vs-bitmagnet's memory row goes by `held`, own and shared memory. It went by all memory in use (`pss`), which is still measured and reported for both. *The runner's reading:* shared memory counts as a program's own, as in §2.146, so what bitmagnet's database reserves for itself is in its figure. No figure of the comparison existed yet.
     - **Unchanged:** Lodestar's higher turn is still held against bitmagnet's lower one.
 
+150. **Less usage and time, without less quality** (owner, 2027-01-01, in Agent Runner's session, after the runner's list of savings: "Go with your recommendations.").
+    - **What changes:**
+      - **Idle times:** while nothing is built or tested, the runner and testerbox's session look in twice a day. The watchdog (§2.22) allows for it: 13 and 17 hours then, and 2 and 4 hours as before at every other time.
+      - **Most of 1.1's screens are built by Sonnet** (§1b), each with an Opus review. Security, search and crawler work stays with Opus, and so do the screens for passwords and keys.
+      - **One session builds a group of related screens.**
+      - **Finished work shrinks to one short line in the plan file** (`runner/slices.yaml`), which every session reads in part.
+      - **The two day-long tests of the release candidate run at the same time,** on testerbox and on the Windows PC the owner picks.
+      - **The release pull request is prepared before the cut.**
+    - **Unchanged:** the independent reviews, the day-long tests, and all checks on the release candidate.
+
+151. **Two corrections to the Legal Notice before 1.0** (owner, 2027-01-01, in Agent Runner's session, asked "May I make these two corrections to the Legal Notice?" with the old and the new words of each: "Approve both corrections"; and on 2027-01-02, asked "May I use the more exact sentence about searches?": "Yes").
+    - **Searches:** the notice listed a query log among what Lodestar stores. Nothing writes one, so it now says that the server keeps no record of searches other than the saved ones, and that the setting does nothing yet.
+    - **Workers:** the list of what a worker keeps on its own computer now has what it knows of the DHT.
+    - **Unchanged:** version 7, which no release has shown yet, and the app's short summary of the notice.
+
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.
 - **First-load budget.** The approved plan said JS < 200 KB gzipped; the later UI plan (§10.1) uses ≤ 100 KB total first load (JS ≤ 45 KB). The stricter §10.1 figures apply until the owner says otherwise.

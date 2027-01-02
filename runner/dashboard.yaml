@@ -1426,6 +1426,8 @@ placement:
   - X-wk-gate-harness-dedupe
   - X-nofile-raise
   - X-prepush-quiet
+  - X-plan-trim
+  - X-ci-nextest
   - X-sec-S7-15
   - X-apisec01-fix
   - X-allowed-hosts-ui
