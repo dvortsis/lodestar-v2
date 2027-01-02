@@ -45,17 +45,19 @@ class Jwt(unittest.TestCase):
 
 
 class Mint(unittest.TestCase):
-    def test_asks_for_this_repo_and_the_two_permissions_only(self):
+    def test_asks_for_this_repo_and_the_three_permissions_only(self):
         gh = FakeGitHub()
         self.assertEqual(ghapp.mint(gh, "o/r", "JWT"), "ghs_TESTTOKEN")
         (m1, p1, _, b1), (m2, p2, body, b2) = gh.calls
         self.assertEqual((m1, p1, b1), ("GET", "/repos/o/r/installation", "JWT"))
         self.assertEqual((m2, p2, b2), ("POST", "/app/installations/77/access_tokens", "JWT"))
-        self.assertEqual(body, {"repositories": ["r"], "permissions": {"pull_requests": "write", "metadata": "read"}})
+        self.assertEqual(body, {"repositories": ["r"], "permissions": {"pull_requests": "write", "actions": "read", "metadata": "read"}})
 
-    def test_a_wider_token_is_revoked_and_refused(self):
-        for kw in ({"perms": {"pull_requests": "write", "metadata": "read", "contents": "write"}},
-                   {"perms": {"pull_requests": "write", "metadata": "read", "issues": "write"}},
+    def test_a_token_with_other_rights_is_revoked_and_refused(self):
+        for kw in ({"perms": {"pull_requests": "write", "actions": "read", "metadata": "read", "contents": "write"}},
+                   {"perms": {"pull_requests": "write", "actions": "read", "metadata": "read", "issues": "write"}},
+                   {"perms": {"pull_requests": "write", "actions": "write", "metadata": "read"}},
+                   {"perms": {"pull_requests": "write", "metadata": "read"}},
                    {"repos": ["o/r", "o/other"]}, {"repos": []}, {"selection": "all"}):
             with self.subTest(**{k: str(v) for k, v in kw.items()}):
                 gh = FakeGitHub(**kw)

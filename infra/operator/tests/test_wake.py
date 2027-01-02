@@ -771,7 +771,7 @@ class Wake(unittest.TestCase):
         self.assert_clean(out + "".join(self.post.bodies()), marks)
 
     def test_wider_token_starts_no_session_and_releases(self):
-        self.gh.perms = {"pull_requests": "write", "metadata": "read", "contents": "read"}
+        self.gh.perms = {"pull_requests": "write", "actions": "read", "metadata": "read", "contents": "read"}
         env, marks = wake_env()
         api = FakeAnthropic()
         rc, out = self.go(env, api)

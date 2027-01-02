@@ -2,8 +2,8 @@
 
 The App JWT is signed RS256 in pure Python (PKCS#1 v1.5 over SHA-256), so the
 private key never reaches a file, a subprocess or a log. The token is asked for
-this one repository and exactly Pull requests write + Metadata read; a token
-that comes back with anything else is revoked and refused.
+this one repository and exactly Pull requests write, Actions read and Metadata
+read; a token that comes back with anything else is revoked and refused.
 """
 
 from __future__ import annotations
@@ -14,8 +14,9 @@ import json
 import time
 from typing import Callable
 
-# The only permissions the operator's token may carry (plan §4).
-PERMISSIONS = {"pull_requests": "write", "metadata": "read"}
+# The only permissions the operator's token may carry (plan §4). thread.py
+# reads the run behind each fleet result, hence Actions read.
+PERMISSIONS = {"pull_requests": "write", "actions": "read", "metadata": "read"}
 _SHA256_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
 
 Transport = Callable[[str, str, dict | None, str], object]  # method, path, body, bearer

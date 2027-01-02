@@ -522,7 +522,7 @@ As of 2027-01-01 (runner records r71). Only S5-08's small follow-up is still to 
    - `gates-v1.yml` by hand with all of the fuzzing, and the frame rate of the long list.
 2. **What the cut still waits for:**
    - **Seven green real-backend E2E nights in a row** (`ext:e2e-green-nights`), counted from 2026-12-27; six so far. The seventh is due on 2027-01-02.
-   - **Owner queue item 62,** for S5-08 (important, operator). Its fix slice, X-sec-S5-08-09, is merged (#1362). What's left is the owner's settings step, then a small follow-up in the operator's code.
+   - **X-sec-S5-08-token,** for S5-08 (important, operator). Its fix slice, X-sec-S5-08-09, is merged (#1362), and the owner took the settings step on 2027-01-02. This small follow-up in the operator's code finishes it.
 3. **R-v1-cut:** the owner creates `release/v1.0` at the commit the runner names, `main` goes to 1.1.0, and one pull request brings the guide's and the release's texts (M8-DOC-3b-5 and M8-DOC-4, both written).
 4. **The 1.0 gates on the release candidate,** in the order of `docs/operations/v1-gates.md`, then the owner's tag. Before the cut, an hour of the Windows test with the nightly's MSI on the owner's PC.
 5. **The recovery run with 1.0's crawler settings** comes after the candidate's tests. It isn't a gate, and testerbox hasn't the disk space for it beside the comparison's data.

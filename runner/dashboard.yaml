@@ -1267,6 +1267,7 @@ placement:
   - X-sec-S5-01
   - X-sec-S5-05-07
   - X-sec-S5-08-09
+  - X-sec-S5-08-token
   - X-sec-TV-01-02
   - X-win-temp-log-owner
   - X-apifeat01-fix
@@ -1882,7 +1883,7 @@ conditions:
     met: true
     who: you
     label: You answer the items the runner gives you directly for M8-SEC-5's CI fixes
-    note: 'Answered as the runner recommended, on your answer of 2026-12-04 (owner-decisions §2.103); the steps only you can take are queue item 62'
+    note: 'Answered as the runner recommended, on your answer of 2026-12-04 (owner-decisions §2.103); the steps only you could take are done (2027-01-02)'
 roadmap:
   steps:
   - id: soak
@@ -2465,6 +2466,7 @@ roadmap:
     - X-sec-S5-01
     - X-sec-S5-05-07
     - X-sec-S5-08-09
+    - X-sec-S5-08-token
     - X-apifeat01-fix
     - X-filter15-fix
     - X-filter13-fix
@@ -2603,11 +2605,6 @@ owner_queue:
   action: 'Open draft security advisories for S8-28 to S8-42, the held findings from the store and host review (M8-SEC-8, #1201). The runner gives you their detail directly when you say "advisories", as items 20 and 38 do for the earlier ones'
   unblocks: Disclosure records for S8-28 to S8-42
   when: Any time; the advisories before the fixes ship
-- n: 62
-  type: action
-  action: Take the settings step the runner gives you directly for S5-08 (important, operator), one of M8-SEC-5's findings; only you can take it (your answer of 2026-12-04, §2.103)
-  unblocks: A small follow-up in the operator's code, which finishes S5-08, and with it the 1.0 cut. The fix slices, X-sec-S5-05-07 (#1333) and X-sec-S5-08-09 (#1362), are merged
-  when: 'Before the 1.0 cut, which needs every important finding fixed'
 - n: 64
   type: action
   action: 'Allow the pull_request_target trigger for two workflow files: .github/workflows/unsafe-policy-guard.yml and .github/workflows/operator-tripwire.yml. Since 2026-12-02 GitHub blocks that trigger in public repositories unless an Actions event policy (a rule in the repository''s Settings, under Actions, saying which workflows may use an event) allows it. A failed run''s page links to GitHub''s guide, "Governing execution of GitHub Actions workflows". If the setting can only allow the trigger for the whole repository, allow it that way: only these two workflows use it, neither runs code from the pull request, and the runner''s merge check keeps failing any pull request that adds another, for good'
@@ -2873,7 +2870,7 @@ notes:
   updated: '2027-01-01T12:50Z'
   now:
   - label: Where 1.0 stands (2027-01-01)
-    text: 'Everything that had to be built for 1.0 is merged, but for a small follow-up to item 62. The tests on testerbox and GitHub before the release candidate have passed; an hour of the Windows test is still to run. With 12.4 million real torrents, Lodestar answers searches in 13 ms where bitmagnet needs 255 ms, with less memory and about a third of the disk space. An update from 0.6.1 with that library shows the page after half a minute and has its new search index after 35 minutes. A newcomer installed Lodestar from the guide alone in about 20 minutes. The cut waits for the seventh green night of the browser tests, due on 2027-01-02, and for one step from you, item 62 in your queue. Then you create the release line and tag the candidate, and its tests take about 2 days.'
+    text: 'Everything that had to be built for 1.0 is merged, but for one small change to the cloud operator''s rights. The tests on testerbox and GitHub before the release candidate have passed; an hour of the Windows test is still to run. With 12.4 million real torrents, Lodestar answers searches in 13 ms where bitmagnet needs 255 ms, with less memory and about a third of the disk space. An update from 0.6.1 with that library shows the page after half a minute and has its new search index after 35 minutes. A newcomer installed Lodestar from the guide alone in about 20 minutes. The cut waits for the seventh green night of the browser tests, due on 2027-01-02, and for that change. Then you create the release line and tag the candidate, and its tests take about 2 days.'
   - label: The bitmagnet comparison counts only own memory (2026-12-30, §2.149)
     text: 'You decided that the comparison counts only the memory each program holds for itself, as for the 1 GB limit. All memory in use is still measured and shown for both.'
   - label: The memory limit counts Lodestar's own memory (2026-12-29, §2.146)
