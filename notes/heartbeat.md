@@ -26,7 +26,8 @@ Sheets: `docs/operations/release.md` ("Cutting the release line"), `release-day.
 4. **testerbox** pauses the bench loop: an entry in `inbox/testerbox.md`, newest on top. It looks at 12:15Z and 00:15Z while idle.
 5. **One message to the owner:** the PowerShell block of `release-day.md` with the commit filled in, queue items 80 and 75, and one GitHub sitting (64, 71, a ruleset for `v*` tags, 79).
 6. **The release pull request** is ready locally in the session of M8-DOC-3b-5 (`slice/R-v1-cut` at 5e7dbc58d7, unpushed; its guide commit is rebuilt on the cut commit). The runner fills the two places marked `<!-- OPEN (runner): ... -->` in `docs/releases/v1.0.0.md`. **No check refuses the file while they're there,** so search for `OPEN (runner)` before the review and before the merge.
-7. **Legal pages against the build** (§2.48): a fresh check of both pages on main a66a80c306 runs since 2027-01-01T22:20Z. Repeat it only if product code changes before the cut.
+7. **Legal pages against the build** (§2.48): done on 2027-01-02, merged as #1881 (bb72b07182). Repeat it only if product code changes before the cut. The release branch's "Applies to" commit takes a new fingerprint on top of it, and the operator page's status line gets the date 2027-01-01.
+8. **The likely cut commit is bb72b07182.** The nights of 2027-01-02 (CI about 10:10Z, E2E about 11:00Z, fuzz about 12:50Z, macOS about 13:50Z) run on it. If the E2E night is green there, it's also the seventh.
 
 ## Limits
 - Never push to main or another session's branch. No session pushes tags or release lines, or runs the release workflow.
