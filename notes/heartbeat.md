@@ -16,7 +16,7 @@ The scheduled task's prompt points here. Agent Runner has been the runner since 
    - Record the last fully green main commit in `main_health.last_green`.
 3. **Slots:** each slot's session and pull request. Answer open questions.
 4. **Bump this branch** (scratchpad `hb.sh "note"`). It sets the times, adds the note to both copies of `runner-pending-notes.md`, pushes and checks. Nothing about held findings, nothing marked PRIVATE, no run or comment ids, no 12-digit numbers except 111122223333 and 999988887777. Never force-push.
-5. **Before a merge:** read each job's own conclusion, check `runner_session` and that there's no `HANDOVER.md`, then scratchpad `land.sh N SHA "TITLE"`. Give the owner the PowerShell command that deletes the branch.
+5. **Before a merge:** read each job's own conclusion, check `runner_session` and that there's no `HANDOVER.md`, then scratchpad `land.sh N SHA "TITLE"`. **No branch-delete command after each merge** (owner, 2027-01-02: "Can you just save branch deletes to do in batches?"). Send one PowerShell command for all merged branches after 1.0 is published, then about every 20 merged branches. Take the list from GitHub at that moment: branches whose pull request merged, whose head is still the merged commit, and that no open pull request or session uses.
 
 ## The way to the 1.0 cut
 Sheets: `docs/operations/release.md` ("Cutting the release line"), `release-day.md`, `v1-gates.md`.
