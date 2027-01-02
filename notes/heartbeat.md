@@ -21,7 +21,7 @@ The scheduled task's prompt points here. Agent Runner has been the runner since 
 ## The way to the 1.0 cut
 Sheets: `docs/operations/release.md` ("Cutting the release line"), `release-day.md`, `v1-gates.md`.
 1. **The seventh green E2E night** is due on 2027-01-02 at about 11Z.
-2. **Owner queue item 62.** Asked on 2027-01-01; don't nag. After their word: push scratchpad worktree `s508` (branch `slice/X-sec-S5-08-token`), a pull request, a fresh Opus review, merge.
+2. **X-sec-S5-08-token is #1882** (the owner did their step on 2027-01-02): review, checks, merge. Its merge is then the cut commit, in place of bb72b07182, and needs the heavy jobs' full run on it.
 3. **The cut commit:** main, version 1.0.0, a run of its own in which every heavy job ran and passed. Run `crawl_changes.py` once more on it.
 4. **testerbox** pauses the bench loop: an entry in `inbox/testerbox.md`, newest on top. It looks at 12:15Z and 00:15Z while idle.
 5. **One message to the owner:** the PowerShell block of `release-day.md` with the commit filled in, queue items 80 and 75, and one GitHub sitting (64, 71, a ruleset for `v*` tags, 79).
