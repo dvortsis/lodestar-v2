@@ -50,7 +50,7 @@ Lodestar sends nothing to its makers: no telemetry, no crash reports, no usage d
 - your settings, saved searches and alerts;
 - API keys, kept as hashes, and the secrets for the integrations, proxies, notification channels, companions and Account sources you set up, encrypted with a key file kept outside the database (a companion that Lodestar installs also keeps its own password or key in its own settings);
 - logs, which leave out torrent names unless you turn that on;
-- nothing about your searches: the setting for a **query log** is **off by default** and does nothing yet in this version.
+- no other record of your searches on your server: the setting for a **query log** is **off by default** and does nothing yet in this version.
 
 Credentials are encrypted at rest with a key file (`secrets.key`) stored separately from the database; Lodestar decrypts them when it uses them, so access to both the database and that file can expose them. **A backup made with `lodestar backup` contains the database, the configuration file, the admin password hash with the sign-in sessions and API keys, and the key that unseals quarantined names (`seal.key`).** It does not contain `secrets.key`: restoring it to a new installation brings the sessions and API keys back, and leaves the stored integration, proxy, notification, companion and Account source secrets unreadable until you enter them again (a companion that Lodestar installed may have to be set up again). Keep the backup on private storage, as the user guide says. A full copy of the data folder also contains the logs and every key file, `secrets.key` included. Shareable search exports exclude private findings.
 

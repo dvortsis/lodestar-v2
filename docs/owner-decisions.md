@@ -1282,8 +1282,8 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
       - **The release pull request is prepared before the cut.**
     - **Unchanged:** the independent reviews, the day-long tests, and all checks on the release candidate.
 
-151. **Two corrections to the Legal Notice before 1.0** (owner, 2027-01-01, in Agent Runner's session, asked "May I make these two corrections to the Legal Notice?" with the old and the new words of each: "Approve both corrections").
-    - **Searches:** the notice listed a query log among what Lodestar stores. Nothing writes one, so it now says that nothing about searches is stored, and that the setting does nothing yet.
+151. **Two corrections to the Legal Notice before 1.0** (owner, 2027-01-01, in Agent Runner's session, asked "May I make these two corrections to the Legal Notice?" with the old and the new words of each: "Approve both corrections"; and on 2027-01-02, asked "May I use the more exact sentence about searches?": "Yes").
+    - **Searches:** the notice listed a query log among what Lodestar stores. Nothing writes one, so it now says that the server keeps no record of searches other than the saved ones, and that the setting does nothing yet.
     - **Workers:** the list of what a worker keeps on its own computer now has what it knows of the DHT.
     - **Unchanged:** version 7, which no release has shown yet, and the app's short summary of the notice.
 

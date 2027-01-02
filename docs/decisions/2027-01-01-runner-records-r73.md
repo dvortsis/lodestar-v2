@@ -4,7 +4,7 @@ Before a version is tagged, the Legal Notice and the operator guidance are check
 
 ## The notice
 The owner approved both corrections (§2.151).
-- **Searches aren't stored.** The setting for a query log exists, but nothing writes the log.
+- **The server stores no searches except saved ones.** The setting for a query log exists, but nothing writes the log. Each browser keeps its own last eight searches.
 - **A worker also keeps its DHT state** on its own computer (`dht-state.bin`).
 - **`NOTICE_VERSION` stays 7.** No released build has shown version 7, so nobody has to accept it a second time. The summary was read against the new words and says nothing that changes.
 

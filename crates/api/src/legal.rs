@@ -92,11 +92,11 @@ mod tests {
 
     use super::*;
 
-    /// What the owner approved together (2027-01-01): the notice's version,
+    /// What the owner approved together (2027-01-02): the notice's version,
     /// then the SHA-256 of the notice and of [`SUMMARY`], with LF endings.
     const APPROVED: (u32, &str, &str) = (
         7,
-        "0456f2bc902744dfe990125358a71d18231cffa3589b90d28780ec845f02bf09",
+        "c533133e088daf9c5e1b6783b7a78c003ef28cadad2a571a23de6dba6552205f",
         "9cbd2fae77e6a73e665c45ebcb79b900c6ec8cb397e04da8d6d8cccb6d73573b",
     );
 
