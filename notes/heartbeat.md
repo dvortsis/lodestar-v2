@@ -21,13 +21,13 @@ The scheduled task's prompt points here. Agent Runner has been the runner since 
 ## The way to the 1.0 cut
 Sheets: `docs/operations/release.md` ("Cutting the release line"), `release-day.md`, `v1-gates.md`.
 1. **The seventh green E2E night** is due on 2027-01-02 at about 11Z.
-2. **X-sec-S5-08-token is #1882** (the owner did their step on 2027-01-02): review, checks, merge. Its merge is then the cut commit, in place of bb72b07182, and needs the heavy jobs' full run on it.
+2. **X-sec-S5-08-token** is merged (#1882, 2027-01-02). Nothing is left to merge before the cut.
 3. **The cut commit:** main, version 1.0.0, a run of its own in which every heavy job ran and passed. Run `crawl_changes.py` once more on it.
 4. **testerbox** pauses the bench loop: an entry in `inbox/testerbox.md`, newest on top. It looks at 12:15Z and 00:15Z while idle.
 5. **One message to the owner:** the PowerShell block of `release-day.md` with the commit filled in, queue items 80 and 75, and one GitHub sitting (64, 71, a ruleset for `v*` tags, 79).
 6. **The release pull request** is ready locally in the session of M8-DOC-3b-5 (`slice/R-v1-cut` at 5e7dbc58d7, unpushed; its guide commit is rebuilt on the cut commit). The runner fills the two places marked `<!-- OPEN (runner): ... -->` in `docs/releases/v1.0.0.md`. **No check refuses the file while they're there,** so search for `OPEN (runner)` before the review and before the merge.
 7. **Legal pages against the build** (§2.48): done on 2027-01-02, merged as #1881 (bb72b07182). Repeat it only if product code changes before the cut. The release branch's "Applies to" commit takes a new fingerprint on top of it, and the operator page's status line gets the date 2027-01-01.
-8. **The likely cut commit is bb72b07182.** The nights of 2027-01-02 (CI about 10:10Z, E2E about 11:00Z, fuzz about 12:50Z, macOS about 13:50Z) run on it. If the E2E night is green there, it's also the seventh.
+8. **The likely cut commit is 26c61a3a9d.** The nights of 2027-01-02 (CI about 10:10Z, E2E about 11:00Z, fuzz about 12:50Z, macOS about 13:50Z) run on it. If the E2E night is green there, it's also the seventh.
 
 ## Limits
 - Never push to main or another session's branch. No session pushes tags or release lines, or runs the release workflow.

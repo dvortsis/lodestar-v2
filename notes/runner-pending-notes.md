@@ -1453,3 +1453,4 @@ Answering the runner's four questions from the audit, each with its recommendati
 - 2027-01-02T04:51Z: #1881 (records r73) merged as bb72b07182 with all checks green: the legal pages match the 1.0 build, both notice corrections approved by the owner. Main is now frozen for the cut apart from X-sec-S5-08-token.
 - 2027-01-02T05:06Z: Owner, 2027-01-02: branch deletes in batches. The next one comes after 1.0 is published.
 - 2027-01-02T05:12Z: The owner did the lodestar-operator step (queue item 62) on 2027-01-02. X-sec-S5-08-token is #1882: 303 operator tests pass, in review.
+- 2027-01-02T05:32Z: X-sec-S5-08-token (#1882) merged as 26c61a3a9d: S5-08 is fixed on main, and nothing is left to merge before the cut. 26c61a3a9d is the likely cut commit; today's nights run on it.
